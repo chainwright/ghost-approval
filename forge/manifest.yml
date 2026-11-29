@@ -1,0 +1,93 @@
+# Ghost Approval (dev). Scopes, each with why:
+#   read:jira-work            JQL population search, changelog (who Jira credits), /field discovery, issue types,
+#                             mypermissions (is the viewer a Jira admin)
+#   read:servicedesk-request  GET /rest/servicedeskapi/request/{key}/approval (the recorded votes), service spaces and
+#                             request types (which issue types are Change types)
+#   storage:app               Forge KVS: snapshots, rows, scan ledger, allow-list, About/health
+# Not requested (until a module needs it): write:jira-work ("Was this you?" write-back and exception item, D4),
+# read:jira-user (display names already come with changelog authors).
+modules:
+  jira:globalPage:
+    - key: ghost-approval-page
+      resource: page
+      resolver:
+        function: page-resolver
+      render: native
+      title: Ghost Approval
+      unlicensedAccess:
+        - unlicensed
+  jira:issuePanel:
+    - key: ghost-approval-panel
+      resource: panel
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Approval record check
+      icon: resource:assets;icon.svg
+  trigger:
+    - key: approval-snapshot
+      function: on-issue-updated
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+        onError: IGNORE_AND_LOG
+  scheduledTrigger:
+    - key: hourly-recheck
+      function: on-schedule
+      interval: hour
+  rovo:mcp:
+    - key: ghost-approval-mcp
+      name: Ghost Approval
+      tools:
+        - classify-approval
+  action:
+    - key: classify-approval
+      name: Classify a change approval
+      function: mcp-classify
+      actionVerb: GET
+      description: >-
+        Read-only. For one Jira change key: who Jira credits with the approval, that person's own recorded vote, the
+        verdict and one sentence. Refuses callers and projects off the app's allow-list.
+      inputs:
+        issueKey:
+          title: Change key
+          type: string
+          required: true
+          description: The Jira work item key of the change, for example CHG-212.
+  function:
+    - key: page-resolver
+      handler: gen/backend.pageResolver
+    - key: panel-resolver
+      handler: gen/backend.panelResolver
+    - key: on-issue-updated
+      handler: gen/backend.onIssueUpdated
+    - key: on-schedule
+      handler: gen/backend.onSchedule
+      timeoutSeconds: 900
+    - key: mcp-classify
+      handler: gen/backend.mcpClassify
+resources:
+  - key: page
+    path: src/frontend/page.jsx
+  - key: panel
+    path: src/frontend/panel.jsx
+  - key: assets
+    path: static
+permissions:
+  scopes:
+    - read:jira-work
+    - read:servicedesk-request
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+  rovo:
+    tag: ghost
+    description: Checks whether the person Jira credits with a change approval
+      actually voted
+    keywords:
+      - change approval
+      - audit
+      - JSM
+  id: ari:cloud:ecosystem::app/1dd14c79-6d65-49ee-990c-86b7d9db03f9

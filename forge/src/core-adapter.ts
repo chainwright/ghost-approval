@@ -1,0 +1,120 @@
+// The one place the Forge shell touches ../core. Maps raw Jira HTTP answers into the core's record shapes and calls the
+// pure classifier. Nothing here calls Jira. No stubs were needed: every export used below exists in core/src/index.ts.
+import { classifyRecords, errorRowFor, checkMcpRequest, REASON_COPY } from '../../core/src/index.ts';
+import type {
+  ApprovalStep, ApprovalsRead, ApprovalsView, ChangelogEntry, RawChangeRecords, Row, StepType, UpdatedIssueEvent, VerdictClass, AccountType,
+} from '../../core/src/index.ts';
+
+export { classifyRecords, errorRowFor, checkMcpRequest, REASON_COPY };
+export type { ApprovalStep, ApprovalsRead, ChangelogEntry, RawChangeRecords, Row, StepType, VerdictClass, AccountType };
+
+const VP_MISSING = 'sd.customerview.error.vpOriginMissing';
+
+/** GET /rest/servicedeskapi/request/{key}/approval → ApprovalsRead (D1: 200 size 0 = no step; 404 vpOriginMissing = no request type). */
+export function toApprovalsRead(status: number, body: any, view: ApprovalsView = 'asApp'): ApprovalsRead {
+  if (status === 200) {
+    const values = Array.isArray(body?.values) ? (body.values as ApprovalStep[]) : [];
+    return { kind: 'ok', status: 200, steps: values.map(normStep), view };
+  }
+  const i18nKey: string | undefined = body?.i18nErrorMessage?.i18nKey;
+  if (status === 404 && i18nKey === VP_MISSING) return { kind: 'no-request-type', status: 404, i18nKey: VP_MISSING };
+  return i18nKey ? { kind: 'error', status, i18nKey } : { kind: 'error', status };
+}
+
+function normStep(s: any): ApprovalStep {
+  const step: ApprovalStep = {
+    id: String(s?.id ?? ''),
+    name: String(s?.name ?? ''),
+    finalDecision: s?.finalDecision === 'approved' || s?.finalDecision === 'declined' ? s.finalDecision : 'pending',
+    approvers: Array.isArray(s?.approvers) ? s.approvers.map((a: any) => ({
+      approver: { accountId: String(a?.approver?.accountId ?? ''), ...(a?.approver?.displayName ? { displayName: String(a.approver.displayName) } : {}) },
+      approverDecision: a?.approverDecision === 'approved' || a?.approverDecision === 'declined' ? a.approverDecision : 'pending',
+    })) : [],
+  };
+  if (s?.completedDate) step.completedDate = s.completedDate;
+  if (s?.createdDate) step.createdDate = s.createdDate;
+  return step;
+}
+
+export function normSteps(v: unknown): ApprovalStep[] {
+  return Array.isArray(v) ? v.map(normStep) : [];
+}
+
+/** /rest/api/3/issue/{key}/changelog values → ChangelogEntry[] (author.accountType kept: it is the C3 signal). */
+export function toChangelog(values: any[]): ChangelogEntry[] {
+  return values.map((e) => ({
+    id: String(e.id),
+    created: String(e.created),
+    items: Array.isArray(e.items) ? e.items : [],
+    ...(e.author ? { author: { accountId: String(e.author.accountId ?? ''), ...(e.author.displayName ? { displayName: String(e.author.displayName) } : {}), accountType: asAccountType(e.author.accountType) } } : {}),
+  }));
+}
+
+export function asAccountType(t: unknown): AccountType {
+  return t === 'atlassian' || t === 'app' || t === 'customer' ? t : 'unknown';
+}
+
+/** A stored trigger snapshot, replayed as the subset of the avi event the core reads. */
+export interface Snapshot {
+  key: string;
+  changelogId: string;
+  at: string;
+  actor: { accountId: string; accountType: AccountType };
+  selfGenerated: boolean;
+  statusFrom?: string;
+  statusTo?: string;
+  fieldId: string;
+  steps: ApprovalStep[];
+  storedAt: string;
+}
+
+export function snapshotToEvent(s: Snapshot): UpdatedIssueEvent {
+  return {
+    atlassianId: s.actor.accountId,
+    associatedUsers: [{ accountId: s.actor.accountId, accountType: s.actor.accountType }],
+    selfGenerated: s.selfGenerated,
+    changelog: { id: s.changelogId, items: [] },
+    customFieldsStatus: 'INCLUDED',
+    approvalsField: s.steps,
+  };
+}
+
+/** Pick the snapshot taken on a status change that is in the changelog (the core ignores a mismatched one anyway). */
+export function pickSnapshot(snaps: Snapshot[], changelog: ChangelogEntry[] | undefined): Snapshot | undefined {
+  if (snaps.length === 0) return undefined;
+  const ids = new Set((changelog ?? []).filter((e) => e.items.some((i) => i.field === 'status')).map((e) => e.id));
+  const matching = snaps.filter((s) => ids.has(s.changelogId));
+  const pool = matching.length > 0 ? matching : snaps;
+  return pool.reduce((a, b) => (a.at >= b.at ? a : b));
+}
+
+export interface ClassifyArgs {
+  key: string;
+  approvals: ApprovalsRead | undefined;
+  changelog: ChangelogEntry[] | undefined;
+  snapshot: Snapshot | undefined;
+  stepType: StepType | undefined;
+  requestType: { present: boolean; id?: string; name?: string } | undefined;
+  standardChangeRequestTypes: string[] | undefined;
+}
+
+export function classifyChange(a: ClassifyArgs): Row {
+  const raw: RawChangeRecords = { key: a.key };
+  if (a.approvals) raw.approvals = a.approvals;
+  if (a.changelog) raw.changelog = a.changelog;
+  if (a.snapshot) raw.event = snapshotToEvent(a.snapshot);
+  if (a.stepType) raw.stepType = a.stepType;
+  if (a.requestType) raw.requestType = a.requestType;
+  if (a.standardChangeRequestTypes && a.standardChangeRequestTypes.length) raw.standardChangeRequestTypes = a.standardChangeRequestTypes;
+  return classifyRecords(raw);
+}
+
+/** Display order: red rows on top. Mirrors the core's severity. */
+export const SEVERITY: Record<VerdictClass, number> = {
+  GHOST: 7, GHOST_NO_SNAPSHOT: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
+};
+
+export const VERDICT_LABEL: Record<VerdictClass, string> = {
+  GHOST: 'Ghost', GHOST_NO_SNAPSHOT: 'Ghost (no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
+  AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person',
+};

@@ -1,0 +1,25 @@
+{
+  "name": "ghost-approval-forge",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Forge shell for Ghost Approval: trigger snapshot, scheduled re-check, population scan, global page, issue panel, rovo:mcp tool. Classification is done by ../core (pure).",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/*.test.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "build": "esbuild src/index.ts --bundle --platform=node --format=cjs --target=node22 --external:@forge/* --outfile=src/gen/backend.js --log-level=warning"
+  },
+  "dependencies": {
+    "@forge/api": "^8.5.1",
+    "@forge/bridge": "^7.2.1",
+    "@forge/kvs": "^2.1.2",
+    "@forge/react": "^12.6.0",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.2",
+    "esbuild": "^0.24.2",
+    "typescript": "5.9.2"
+  }
+}

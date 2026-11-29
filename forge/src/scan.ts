@@ -1,0 +1,277 @@
+// Population scan + scheduled re-check (PLAN §4 rows JQL / scheduledTrigger; §9.5). Resumable: state lives in KVS, every
+// invocation works until its time budget and stops cleanly. Each change: asApp approvals read + changelog, merged with the
+// trigger snapshot, classified by the pure core, stored as one row. A lost trigger never leaves a green row: every row is
+// re-read on every scan.
+import type { Deps, HttpResult } from './ports.ts';
+import { APP_BUILD } from './ports.ts';
+import { K } from './keys.ts';
+import { discoverFields, type FieldIds } from './fields.ts';
+import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
+import {
+  classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL,
+  type ChangelogEntry, type Row, type StepType, type VerdictClass,
+} from './core-adapter.ts';
+
+export interface ScanConfig {
+  /** null = all time. */
+  periodDays: number | null;
+  /** Admin override of the population issue types; default = request-type issue types named like "Change". */
+  issueTypeIds?: string[];
+  /** Request type ids or names the admin marks as standard (pre-approved) changes. */
+  standardRequestTypes?: string[];
+  maxIssues: number;
+  /** Projects the rovo:mcp tool may answer for; default = projects in the last scan. */
+  mcpProjects?: string[];
+}
+export const DEFAULT_CONFIG: ScanConfig = { periodDays: null, maxIssues: 2000 };
+
+/** [key, requestTypeId, requestTypeName, stepType g|u|'', requestType present 1|0] */
+export type QueueEntry = [string, string, string, '' | 'g' | 'u', 0 | 1];
+
+export interface ScanState {
+  id: string;
+  startedAt: string;
+  phase: 'search' | 'classify' | 'done' | 'failed';
+  jql: string;
+  issueTypeIds: string[];
+  nextPageToken?: string;
+  queue: QueueEntry[];
+  cursor: number;
+  finishedAt?: string;
+  leaseUntil?: number;
+  /** Plain sentence when the population itself could not be read. */
+  failure?: string;
+  truncated?: boolean;
+}
+
+export interface StoredRow extends Row {
+  label: string;
+  requestTypeName?: string;
+  scannedAt: string;
+  scanId?: string;
+  snapshotUsed: boolean;
+}
+
+export interface Counts { total: number; ghost: number; noRecord: number; byVerdict: Partial<Record<VerdictClass, number>> }
+
+export interface Health {
+  build: string;
+  mode: string;
+  lastScan?: { id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean };
+  trigger?: TriggerHealth;
+}
+
+const SEARCH_FIELDS = (f: FieldIds) => ['summary', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
+const LEASE_MS = 60_000;
+const RESCAN_AFTER_MS = 55 * 60_000;
+const CONCURRENCY = 5;
+
+export function countRows(rows: Pick<StoredRow, 'verdict'>[]): Counts {
+  const c: Counts = { total: rows.length, ghost: 0, noRecord: 0, byVerdict: {} };
+  for (const r of rows) {
+    c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
+    if (r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT') c.ghost += 1;
+    if (r.verdict === 'NO_APPROVAL_RECORD') c.noRecord += 1;
+  }
+  return c;
+}
+
+export function countsLine(c: Counts): string {
+  return `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record`;
+}
+
+async function call(deps: Deps, method: 'GET' | 'POST', path: string, body?: unknown): Promise<HttpResult> {
+  let r = await deps.jira(method, path, body);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1000);
+    r = await deps.jira(method, path, body);
+  }
+  return r;
+}
+
+/** Issue types of all JSM request types, kept when the type is a Change type (D1 §9.5; HR "Change request" included). */
+export async function populationIssueTypes(deps: Deps, cfg: ScanConfig): Promise<{ ids: string[]; failure?: string }> {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length) return { ids: cfg.issueTypeIds };
+  const typeIds = new Set<string>();
+  for (let start = 0, pages = 0; pages < 20; pages++) {
+    const r = await call(deps, 'GET', `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`);
+    if (r.status !== 200) return { ids: [], failure: "The app can't list the service spaces, so the population of changes is unknown." };
+    for (const sd of r.body?.values ?? []) {
+      for (let s2 = 0, p2 = 0; p2 < 20; p2++) {
+        const t = await call(deps, 'GET', `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(sd.id))}/requesttype?start=${s2}&limit=100`);
+        if (t.status !== 200) break;
+        for (const rt of t.body?.values ?? []) if (rt?.issueTypeId) typeIds.add(String(rt.issueTypeId));
+        if (t.body?.isLastPage !== false) break;
+        s2 += 100;
+      }
+    }
+    if (r.body?.isLastPage !== false) break;
+    start += 50;
+  }
+  const it = await call(deps, 'GET', '/rest/api/3/issuetype');
+  if (it.status !== 200 || !Array.isArray(it.body)) return { ids: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
+  const ids = it.body
+    .filter((t: any) => typeIds.has(String(t.id)) && /\bchange\b/i.test(String(t.untranslatedName ?? t.name ?? '')))
+    .map((t: any) => String(t.id)).sort();
+  return { ids };
+}
+
+export function buildJql(ids: string[], periodDays: number | null): string {
+  const base = `issuetype in (${ids.join(', ')})`;
+  return `${base}${periodDays ? ` AND created >= -${Math.floor(periodDays)}d` : ''} ORDER BY key ASC`;
+}
+
+export function entryFrom(issue: any, f: FieldIds): QueueEntry {
+  const fields = issue?.fields ?? {};
+  const rt = f.requestType ? fields[f.requestType] : undefined;
+  const rtId = String(rt?.requestType?.id ?? '');
+  const rtName = String(rt?.requestType?.name ?? '');
+  const groups = f.approverGroups ? fields[f.approverGroups] : undefined;
+  const users = f.approvers ? fields[f.approvers] : undefined;
+  const step: QueueEntry[3] = Array.isArray(groups) && groups.length ? 'g' : Array.isArray(users) && users.length ? 'u' : '';
+  return [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+}
+
+async function readChangelog(deps: Deps, key: string): Promise<ChangelogEntry[] | undefined> {
+  const all: any[] = [];
+  for (let startAt = 0, pages = 0; pages < 20; pages++) {
+    const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
+    if (r.status !== 200 || !Array.isArray(r.body?.values)) return undefined; // essential → core says NOT_MEASURED
+    all.push(...r.body.values);
+    if (r.body.isLast !== false || r.body.values.length === 0) break;
+    startAt += r.body.values.length;
+  }
+  return toChangelog(all);
+}
+
+/** One change, end to end. Also used by the trigger (fast path) and the MCP tool when no row is stored. */
+export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: ScanConfig, scanId?: string): Promise<StoredRow> {
+  let e: QueueEntry;
+  if (typeof entry === 'string') {
+    const f = await discoverFields(deps);
+    const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(',')}`);
+    e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, '', '', '', 0];
+  } else e = entry;
+  const [key, rtId, rtName, step, rtPresent] = e;
+
+  const a = await call(deps, 'GET', `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
+  const approvals = toApprovalsRead(a.status, a.body, 'asApp');
+  const needsChangelog = approvals.kind === 'ok' && approvals.steps.some((s) => s.finalDecision === 'approved');
+  const changelog = needsChangelog ? await readChangelog(deps, key) : [];
+  const snaps = await snapshotsFor(deps, key);
+  const snapshot = pickSnapshot(snaps, changelog);
+  const stepType: StepType | undefined = step === 'g' ? 'group' : step === 'u' ? 'user' : undefined;
+  const row = classifyChange({
+    key, approvals, changelog, snapshot, stepType,
+    requestType: { present: rtPresent === 1 || approvals.kind === 'ok', ...(rtId ? { id: rtId } : {}), ...(rtName ? { name: rtName } : {}) },
+    standardChangeRequestTypes: cfg.standardRequestTypes,
+  });
+  if (approvals.kind === 'error') deps.log('scan: approvals read not ok', { key, status: approvals.status, reason: row.reason });
+  const stored: StoredRow = {
+    ...row, label: VERDICT_LABEL[row.verdict], scannedAt: new Date(deps.now()).toISOString(), snapshotUsed: row.voteSource === 'snapshot' || row.evidence.views.includes('snapshot'),
+  };
+  if (rtName) stored.requestTypeName = rtName;
+  if (scanId) stored.scanId = scanId;
+  await deps.store.set(K.row(key), stored);
+  return stored;
+}
+
+export async function getConfig(deps: Deps): Promise<ScanConfig> {
+  return { ...DEFAULT_CONFIG, ...((await deps.store.get<ScanConfig>(K.config)) ?? {}) };
+}
+
+export interface ScanProgress { scanId: string; phase: ScanState['phase']; done: number; total: number; sentence: string; busy?: boolean }
+
+function progressOf(s: ScanState, busy = false): ScanProgress {
+  const total = s.queue.length;
+  const sentence = s.phase === 'failed' ? (s.failure ?? 'The scan could not read the population of changes.')
+    : s.phase === 'done' ? `Scan finished: ${total} changes classified.`
+    : s.phase === 'search' ? `Finding changes… ${total} so far.` : `Classifying… ${s.cursor} of ${total}.`;
+  return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...(busy ? { busy } : {}) };
+}
+
+/**
+ * Advance the scan until budgetMs runs out. force = start a new scan even if the last one is fresh.
+ * Called by the hourly scheduled trigger (re-check of every row) and by the page's "Scan now".
+ */
+export async function runScan(deps: Deps, opts: { budgetMs: number; force?: boolean }): Promise<ScanProgress> {
+  const t0 = deps.now();
+  const cfg = await getConfig(deps);
+  let s = await deps.store.get<ScanState>(K.scanState);
+  if (s && s.phase !== 'done' && s.phase !== 'failed' && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
+  const stale = !s || ((s.phase === 'done' || s.phase === 'failed') && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS));
+  if (stale) {
+    const f = await discoverFields(deps);
+    const pop = await populationIssueTypes(deps, cfg);
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    if (pop.failure || pop.ids.length === 0 || !f.approvals) {
+      s.phase = 'failed';
+      s.failure = pop.failure ?? (!f.approvals ? 'This site has no Approvals field, so there is no approval record to read.' : 'No request type on this site uses a Change issue type.');
+      s.finishedAt = new Date(deps.now()).toISOString();
+      await deps.store.set(K.scanState, s);
+      return progressOf(s);
+    }
+    s.jql = buildJql(pop.ids, cfg.periodDays);
+  }
+  if (!s || s.phase === 'done' || s.phase === 'failed') return progressOf(s!);
+
+  const lease = async () => { s!.leaseUntil = deps.now() + LEASE_MS; await deps.store.set(K.scanState, s); };
+  await lease();
+  const f = await discoverFields(deps);
+  const left = () => opts.budgetMs - (deps.now() - t0);
+
+  while (s.phase === 'search' && left() > 3000) {
+    const body: Record<string, unknown> = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
+    if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
+    const r = await call(deps, 'POST', '/rest/api/3/search/jql', body);
+    if (r.status !== 200) {
+      s.phase = 'failed';
+      s.failure = r.status === 400 ? 'The population search was rejected by Jira, so the population of changes is unknown.' : 'Not measured this time: Jira did not return the population. The schedule retries.';
+      s.finishedAt = new Date(deps.now()).toISOString();
+      deps.log('scan: search failed', { status: r.status });
+      break;
+    }
+    for (const issue of r.body?.issues ?? []) s.queue.push(entryFrom(issue, f));
+    if (s.queue.length >= cfg.maxIssues) { s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true; }
+    if (!r.body?.nextPageToken || r.body?.isLast === true || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
+    else s.nextPageToken = String(r.body.nextPageToken);
+    await lease();
+  }
+
+  while (s.phase === 'classify' && left() > 4000) {
+    const batch = s.queue.slice(s.cursor, s.cursor + CONCURRENCY);
+    if (batch.length === 0) { s.phase = 'done'; break; }
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id).catch(() => {
+      deps.log('scan: classify failed', { key: e[0] });
+    })));
+    s.cursor += batch.length;
+    if (s.cursor >= s.queue.length) s.phase = 'done';
+    await lease();
+  }
+
+  if (s.phase === 'done') await finish(deps, s);
+  delete s.leaseUntil;
+  await deps.store.set(K.scanState, s);
+  return progressOf(s);
+}
+
+async function finish(deps: Deps, s: ScanState): Promise<void> {
+  s.finishedAt = new Date(deps.now()).toISOString();
+  const keys = s.queue.map((e) => e[0]);
+  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
+  const rows = await loadRows(deps, keys);
+  const health: Health = {
+    build: APP_BUILD,
+    mode: 'trigger snapshot + asApp re-read (scheduled hourly)',
+    lastScan: { id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated },
+  };
+  await deps.store.set(K.health, health);
+}
+
+export async function loadRows(deps: Deps, keys?: string[]): Promise<StoredRow[]> {
+  const all = await deps.store.list<StoredRow>(K.rowPrefix);
+  const rows = all.map((x) => x.value);
+  if (!keys) return rows;
+  const want = new Set(keys);
+  return rows.filter((r) => want.has(r.key));
+}

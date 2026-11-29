@@ -1,0 +1,975 @@
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+// src/index.ts
+var index_exports = {};
+__export(index_exports, {
+  mcpClassify: () => mcpClassify,
+  onIssueUpdated: () => onIssueUpdated,
+  onSchedule: () => onSchedule,
+  pageResolver: () => pageResolver,
+  panelResolver: () => panelResolver
+});
+module.exports = __toCommonJS(index_exports);
+var import_resolver = __toESM(require("@forge/resolver"), 1);
+
+// src/forge.ts
+var import_api = require("@forge/api");
+var import_kvs = require("@forge/kvs");
+async function read(res) {
+  const text = await res.text();
+  let body = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = null;
+  }
+  const ra = Number(res.headers?.get?.("retry-after"));
+  return { status: res.status, body, ...Number.isFinite(ra) && ra > 0 ? { retryAfter: ra } : {} };
+}
+var jiraAsApp = async (method, path, body) => {
+  try {
+    const res = await (0, import_api.asApp)().requestJira((0, import_api.assumeTrustedRoute)(path), {
+      method,
+      headers: { Accept: "application/json", ...body !== void 0 ? { "Content-Type": "application/json" } : {} },
+      ...body !== void 0 ? { body: JSON.stringify(body) } : {}
+    });
+    return await read(res);
+  } catch {
+    return { status: 0, body: null };
+  }
+};
+async function viewerIsAdmin() {
+  try {
+    const res = await (0, import_api.asUser)().requestJira((0, import_api.assumeTrustedRoute)("/rest/api/3/mypermissions?permissions=ADMINISTER"), { headers: { Accept: "application/json" } });
+    if (res.status !== 200) return false;
+    const j = await res.json();
+    return j?.permissions?.ADMINISTER?.havePermission === true;
+  } catch {
+    return false;
+  }
+}
+var kvsStore = {
+  async get(key) {
+    return await import_kvs.kvs.get(key);
+  },
+  async set(key, value) {
+    await import_kvs.kvs.set(key, value);
+  },
+  async del(key) {
+    await import_kvs.kvs.delete(key);
+  },
+  async list(prefix) {
+    const out = [];
+    let cursor;
+    for (let i = 0; i < 200; i++) {
+      let q = import_kvs.kvs.query().where("key", import_kvs.WhereConditions.beginsWith(prefix)).limit(100);
+      if (cursor) q = q.cursor(cursor);
+      const page2 = await q.getMany();
+      out.push(...page2.results);
+      cursor = page2.nextCursor;
+      if (!cursor) break;
+    }
+    return out;
+  }
+};
+var forgeDeps = {
+  jira: jiraAsApp,
+  store: kvsStore,
+  now: () => Date.now(),
+  log: (msg, data) => console.log(`[ghost] ${msg}`, data === void 0 ? "" : JSON.stringify(data)),
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+};
+
+// src/keys.ts
+var K = {
+  fields: "cfg:fields",
+  // FieldIds, cached 24 h
+  config: "cfg:scan",
+  // ScanConfig (admin-set)
+  viewers: "cfg:viewers",
+  // { accountIds: string[] } (admin-set allow-list)
+  scanState: "scan:state",
+  // ScanState (resumable)
+  ledger: "scan:ledger",
+  // { scanId, at, keys: string[] }
+  health: "health",
+  // Health record (About block)
+  trigger: "health:trigger",
+  // trigger counters
+  snap: (key) => `snap:${key}`,
+  row: (key) => `row:${key}`,
+  rowPrefix: "row:"
+};
+
+// src/fields.ts
+var DAY = 24 * 3600 * 1e3;
+function pickFields(list, at) {
+  const out = { at };
+  for (const f of list) {
+    const custom = String(f?.schema?.custom ?? "");
+    const type = String(f?.schema?.type ?? "");
+    if (!out.approvals && (custom.endsWith(":sd-approvals") || type === "sd-approvals")) out.approvals = f.id;
+    else if (!out.requestType && (custom.endsWith(":vp-origin") || type === "sd-customerrequesttype")) out.requestType = f.id;
+    else if (!out.approverGroups && custom.endsWith(":multigrouppicker") && f.name === "Approver groups") out.approverGroups = f.id;
+    else if (!out.approvers && custom.endsWith(":multiuserpicker") && f.name === "Approvers") out.approvers = f.id;
+  }
+  return out;
+}
+async function discoverFields(deps, force = false) {
+  const cached = await deps.store.get(K.fields);
+  if (!force && cached?.approvals && deps.now() - cached.at < DAY) return cached;
+  const r = await deps.jira("GET", "/rest/api/3/field");
+  if (r.status !== 200 || !Array.isArray(r.body)) {
+    deps.log("fields: discovery failed", { status: r.status });
+    return cached ?? { at: deps.now(), failed: `status ${r.status}` };
+  }
+  const ids = pickFields(r.body, deps.now());
+  if (ids.approvals) await deps.store.set(K.fields, ids);
+  return ids;
+}
+
+// ../core/src/errors.ts
+var ERROR_TABLE = [
+  { match: "200, size 0 (values: [])", reason: "no_approval_step", verdict: "NO_APPROVAL_RECORD", noRecordKind: "no_approval_step", source: "PLAN \xA79.6; D1 Q2 n = 14" },
+  { match: "404 sd.customerview.error.vpOriginMissing", reason: "not_service_request", verdict: "NO_APPROVAL_RECORD", noRecordKind: "not_service_request", source: "PLAN \xA77, \xA79.6; D1 Q2 n = 2" },
+  { match: "401 / 403", reason: "no_access", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
+  { match: "403 sd.jsm.agent.servicedesk.error.project.nopermission.galaxia (asUser fallback only)", reason: "no_access_as_user", verdict: "NOT_MEASURED", source: "PLAN \xA79.6; D1 Q1" },
+  { match: "404 (any other)", reason: "issue_deleted", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
+  { match: "429", reason: "rate_limited", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
+  { match: "5xx / timeout (status 0)", reason: "not_measured_this_time", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
+  { match: "anything else", reason: "unmapped", verdict: "NOT_MEASURED", source: "PLAN \xA77" }
+];
+var GALAXIA = "sd.jsm.agent.servicedesk.error.project.nopermission.galaxia";
+function errorRowFor(read2) {
+  const pick = (r) => ERROR_TABLE.find((row) => row.reason === r);
+  if (read2.kind === "no-request-type") return pick("not_service_request");
+  const { status, i18nKey } = read2;
+  if (status === 404 && i18nKey === "sd.customerview.error.vpOriginMissing") return pick("not_service_request");
+  if (status === 403 && i18nKey === GALAXIA) return pick("no_access_as_user");
+  if (status === 401 || status === 403) return pick("no_access");
+  if (status === 404) return pick("issue_deleted");
+  if (status === 429) return pick("rate_limited");
+  if (status === 0 || status >= 500 && status <= 599) return pick("not_measured_this_time");
+  return pick("unmapped");
+}
+var ASK = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item.`;
+var RECHECK = () => "Nothing to do now: the scheduled re-check reads it again.";
+var REASON_COPY = {
+  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded.`, action: () => "No action needed." },
+  app_author: { sentence: (v) => `An app account (${v.name}) moved this change past approval. No person is credited.`, action: () => "Make sure the rule or app that approves this change type is documented as an approved control." },
+  ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
+  ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
+  ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded; decided votes are visible on this read, so a real vote would show.`, action: ASK },
+  not_service_request: { sentence: () => "Not a service request: no approval record exists.", action: () => "If this change needs approval, raise it through a request type that has an approval step." },
+  no_approval_step: { sentence: () => "No approval step on this request.", action: () => "If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change." },
+  standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => "Confirm once a quarter that the standard-change list is still current." },
+  required_votes_unmet: { sentence: (v) => `Jira shows this step approved with ${v.approved} of ${v.required} required votes recorded.`, action: () => "Check the workflow approval condition for this step, then re-check this change." },
+  required_votes_unknown: { sentence: () => "The approval condition for this step could not be read, so the number of required votes is unknown.", action: () => "Check the workflow approval condition for this step, then re-check this change." },
+  author_type_unknown: { sentence: () => "The account that moved this change past approval has no readable account type, so it is not known whether a person acted.", action: () => "Open the change History and check who moved it out of the approval status." },
+  actor_records_disagree: { sentence: () => "The History author and the approval-time event name different kinds of actor for the same transition.", action: () => "Open the change History and the automation audit log for that time, then re-check this change." },
+  votes_records_disagree: { sentence: (v) => `The re-read and the approval-time snapshot disagree about ${v.name}'s vote.`, action: () => "Re-check this change; if they still disagree, review the approval by hand." },
+  approver_list_filtered: { sentence: (v) => `This read shows only the approvers who decided, and it is not known whether the step uses approver groups, so ${v.name}'s vote can't be confirmed.`, action: () => "Set the step type for this request type, or wait for the next approval-time snapshot." },
+  transition_not_found: { sentence: () => "The approval step is approved, but no status change in History lines up with the approval time.", action: () => "Open the change History and check who moved it out of the approval status." },
+  step_not_in_reread: { sentence: () => "The approval step from the approval-time snapshot is missing from the current approvals record.", action: () => "Review this change by hand; the approvals record may have been reset." },
+  step_pending: { sentence: () => "The approval step is still pending, so there is no approval to attribute yet.", action: RECHECK },
+  step_declined: { sentence: () => "The approval step was declined, so there is no approval to attribute.", action: () => "No action needed unless the change went ahead anyway." },
+  approvals_not_read: { sentence: () => "The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.", action: RECHECK },
+  changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
+  no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
+  no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => "Use the app page, which reads as the app, or ask an admin for access to the space." },
+  issue_deleted: { sentence: () => "This change was deleted after the scan.", action: () => "It stays in the scan ledger, flagged. Check why it was deleted." },
+  rate_limited: { sentence: () => "Jira asked the app to slow down. Re-checking shortly.", action: RECHECK },
+  not_measured_this_time: { sentence: () => "Not measured this time: Jira did not answer.", action: RECHECK },
+  unmapped: { sentence: () => "Not measured: Jira returned an answer the app does not recognise.", action: () => "The response is logged as UNMAPPED. Re-check later; if it repeats, report it." }
+};
+
+// ../core/src/classify.ts
+var FULL_VIEWS = /* @__PURE__ */ new Set(["admin-rest", "trigger-event"]);
+var TRANSITION_WINDOW_MS = { before: 1e3, after: 1e4 };
+function parseJiraTime(s) {
+  return Date.parse(s.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+}
+function stepCompletedMs(step) {
+  const d = step.completedDate;
+  if (!d) return void 0;
+  if (Number.isFinite(d.epochMillis)) return d.epochMillis;
+  const t = parseJiraTime(d.iso8601);
+  return Number.isFinite(t) ? t : void 0;
+}
+function findApprovalTransition(changelog, step) {
+  const done = stepCompletedMs(step);
+  if (done === void 0) return null;
+  let best = null;
+  for (const e2 of changelog) {
+    const status2 = e2.items.find((i) => i.field === "status");
+    if (!status2) continue;
+    const t2 = parseJiraTime(e2.created);
+    if (!Number.isFinite(t2) || t2 < done - TRANSITION_WINDOW_MS.before || t2 > done + TRANSITION_WINDOW_MS.after) continue;
+    if (!best || t2 < best.t) best = { e: e2, t: t2 };
+  }
+  if (!best) return null;
+  const { e } = best;
+  const status = e.items.find((i) => i.field === "status");
+  const author = e.author;
+  const t = {
+    changelogId: e.id,
+    author: author ? { accountId: author.accountId, ...author.displayName !== void 0 ? { displayName: author.displayName } : {}, ...author.accountType !== void 0 ? { accountType: author.accountType } : {} } : { accountId: "", accountType: "unknown" },
+    at: e.created
+  };
+  if (status.fromString != null) t.fromStatus = status.fromString;
+  if (status.toString != null) t.toStatus = status.toString;
+  return t;
+}
+function inferStepType(changelog) {
+  let type = "unknown";
+  for (const e of changelog) for (const i of e.items) {
+    const set = (i.toString ?? "").replace(/[[\]\s]/g, "") !== "";
+    if (i.field === "Approver groups" && set) type = "group";
+    else if (i.field === "Approvers" && set && type !== "group") type = "user";
+  }
+  return type;
+}
+function prepareInput(raw) {
+  const input = { key: raw.key };
+  if (raw.approvals) input.approvals = raw.approvals;
+  if (raw.requestType) input.requestType = raw.requestType;
+  if (raw.standardChangeRequestTypes) input.standardChangeRequestTypes = raw.standardChangeRequestTypes;
+  if (raw.requiredVotes !== void 0) input.requiredVotes = raw.requiredVotes;
+  input.stepType = raw.stepType ?? (raw.changelog ? inferStepType(raw.changelog) : "unknown");
+  const ev = raw.event;
+  if (ev?.approvalsField && ev.approvalsField.length > 0) {
+    const snap = { steps: ev.approvalsField };
+    if (ev.changelog?.id) snap.changelogId = ev.changelog.id;
+    const actor = ev.associatedUsers.find((u) => u.accountId === ev.atlassianId) ?? ev.associatedUsers[0];
+    if (actor) snap.actor = { accountId: actor.accountId, accountType: actor.accountType };
+    input.snapshot = snap;
+  }
+  if (raw.changelog) {
+    const steps = raw.approvals?.kind === "ok" ? raw.approvals.steps : input.snapshot?.steps ?? [];
+    const map = {};
+    for (const s of steps) if (s.finalDecision === "approved") map[s.id] = findApprovalTransition(raw.changelog, s);
+    input.transitions = map;
+  }
+  return input;
+}
+var SEVERITY = {
+  GHOST: 7,
+  GHOST_NO_SNAPSHOT: 6,
+  CANNOT_DETERMINE: 5,
+  NOT_MEASURED: 4,
+  AUTOMATION_APP: 3,
+  NO_APPROVAL_RECORD: 2,
+  STANDARD: 1,
+  PERSON: 0
+};
+function voteOf(step, accountId) {
+  const row = step.approvers.find((a) => a.approver.accountId === accountId);
+  return row ? row.approverDecision : "absent";
+}
+function classifyStep(input, step, view) {
+  const notes = [];
+  const base = { stepId: step.id, notes };
+  const transition = input.transitions?.[step.id] ?? null;
+  if (!transition) return { ...base, verdict: "CANNOT_DETERMINE", reason: "transition_not_found", recordedVote: null, voteSource: null, transition: null };
+  let snap;
+  const s = input.snapshot;
+  if (s) {
+    if (s.changelogId !== void 0 && s.changelogId !== transition.changelogId) notes.push(`snapshot from changelog ${s.changelogId} ignored: not the approval transition`);
+    else {
+      snap = s.steps.find((x) => x.id === step.id);
+      if (s.actor && transition.author.accountType && s.actor.accountType !== transition.author.accountType) {
+        return { ...base, verdict: "CANNOT_DETERMINE", reason: "actor_records_disagree", recordedVote: null, voteSource: null, transition };
+      }
+    }
+  }
+  const type = transition.author.accountType;
+  if (type === "app") return { ...base, verdict: "AUTOMATION_APP", reason: "app_author", recordedVote: null, voteSource: null, transition };
+  if (type !== "atlassian" && type !== "customer") return { ...base, verdict: "CANNOT_DETERMINE", reason: "author_type_unknown", recordedVote: null, voteSource: null, transition };
+  const who = transition.author.accountId;
+  const full = FULL_VIEWS.has(view) || (view === "asApp" || view === "asUser") && input.stepType === "user";
+  const reread = voteOf(step, who);
+  if (reread === "approved") {
+    if (snap && voteOf(snap, who) !== "approved") notes.push("snapshot showed the vote not yet approved; the re-read shows it approved and wins");
+    const req = input.requiredVotes;
+    if (req === "unknown-condition") return { ...base, verdict: "CANNOT_DETERMINE", reason: "required_votes_unknown", recordedVote: "approved", voteSource: view, transition };
+    if (typeof req === "number") {
+      const approved = step.approvers.filter((a) => a.approverDecision === "approved").length;
+      if (approved < req) return { ...base, verdict: "CANNOT_DETERMINE", reason: "required_votes_unmet", recordedVote: "approved", voteSource: view, transition, notes: [...notes, `approved=${approved} required=${req}`] };
+    }
+    return { ...base, verdict: "PERSON", reason: "person_vote_recorded", recordedVote: "approved", voteSource: view, transition };
+  }
+  const ghostReason = (v) => v === "pending" ? "ghost_vote_pending" : v === "declined" ? "ghost_vote_declined" : "ghost_vote_absent";
+  if (reread === "pending" || reread === "declined" || full) {
+    return { ...base, verdict: "GHOST", reason: ghostReason(reread), recordedVote: reread, voteSource: view, transition };
+  }
+  if (snap) {
+    const sv = voteOf(snap, who);
+    if (sv === "approved") return { ...base, verdict: "CANNOT_DETERMINE", reason: "votes_records_disagree", recordedVote: null, voteSource: null, transition };
+    return { ...base, verdict: "GHOST", reason: ghostReason(sv), recordedVote: sv, voteSource: "snapshot", transition };
+  }
+  if (input.stepType === "group") {
+    return { ...base, verdict: "GHOST_NO_SNAPSHOT", reason: "ghost_no_snapshot", recordedVote: "absent", voteSource: view, transition };
+  }
+  return { ...base, verdict: "CANNOT_DETERMINE", reason: "approver_list_filtered", recordedVote: "not-visible", voteSource: view, transition };
+}
+function render(input, o) {
+  const credited = o.credited ?? null;
+  const rt = input.requestType?.name ?? input.requestType?.id ?? "";
+  const approved = input.approvals?.kind === "ok" ? input.approvals.steps.find((s) => s.id === o.stepId)?.approvers.filter((a) => a.approverDecision === "approved").length ?? 0 : 0;
+  const vars = {
+    name: credited?.displayName || (credited?.accountType === "app" ? "an app" : "the credited person"),
+    key: input.key,
+    requestType: rt || "this request type",
+    required: typeof input.requiredVotes === "number" ? String(input.requiredVotes) : "?",
+    approved: String(approved)
+  };
+  const copy = REASON_COPY[o.reason];
+  const views = [];
+  if (input.approvals?.kind === "ok") views.push(input.approvals.view);
+  else if (input.approvals) views.push(`approvals ${input.approvals.status}`);
+  if (input.snapshot) views.push("snapshot");
+  if (input.transitions) views.push("changelog");
+  const row = {
+    key: input.key,
+    verdict: o.verdict,
+    reason: o.reason,
+    credited,
+    recordedVote: o.recordedVote ?? null,
+    voteSource: o.voteSource ?? null,
+    sentence: copy.sentence(vars),
+    action: copy.action(vars),
+    evidence: { views, notes: o.notes ?? [] }
+  };
+  if (o.noRecordKind) row.noRecordKind = o.noRecordKind;
+  if (o.transitionId) row.evidence.approvalTransitionId = o.transitionId;
+  if (o.stepId) row.evidence.approvalStepId = o.stepId;
+  if (input.approvals) row.evidence.approvalsStatus = input.approvals.status;
+  if (rt) row.evidence.requestType = rt;
+  return row;
+}
+function isStandard(input) {
+  const list = input.standardChangeRequestTypes;
+  const rt = input.requestType;
+  if (!list || !rt?.present) return false;
+  return rt.id !== void 0 && list.includes(rt.id) || rt.name !== void 0 && list.includes(rt.name);
+}
+function classify(input) {
+  const a = input.approvals;
+  if (!a) return render(input, { verdict: "NOT_MEASURED", reason: "approvals_not_read" });
+  if (a.kind !== "ok") {
+    const e = errorRowFor(a);
+    return render(input, e.noRecordKind ? { verdict: e.verdict, reason: e.reason, noRecordKind: e.noRecordKind } : { verdict: e.verdict, reason: e.reason });
+  }
+  if (a.steps.length === 0) {
+    if (isStandard(input)) return render(input, { verdict: "STANDARD", reason: "standard_change" });
+    return render(input, { verdict: "NO_APPROVAL_RECORD", reason: "no_approval_step", noRecordKind: "no_approval_step" });
+  }
+  const approvedSteps = a.steps.filter((s) => s.finalDecision === "approved");
+  if (approvedSteps.length === 0) {
+    const declined = a.steps.some((s) => s.finalDecision === "declined");
+    return render(input, { verdict: "CANNOT_DETERMINE", reason: declined ? "step_declined" : "step_pending", stepId: a.steps[a.steps.length - 1].id });
+  }
+  if (!input.transitions) return render(input, { verdict: "NOT_MEASURED", reason: "changelog_not_read" });
+  const notes = [];
+  const snapTaken = input.snapshot && (input.snapshot.changelogId === void 0 || Object.values(input.transitions).some((t) => t?.changelogId === input.snapshot.changelogId));
+  if (input.snapshot && snapTaken) for (const s of input.snapshot.steps) {
+    if (s.finalDecision === "approved" && !a.steps.some((x) => x.id === s.id)) {
+      return render(input, { verdict: "CANNOT_DETERMINE", reason: "step_not_in_reread", stepId: s.id });
+    }
+  }
+  const outcomes = approvedSteps.map((s) => classifyStep(input, s, a.view));
+  const worst = outcomes.reduce((x, y) => SEVERITY[y.verdict] > SEVERITY[x.verdict] ? y : x);
+  if (outcomes.length > 1) notes.push(`${outcomes.length} approved steps; row shows the most severe`);
+  const o = {
+    verdict: worst.verdict,
+    reason: worst.reason,
+    credited: worst.transition?.author ?? null,
+    recordedVote: worst.recordedVote,
+    voteSource: worst.voteSource,
+    stepId: worst.stepId,
+    notes: [...worst.notes, ...notes]
+  };
+  if (worst.transition) o.transitionId = worst.transition.changelogId;
+  return render(input, o);
+}
+function classifyRecords(raw) {
+  return classify(prepareInput(raw));
+}
+
+// ../core/src/guard.ts
+var KEY = /^([A-Z][A-Z0-9_]{0,49})-([1-9]\d{0,9})$/;
+function checkMcpRequest(req, allow) {
+  if (typeof req.callerAccountId !== "string" || !allow.callers.includes(req.callerAccountId)) {
+    return { ok: false, reason: "caller_off_list", sentence: "This caller is not allowed to ask the Ghost Approval tool.", action: "Ask a Jira admin to add your account to the tool allow-list." };
+  }
+  const m = typeof req.key === "string" ? KEY.exec(req.key) : null;
+  if (!m) return { ok: false, reason: "bad_key", sentence: "That is not a work item key.", action: "Ask again with a key such as CHG-212." };
+  if (!allow.projects.includes(m[1])) {
+    return { ok: false, reason: "key_off_list", sentence: "The tool does not answer for this project.", action: "Ask a Jira admin to add the project to the tool allow-list." };
+  }
+  return { ok: true };
+}
+
+// src/core-adapter.ts
+var VP_MISSING = "sd.customerview.error.vpOriginMissing";
+function toApprovalsRead(status, body, view = "asApp") {
+  if (status === 200) {
+    const values = Array.isArray(body?.values) ? body.values : [];
+    return { kind: "ok", status: 200, steps: values.map(normStep), view };
+  }
+  const i18nKey = body?.i18nErrorMessage?.i18nKey;
+  if (status === 404 && i18nKey === VP_MISSING) return { kind: "no-request-type", status: 404, i18nKey: VP_MISSING };
+  return i18nKey ? { kind: "error", status, i18nKey } : { kind: "error", status };
+}
+function normStep(s) {
+  const step = {
+    id: String(s?.id ?? ""),
+    name: String(s?.name ?? ""),
+    finalDecision: s?.finalDecision === "approved" || s?.finalDecision === "declined" ? s.finalDecision : "pending",
+    approvers: Array.isArray(s?.approvers) ? s.approvers.map((a) => ({
+      approver: { accountId: String(a?.approver?.accountId ?? ""), ...a?.approver?.displayName ? { displayName: String(a.approver.displayName) } : {} },
+      approverDecision: a?.approverDecision === "approved" || a?.approverDecision === "declined" ? a.approverDecision : "pending"
+    })) : []
+  };
+  if (s?.completedDate) step.completedDate = s.completedDate;
+  if (s?.createdDate) step.createdDate = s.createdDate;
+  return step;
+}
+function normSteps(v) {
+  return Array.isArray(v) ? v.map(normStep) : [];
+}
+function toChangelog(values) {
+  return values.map((e) => ({
+    id: String(e.id),
+    created: String(e.created),
+    items: Array.isArray(e.items) ? e.items : [],
+    ...e.author ? { author: { accountId: String(e.author.accountId ?? ""), ...e.author.displayName ? { displayName: String(e.author.displayName) } : {}, accountType: asAccountType(e.author.accountType) } } : {}
+  }));
+}
+function asAccountType(t) {
+  return t === "atlassian" || t === "app" || t === "customer" ? t : "unknown";
+}
+function snapshotToEvent(s) {
+  return {
+    atlassianId: s.actor.accountId,
+    associatedUsers: [{ accountId: s.actor.accountId, accountType: s.actor.accountType }],
+    selfGenerated: s.selfGenerated,
+    changelog: { id: s.changelogId, items: [] },
+    customFieldsStatus: "INCLUDED",
+    approvalsField: s.steps
+  };
+}
+function pickSnapshot(snaps, changelog) {
+  if (snaps.length === 0) return void 0;
+  const ids = new Set((changelog ?? []).filter((e) => e.items.some((i) => i.field === "status")).map((e) => e.id));
+  const matching = snaps.filter((s) => ids.has(s.changelogId));
+  const pool = matching.length > 0 ? matching : snaps;
+  return pool.reduce((a, b) => a.at >= b.at ? a : b);
+}
+function classifyChange(a) {
+  const raw = { key: a.key };
+  if (a.approvals) raw.approvals = a.approvals;
+  if (a.changelog) raw.changelog = a.changelog;
+  if (a.snapshot) raw.event = snapshotToEvent(a.snapshot);
+  if (a.stepType) raw.stepType = a.stepType;
+  if (a.requestType) raw.requestType = a.requestType;
+  if (a.standardChangeRequestTypes && a.standardChangeRequestTypes.length) raw.standardChangeRequestTypes = a.standardChangeRequestTypes;
+  return classifyRecords(raw);
+}
+var SEVERITY2 = {
+  GHOST: 7,
+  GHOST_NO_SNAPSHOT: 6,
+  CANNOT_DETERMINE: 5,
+  NOT_MEASURED: 4,
+  AUTOMATION_APP: 3,
+  NO_APPROVAL_RECORD: 2,
+  STANDARD: 1,
+  PERSON: 0
+};
+var VERDICT_LABEL = {
+  GHOST: "Ghost",
+  GHOST_NO_SNAPSHOT: "Ghost (no snapshot)",
+  CANNOT_DETERMINE: "Cannot determine",
+  NOT_MEASURED: "Not measured",
+  AUTOMATION_APP: "Automation (app)",
+  NO_APPROVAL_RECORD: "No approval record",
+  STANDARD: "Standard",
+  PERSON: "Person"
+};
+
+// src/snapshot.ts
+var SNAPSHOT_WINDOW_MS = 15e3;
+var MAX_SNAPS_PER_ISSUE = 10;
+async function handleUpdated(event, deps) {
+  try {
+    return await snapshotInner(event, deps);
+  } catch (e) {
+    deps.log("snapshot: unmapped failure", { name: e?.name ?? "unknown" });
+    return { outcome: "failed" };
+  }
+}
+async function snapshotInner(event, deps) {
+  const key = event?.issue?.key;
+  await bumpTrigger(deps, "events");
+  if (!key) return { outcome: "no_issue_key" };
+  const items = Array.isArray(event?.changelog?.items) ? event.changelog.items : [];
+  const status = items.find((i) => i?.field === "status");
+  if (!status || !event?.changelog?.id) return { outcome: "not_a_transition", key };
+  const fields = await discoverFields(deps);
+  const fid = fields.approvals;
+  if (!fid) return { outcome: "no_approvals_field", key };
+  const raw = event?.customFields?.[fid] ?? event?.issue?.fields?.[fid];
+  const steps = normSteps(raw);
+  if (steps.length === 0) return { outcome: "no_approvals_in_payload", key };
+  const at = typeof event.timestamp === "number" ? event.timestamp : deps.now();
+  const decidedNow = steps.some((s) => s.finalDecision !== "pending" && s.completedDate && Math.abs((Number.isFinite(s.completedDate.epochMillis) ? s.completedDate.epochMillis : Date.parse(s.completedDate.iso8601)) - at) <= SNAPSHOT_WINDOW_MS);
+  if (!decidedNow) return { outcome: "not_approval_transition", key };
+  const changelogId = String(event.changelog.id);
+  const store = await deps.store.get(K.snap(key)) ?? { snaps: {} };
+  if (store.snaps[changelogId]) return { outcome: "duplicate", key };
+  const actorId = String(event.atlassianId ?? "");
+  const assoc = Array.isArray(event.associatedUsers) ? event.associatedUsers : [];
+  const actor = assoc.find((u) => u?.accountId === actorId) ?? assoc[0];
+  const snap = {
+    key,
+    changelogId,
+    at: new Date(at).toISOString(),
+    actor: { accountId: actorId || String(actor?.accountId ?? ""), accountType: asAccountType(actor?.accountType) },
+    selfGenerated: event.selfGenerated === true,
+    fieldId: fid,
+    steps,
+    storedAt: new Date(deps.now()).toISOString()
+  };
+  if (status.fromString != null) snap.statusFrom = String(status.fromString);
+  if (status.toString != null) snap.statusTo = String(status.toString);
+  store.snaps[changelogId] = snap;
+  const ids = Object.keys(store.snaps).sort((a, b) => store.snaps[a].at.localeCompare(store.snaps[b].at));
+  while (ids.length > MAX_SNAPS_PER_ISSUE) delete store.snaps[ids.shift()];
+  await deps.store.set(K.snap(key), store);
+  await bumpTrigger(deps, "snapshots");
+  return { outcome: "stored", key };
+}
+async function bumpTrigger(deps, what) {
+  const h = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
+  const now = new Date(deps.now()).toISOString();
+  if (what === "events") {
+    h.events += 1;
+    h.lastEventAt = now;
+  } else {
+    h.snapshots += 1;
+    h.lastSnapshotAt = now;
+  }
+  await deps.store.set(K.trigger, h);
+}
+async function snapshotsFor(deps, key) {
+  const s = await deps.store.get(K.snap(key));
+  return s ? Object.values(s.snaps) : [];
+}
+
+// src/ports.ts
+var APP_BUILD = "0.3.0-d3";
+
+// src/scan.ts
+var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
+var SEARCH_FIELDS = (f) => ["summary", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
+var LEASE_MS = 6e4;
+var RESCAN_AFTER_MS = 55 * 6e4;
+var CONCURRENCY = 5;
+function countRows(rows) {
+  const c = { total: rows.length, ghost: 0, noRecord: 0, byVerdict: {} };
+  for (const r of rows) {
+    c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
+    if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") c.ghost += 1;
+    if (r.verdict === "NO_APPROVAL_RECORD") c.noRecord += 1;
+  }
+  return c;
+}
+function countsLine(c) {
+  return `${c.total} change${c.total === 1 ? "" : "s"} \xB7 ${c.ghost} ghost \xB7 ${c.noRecord} no approval record`;
+}
+async function call(deps, method, path, body) {
+  let r = await deps.jira(method, path, body);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
+    r = await deps.jira(method, path, body);
+  }
+  return r;
+}
+async function populationIssueTypes(deps, cfg) {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length) return { ids: cfg.issueTypeIds };
+  const typeIds = /* @__PURE__ */ new Set();
+  for (let start = 0, pages = 0; pages < 20; pages++) {
+    const r = await call(deps, "GET", `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`);
+    if (r.status !== 200) return { ids: [], failure: "The app can't list the service spaces, so the population of changes is unknown." };
+    for (const sd of r.body?.values ?? []) {
+      for (let s2 = 0, p2 = 0; p2 < 20; p2++) {
+        const t = await call(deps, "GET", `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(sd.id))}/requesttype?start=${s2}&limit=100`);
+        if (t.status !== 200) break;
+        for (const rt of t.body?.values ?? []) if (rt?.issueTypeId) typeIds.add(String(rt.issueTypeId));
+        if (t.body?.isLastPage !== false) break;
+        s2 += 100;
+      }
+    }
+    if (r.body?.isLastPage !== false) break;
+    start += 50;
+  }
+  const it = await call(deps, "GET", "/rest/api/3/issuetype");
+  if (it.status !== 200 || !Array.isArray(it.body)) return { ids: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
+  const ids = it.body.filter((t) => typeIds.has(String(t.id)) && /\bchange\b/i.test(String(t.untranslatedName ?? t.name ?? ""))).map((t) => String(t.id)).sort();
+  return { ids };
+}
+function buildJql(ids, periodDays) {
+  const base = `issuetype in (${ids.join(", ")})`;
+  return `${base}${periodDays ? ` AND created >= -${Math.floor(periodDays)}d` : ""} ORDER BY key ASC`;
+}
+function entryFrom(issue, f) {
+  const fields = issue?.fields ?? {};
+  const rt = f.requestType ? fields[f.requestType] : void 0;
+  const rtId = String(rt?.requestType?.id ?? "");
+  const rtName = String(rt?.requestType?.name ?? "");
+  const groups = f.approverGroups ? fields[f.approverGroups] : void 0;
+  const users = f.approvers ? fields[f.approvers] : void 0;
+  const step = Array.isArray(groups) && groups.length ? "g" : Array.isArray(users) && users.length ? "u" : "";
+  return [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+}
+async function readChangelog(deps, key) {
+  const all = [];
+  for (let startAt = 0, pages = 0; pages < 20; pages++) {
+    const r = await call(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
+    if (r.status !== 200 || !Array.isArray(r.body?.values)) return void 0;
+    all.push(...r.body.values);
+    if (r.body.isLast !== false || r.body.values.length === 0) break;
+    startAt += r.body.values.length;
+  }
+  return toChangelog(all);
+}
+async function classifyKey(deps, entry, cfg, scanId) {
+  let e;
+  if (typeof entry === "string") {
+    const f = await discoverFields(deps);
+    const r = await call(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
+    e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
+  } else e = entry;
+  const [key, rtId, rtName, step, rtPresent] = e;
+  const a = await call(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
+  const approvals = toApprovalsRead(a.status, a.body, "asApp");
+  const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
+  const changelog = needsChangelog ? await readChangelog(deps, key) : [];
+  const snaps = await snapshotsFor(deps, key);
+  const snapshot = pickSnapshot(snaps, changelog);
+  const stepType = step === "g" ? "group" : step === "u" ? "user" : void 0;
+  const row = classifyChange({
+    key,
+    approvals,
+    changelog,
+    snapshot,
+    stepType,
+    requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
+    standardChangeRequestTypes: cfg.standardRequestTypes
+  });
+  if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: row.reason });
+  const stored = {
+    ...row,
+    label: VERDICT_LABEL[row.verdict],
+    scannedAt: new Date(deps.now()).toISOString(),
+    snapshotUsed: row.voteSource === "snapshot" || row.evidence.views.includes("snapshot")
+  };
+  if (rtName) stored.requestTypeName = rtName;
+  if (scanId) stored.scanId = scanId;
+  await deps.store.set(K.row(key), stored);
+  return stored;
+}
+async function getConfig(deps) {
+  return { ...DEFAULT_CONFIG, ...await deps.store.get(K.config) ?? {} };
+}
+function progressOf(s, busy = false) {
+  const total = s.queue.length;
+  const sentence = s.phase === "failed" ? s.failure ?? "The scan could not read the population of changes." : s.phase === "done" ? `Scan finished: ${total} changes classified.` : s.phase === "search" ? `Finding changes\u2026 ${total} so far.` : `Classifying\u2026 ${s.cursor} of ${total}.`;
+  return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...busy ? { busy } : {} };
+}
+async function runScan(deps, opts) {
+  const t0 = deps.now();
+  const cfg = await getConfig(deps);
+  let s = await deps.store.get(K.scanState);
+  if (s && s.phase !== "done" && s.phase !== "failed" && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
+  const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
+  if (stale) {
+    const f2 = await discoverFields(deps);
+    const pop = await populationIssueTypes(deps, cfg);
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    if (pop.failure || pop.ids.length === 0 || !f2.approvals) {
+      s.phase = "failed";
+      s.failure = pop.failure ?? (!f2.approvals ? "This site has no Approvals field, so there is no approval record to read." : "No request type on this site uses a Change issue type.");
+      s.finishedAt = new Date(deps.now()).toISOString();
+      await deps.store.set(K.scanState, s);
+      return progressOf(s);
+    }
+    s.jql = buildJql(pop.ids, cfg.periodDays);
+  }
+  if (!s || s.phase === "done" || s.phase === "failed") return progressOf(s);
+  const lease = async () => {
+    s.leaseUntil = deps.now() + LEASE_MS;
+    await deps.store.set(K.scanState, s);
+  };
+  await lease();
+  const f = await discoverFields(deps);
+  const left = () => opts.budgetMs - (deps.now() - t0);
+  while (s.phase === "search" && left() > 3e3) {
+    const body = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
+    if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
+    const r = await call(deps, "POST", "/rest/api/3/search/jql", body);
+    if (r.status !== 200) {
+      s.phase = "failed";
+      s.failure = r.status === 400 ? "The population search was rejected by Jira, so the population of changes is unknown." : "Not measured this time: Jira did not return the population. The schedule retries.";
+      s.finishedAt = new Date(deps.now()).toISOString();
+      deps.log("scan: search failed", { status: r.status });
+      break;
+    }
+    for (const issue of r.body?.issues ?? []) s.queue.push(entryFrom(issue, f));
+    if (s.queue.length >= cfg.maxIssues) {
+      s.queue = s.queue.slice(0, cfg.maxIssues);
+      s.truncated = true;
+    }
+    if (!r.body?.nextPageToken || r.body?.isLast === true || s.truncated) {
+      delete s.nextPageToken;
+      s.phase = "classify";
+    } else s.nextPageToken = String(r.body.nextPageToken);
+    await lease();
+  }
+  while (s.phase === "classify" && left() > 4e3) {
+    const batch = s.queue.slice(s.cursor, s.cursor + CONCURRENCY);
+    if (batch.length === 0) {
+      s.phase = "done";
+      break;
+    }
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id).catch(() => {
+      deps.log("scan: classify failed", { key: e[0] });
+    })));
+    s.cursor += batch.length;
+    if (s.cursor >= s.queue.length) s.phase = "done";
+    await lease();
+  }
+  if (s.phase === "done") await finish(deps, s);
+  delete s.leaseUntil;
+  await deps.store.set(K.scanState, s);
+  return progressOf(s);
+}
+async function finish(deps, s) {
+  s.finishedAt = new Date(deps.now()).toISOString();
+  const keys = s.queue.map((e) => e[0]);
+  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
+  const rows = await loadRows(deps, keys);
+  const health = {
+    build: APP_BUILD,
+    mode: "trigger snapshot + asApp re-read (scheduled hourly)",
+    lastScan: { id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated }
+  };
+  await deps.store.set(K.health, health);
+}
+async function loadRows(deps, keys) {
+  const all = await deps.store.list(K.rowPrefix);
+  const rows = all.map((x) => x.value);
+  if (!keys) return rows;
+  const want = new Set(keys);
+  return rows.filter((r) => want.has(r.key));
+}
+
+// src/page.ts
+var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
+async function getViewers(deps) {
+  return (await deps.store.get(K.viewers))?.accountIds ?? [];
+}
+async function access(deps, v) {
+  const list = await getViewers(deps);
+  const admin = await v.isAdmin().catch(() => false);
+  return { allowed: admin || !!v.accountId && list.includes(v.accountId), admin };
+}
+var NOT_ALLOWED = {
+  allowed: false,
+  sentence: "You're not on this app's viewer list.",
+  action: "Ask a Jira admin to add your account on the Ghost Approval page."
+};
+function toPageRow(r) {
+  const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === "app" ? "an app account" : "a person")) + (r.credited.accountType === "app" ? " (app)" : "") : "\u2014";
+  const vote = r.recordedVote === null ? "\u2014" : r.recordedVote === "absent" ? "no vote recorded" : r.recordedVote === "not-visible" ? "not visible on this read" : `${r.recordedVote}${r.voteSource === "snapshot" ? " (approval-time snapshot)" : ""}`;
+  return {
+    key: r.key,
+    verdict: r.verdict,
+    label: r.label,
+    red: r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT",
+    credited,
+    recordedVote: vote,
+    sentence: r.sentence,
+    action: r.action,
+    requestType: r.requestTypeName ?? r.evidence.requestType ?? "\u2014",
+    scannedAt: r.scannedAt
+  };
+}
+function sortRows(rows) {
+  return [...rows].sort((a, b) => SEVERITY2[b.verdict] - SEVERITY2[a.verdict] || a.key.localeCompare(b.key, "en", { numeric: true }));
+}
+async function pageData(deps, v) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const ledger = await deps.store.get(K.ledger);
+  const state = await deps.store.get(K.scanState);
+  const rows = await loadRows(deps, ledger?.keys);
+  const counts = countRows(rows);
+  const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
+  health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
+  const cfg = await getConfig(deps);
+  return {
+    allowed: true,
+    admin: acc.admin,
+    countsLine: ledger ? countsLine(counts) : "No scan yet.",
+    counts,
+    rows: sortRows(rows.map(toPageRow)),
+    health,
+    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
+    config: { periodDays: cfg.periodDays },
+    viewers: acc.admin ? await getViewers(deps) : []
+  };
+}
+async function scanNow(deps, v, force) {
+  const acc = await access(deps, v);
+  if (!acc.admin) return { ...NOT_ALLOWED, sentence: "Only a Jira admin can start a scan.", action: "The hourly re-check runs on its own." };
+  return runScan(deps, { budgetMs: 2e4, force });
+}
+async function setViewers(deps, v, accountIds) {
+  const acc = await access(deps, v);
+  if (!acc.admin) return { ok: false, sentence: "Only a Jira admin can change the viewer list." };
+  const ids = Array.isArray(accountIds) ? accountIds.map((x) => String(x).trim()).filter((x) => ACCOUNT_ID.test(x)) : [];
+  const uniq = [...new Set(ids)].slice(0, 200);
+  await deps.store.set(K.viewers, { accountIds: uniq });
+  return { ok: true, sentence: `Viewer list saved: ${uniq.length} account${uniq.length === 1 ? "" : "s"}.`, viewers: uniq };
+}
+async function setPeriod(deps, v, periodDays) {
+  const acc = await access(deps, v);
+  if (!acc.admin) return { ok: false, sentence: "Only a Jira admin can change the scan period." };
+  const n = periodDays === null || periodDays === "" ? null : Number(periodDays);
+  if (n !== null && (!Number.isInteger(n) || n < 1 || n > 3650)) return { ok: false, sentence: "The period must be a whole number of days between 1 and 3650, or empty for all time." };
+  const cfg = await getConfig(deps);
+  await deps.store.set(K.config, { ...cfg, periodDays: n });
+  return { ok: true, sentence: n ? `Period saved: changes created in the last ${n} days. It applies from the next scan.` : "Period saved: all time. It applies from the next scan." };
+}
+async function panelData(deps, v, issueKey) {
+  if (!issueKey) return { show: false, sentence: "No work item in view." };
+  const row = await deps.store.get(K.row(issueKey));
+  const acc = await access(deps, v);
+  const isCredited = !!row?.credited && !!v.accountId && row.credited.accountId === v.accountId;
+  if (!acc.allowed && !isCredited) return { show: false, sentence: "Ghost Approval results are shown to the people on its viewer list." };
+  if (!row) return { show: true, sentence: "Not scanned yet. The hourly re-check will classify this change if it is in the population." };
+  const pr = toPageRow(row);
+  const askYou = isCredited && pr.red;
+  return {
+    show: true,
+    row: pr,
+    wasThisYou: askYou ? { question: "Jira credits you with this approval. Was this you?", note: "Answering here is coming next; for now, tell your change manager." } : null
+  };
+}
+
+// src/mcp.ts
+async function classifyApproval(deps, payload, context) {
+  try {
+    const caller = context?.principal?.accountId ?? payload?.context?.principal?.accountId;
+    const key = String(payload?.issueKey ?? "").trim().toUpperCase();
+    const cfg = await getConfig(deps);
+    const ledger = await deps.store.get(K.ledger);
+    const projects = cfg.mcpProjects ?? [...new Set((ledger?.keys ?? []).map((k) => k.split("-")[0]))];
+    const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers: await getViewers(deps) });
+    if (!g.ok) return `Refused: ${g.sentence} ${g.action}`;
+    const row = await deps.store.get(K.row(key)) ?? await classifyKey(deps, key, cfg);
+    const p = toPageRow(row);
+    return JSON.stringify({
+      key: p.key,
+      verdict: p.verdict,
+      label: p.label,
+      jiraCredits: p.credited,
+      recordedVote: p.recordedVote,
+      sentence: p.sentence,
+      action: p.action,
+      requestType: p.requestType,
+      scannedAt: p.scannedAt,
+      evidence: row.evidence
+    });
+  } catch {
+    deps.log("mcp: unmapped failure");
+    return "Not measured: the tool could not read this change right now. Ask again in a minute.";
+  }
+}
+
+// src/index.ts
+var Resolver = import_resolver.default.default ?? import_resolver.default;
+var GENERIC = { error: true, sentence: "Something went wrong on our side. Nothing was changed.", action: "Reload the page; if it repeats, the hourly re-check keeps the results current." };
+function viewer(ctx) {
+  return { accountId: ctx?.accountId, isAdmin: viewerIsAdmin };
+}
+async function safe(name, fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    forgeDeps.log(`${name}: unmapped failure`, { name: e?.name ?? "unknown" });
+    return GENERIC;
+  }
+}
+var page = new Resolver();
+page.define("getPage", (req) => safe("getPage", () => pageData(forgeDeps, viewer(req.context))));
+page.define("scanNow", (req) => safe("scanNow", () => scanNow(forgeDeps, viewer(req.context), req.payload?.force === true)));
+page.define("setViewers", (req) => safe("setViewers", () => setViewers(forgeDeps, viewer(req.context), req.payload?.accountIds)));
+page.define("setPeriod", (req) => safe("setPeriod", () => setPeriod(forgeDeps, viewer(req.context), req.payload?.periodDays)));
+var pageResolver = page.getDefinitions();
+var panel = new Resolver();
+panel.define("getPanel", (req) => safe("getPanel", () => panelData(forgeDeps, viewer(req.context), req.context?.extension?.issue?.key)));
+var panelResolver = panel.getDefinitions();
+async function onIssueUpdated(event) {
+  const r = await handleUpdated(event, forgeDeps);
+  if (r.outcome === "stored" && r.key) {
+    await safe("fastPath", async () => classifyKey(forgeDeps, r.key, await getConfig(forgeDeps)));
+  }
+}
+async function onSchedule() {
+  await safe("schedule", async () => {
+    let p = await runScan(forgeDeps, { budgetMs: 8e5, force: false });
+    forgeDeps.log("schedule: scan", p);
+    return p;
+  });
+}
+async function mcpClassify(payload, context) {
+  return classifyApproval(forgeDeps, payload, context);
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  mcpClassify,
+  onIssueUpdated,
+  onSchedule,
+  pageResolver,
+  panelResolver
+});
