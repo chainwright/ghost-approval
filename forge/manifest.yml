@@ -56,6 +56,14 @@ modules:
           type: string
           required: true
           description: The Jira work item key of the change, for example CHG-212.
+  rovo:skill:
+    # D5: the same file as app/skill/skill.md (open-source copy for third-party agents); a test keeps them identical.
+    - key: sweep-ghost-approvals
+      source:
+        dir: skills/sweep-ghost-approvals
+      dependencies:
+        tools:
+          - classify-approval
   function:
     - key: page-resolver
       handler: gen/backend.pageResolver

@@ -1,0 +1,61 @@
+---
+name: sweep-ghost-approvals
+description: Sweep Jira Service Management changes for ghost approvals before audit fieldwork. A ghost is a change that Jira credits to a person whose own approval vote was never recorded (for example, an Automation rule set to act as that person). Uses the Ghost Approval app's read-only classify-approval tool, one change key at a time.
+license: MIT
+allowed-tools: classify-approval
+metadata:
+  app: Ghost Approval (Forge app on Jira Cloud)
+  tool: classify-approval (rovo:mcp, read-only)
+---
+
+# Sweep changes for ghost approvals before fieldwork
+
+Use this skill when someone asks who really approved a change, wants to check changes before an audit (SOC 2 CC8.1, SOX ITGC change management), or asks to "sweep", "check" or "classify" change approvals in Jira.
+
+## What the tool does
+
+`classify-approval` takes one Jira work item key (`issueKey`, for example `CHG-212`) and returns the app's stored verdict for that change. It compares two Jira records:
+
+- **Jira credits:** the History entry that moved the change past its approval step.
+- **Recorded vote:** that person's own vote in the Jira Service Management approvals record.
+
+It is read-only. It never changes Jira. It refuses keys from projects the app does not scan and callers who are not on the app's viewer list.
+
+## Steps
+
+1. **Get the keys.** Use the keys the user gives you. If they give a project and a period instead, list the change keys with whatever Jira search tool you have (for example a JQL search such as `project = CHG AND created >= -90d`). Ghost Approval does not search; it classifies one key per call.
+2. **Classify each key** with `classify-approval`. Call it once per key. Do not guess a verdict for a key you did not classify.
+3. **Read the result.** A JSON result has `verdict`, `jiraCredits`, `recordedVote`, `sentence`, `action`, `wasThisYou` and `evidence`. A text result that starts with `Refused:` or `Not measured:` is not a verdict.
+4. **Report exceptions first**, in this order: `GHOST`, `GHOST_NO_SNAPSHOT`, `CANNOT_DETERMINE`, `NOT_MEASURED`. Then give one count line for every other verdict.
+5. **For each exception**, quote `sentence` and `action` exactly as returned. Give `jiraCredits` and `recordedVote`. If `wasThisYou` is set, say what the credited person answered (ratified, disputed with an exception item key, or "a rule I set up").
+
+## Verdicts
+
+| Verdict | Say |
+|---|---|
+| `GHOST` | Jira credits a person, the step is approved, and that person's own vote is pending or declined. Exception. |
+| `GHOST_NO_SNAPSHOT` | Same, seen on a re-read that lists only decided votes; no vote from that person is recorded. Exception. |
+| `CANNOT_DETERMINE` | The records don't settle it. Review by hand. Never report it as approved. |
+| `NOT_MEASURED` | The app could not read one of the records. Never report it as approved. |
+| `NO_APPROVAL_RECORD` | The change has no approval step. Not a ghost, but an auditor may still ask why. |
+| `AUTOMATION_APP` | An app or rule account moved it past approval under its own name. Not a ghost. |
+| `STANDARD` | A pre-approved standard change type, as set by the Jira admin. |
+| `PERSON` | The person Jira credits did vote to approve. |
+
+## Rules
+
+- Do not call a change "approved by <name>" unless the verdict is `PERSON`.
+- Do not soften a ghost. Use the returned sentence, for example: "Jira credits Lee with the approval. Lee's own vote is still pending."
+- Do not blame anyone. A ghost means the two records disagree; the credited person may not know. The app asks them "Was this you?".
+- If a call is refused, pass the refusal sentence on as it is and stop for that key. Don't retry with another key format.
+- Say what you did not check: keys you were not given, and any key that was refused or not measured.
+
+## Example
+
+User: "Before fieldwork, check CHG-210 to CHG-214."
+
+You call `classify-approval` five times. You answer:
+
+> 1 ghost in 5 changes.
+> **CHG-212 · Ghost.** Jira credits Lee Park with the approval. Lee Park's own vote is still pending. Action: Ask Lee Park "Was this you?" on CHG-212. If the answer is no, open an exception item.
+> Others: 3 approved by the person Jira credits, 1 with no approval record.

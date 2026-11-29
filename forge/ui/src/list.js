@@ -1,7 +1,7 @@
 // A: the global page. Split-flap count headline, then the calm list (direction 1), filters by verdict.
 import { h, timeLocal, plural } from './dom.js';
 import { flap, flipIn } from './flap.js';
-import { ORDER, meta, isGhost, tag, answerLine } from './verdict.js';
+import { ORDER, meta, isGhost, tag, answerLine, voteLabel } from './verdict.js';
 import { banner } from './states.js';
 
 const PAGE = 60;
@@ -35,7 +35,9 @@ function row(r, open) {
   h('span', { class: 'rt' }, r.requestType),
   h('span', { class: 'cr' }, h('span', { class: 'pill' + (noPerson ? ' dash' : '') }, noPerson ? 'nobody' : r.credited)),
   h('span', { class: 'seam', 'aria-hidden': 'true' }, g ? h('span', { class: 'ne' }, '≠') : h('span', { class: 'eq' + (m.seam === '=' ? '' : ' n') }, m.seam)),
-  h('span', { class: 'rc' }, h('span', { class: 'pill' + (r.recordedVote === '—' ? ' dash' : '') }, r.recordedVote === '—' ? (gap ? 'no record' : '—') : r.recordedVote)),
+  h('span', { class: 'rc' }, r.recordedVote === '—'
+    ? h('span', { class: 'pill dash' }, gap ? 'no record' : '—')
+    : h('span', { class: 'pill', title: voteLabel(r.recordedVote).title }, voteLabel(r.recordedVote).short)),
   h('span', { class: 'v' }, tag(r.verdict)),
   (g || gap || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'NOT_MEASURED') ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost. ') : null, r.sentence) : null,
   r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null);

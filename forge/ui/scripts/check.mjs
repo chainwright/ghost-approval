@@ -27,5 +27,13 @@ for (const f of files(src)) {
   if (/\berr(or)?\.message\b|\be\.message\b/.test(t)) bad(`raw error message used in ${f.pathname.split('/src/')[1]}`);
   if (/\.innerHTML\s*=/.test(t)) bad(`innerHTML in ${f.pathname.split('/src/')[1]}`);
 }
+// D5: the list's vote pill must never truncate. Every recordedVote form page.ts can emit maps to a short label.
+const { voteLabel } = await import(new URL('../src/verdict.js', import.meta.url));
+for (const v of ['pending', 'approved', 'declined', 'pending (approval-time snapshot)', 'approved (approval-time snapshot)',
+  'declined (approval-time snapshot)', 'no vote recorded', 'not visible on this read']) {
+  const l = voteLabel(v);
+  if (l.short.length > 20) bad(`vote pill "${l.short}" longer than 20 chars`);
+  if (!l.title.startsWith(v.split(' (')[0])) bad(`vote tooltip "${l.title}" lost the vote word`);
+}
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

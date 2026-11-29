@@ -39,6 +39,20 @@ export function voteKind(recordedVote) {
   return 'none';
 }
 
+/** List pill text (D5): a short label that never truncates, plus the full text for the tooltip.
+ *  "pending (approval-time snapshot)" → "pending · snapshot"; "not visible on this read" → "not visible". */
+export function voteLabel(recordedVote) {
+  const full = String(recordedVote ?? '');
+  const m = /^(.*?) \((.+)\)$/.exec(full);
+  if (m) {
+    const src = /approval-time snapshot/.test(m[2]) ? 'snapshot' : m[2];
+    const tip = /approval-time snapshot/.test(m[2]) ? `${m[1]}, read from the approval-time snapshot` : full;
+    return { short: `${m[1]} · ${src}`, title: tip };
+  }
+  if (full === 'not visible on this read') return { short: 'not visible', title: full };
+  return { short: full, title: full };
+}
+
 /** B headline from the row copy: pending → "X's own vote is still pending"; absent → "No vote from X is recorded". */
 export function headline(row) {
   const name = row.credited && row.credited !== '—' ? row.credited : 'the credited person';
