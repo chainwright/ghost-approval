@@ -1,0 +1,87 @@
+// The PLAN §7 error table with the D1 amendments (§9.6), as data, plus the copy for every reason code.
+// Rule: the UI shows `sentence` + `action` from here; it never shows a raw err.message or Jira errorMessage (claim C8).
+import type { ApprovalsRead } from './jira.ts';
+import type { NoRecordKind, ReasonCode, VerdictClass } from './types.ts';
+
+export interface ErrorTableRow {
+  /** What was observed on the approvals read. */
+  match: string;
+  reason: ReasonCode;
+  verdict: VerdictClass;
+  noRecordKind?: NoRecordKind;
+  /** Where the row came from. */
+  source: string;
+}
+
+export const ERROR_TABLE: readonly ErrorTableRow[] = [
+  { match: '200, size 0 (values: [])', reason: 'no_approval_step', verdict: 'NO_APPROVAL_RECORD', noRecordKind: 'no_approval_step', source: 'PLAN §9.6; D1 Q2 n = 14' },
+  { match: '404 sd.customerview.error.vpOriginMissing', reason: 'not_service_request', verdict: 'NO_APPROVAL_RECORD', noRecordKind: 'not_service_request', source: 'PLAN §7, §9.6; D1 Q2 n = 2' },
+  { match: '401 / 403', reason: 'no_access', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+  { match: '403 sd.jsm.agent.servicedesk.error.project.nopermission.galaxia (asUser fallback only)', reason: 'no_access_as_user', verdict: 'NOT_MEASURED', source: 'PLAN §9.6; D1 Q1' },
+  { match: '404 (any other)', reason: 'issue_deleted', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+  { match: '429', reason: 'rate_limited', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+  { match: '5xx / timeout (status 0)', reason: 'not_measured_this_time', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+  { match: 'anything else', reason: 'unmapped', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+];
+
+const GALAXIA = 'sd.jsm.agent.servicedesk.error.project.nopermission.galaxia';
+
+/** Maps a non-ok approvals read to its table row. Pure; reads only status and i18nKey. */
+export function errorRowFor(read: Exclude<ApprovalsRead, { kind: 'ok' }>): ErrorTableRow {
+  const pick = (r: ReasonCode): ErrorTableRow => ERROR_TABLE.find((row) => row.reason === r)!;
+  if (read.kind === 'no-request-type') return pick('not_service_request');
+  const { status, i18nKey } = read;
+  if (status === 404 && i18nKey === 'sd.customerview.error.vpOriginMissing') return pick('not_service_request');
+  if (status === 403 && i18nKey === GALAXIA) return pick('no_access_as_user');
+  if (status === 401 || status === 403) return pick('no_access');
+  if (status === 404) return pick('issue_deleted');
+  if (status === 429) return pick('rate_limited');
+  if (status === 0 || (status >= 500 && status <= 599)) return pick('not_measured_this_time');
+  return pick('unmapped');
+}
+
+export interface CopyVars {
+  /** Display name of the credited account; falls back to a neutral phrase. */
+  name: string;
+  key: string;
+  requestType: string;
+  required: string;
+  approved: string;
+}
+
+type Template = (v: CopyVars) => string;
+export interface ReasonCopy { sentence: Template; action: Template }
+
+const ASK: Template = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item.`;
+const RECHECK: Template = () => 'Nothing to do now: the scheduled re-check reads it again.';
+
+/** Copy for every reason code. PLAN §9.2: "pending" only when a full list shows it; otherwise "No vote ... is recorded". */
+export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
+  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded.`, action: () => 'No action needed.' },
+  app_author: { sentence: (v) => `An app account (${v.name}) moved this change past approval. No person is credited.`, action: () => 'Make sure the rule or app that approves this change type is documented as an approved control.' },
+  ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
+  ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
+  ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded; decided votes are visible on this read, so a real vote would show.`, action: ASK },
+  not_service_request: { sentence: () => 'Not a service request: no approval record exists.', action: () => 'If this change needs approval, raise it through a request type that has an approval step.' },
+  no_approval_step: { sentence: () => 'No approval step on this request.', action: () => 'If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change.' },
+  standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => 'Confirm once a quarter that the standard-change list is still current.' },
+  required_votes_unmet: { sentence: (v) => `Jira shows this step approved with ${v.approved} of ${v.required} required votes recorded.`, action: () => 'Check the workflow approval condition for this step, then re-check this change.' },
+  required_votes_unknown: { sentence: () => 'The approval condition for this step could not be read, so the number of required votes is unknown.', action: () => 'Check the workflow approval condition for this step, then re-check this change.' },
+  author_type_unknown: { sentence: () => 'The account that moved this change past approval has no readable account type, so it is not known whether a person acted.', action: () => 'Open the change History and check who moved it out of the approval status.' },
+  actor_records_disagree: { sentence: () => 'The History author and the approval-time event name different kinds of actor for the same transition.', action: () => 'Open the change History and the automation audit log for that time, then re-check this change.' },
+  votes_records_disagree: { sentence: (v) => `The re-read and the approval-time snapshot disagree about ${v.name}'s vote.`, action: () => 'Re-check this change; if they still disagree, review the approval by hand.' },
+  approver_list_filtered: { sentence: (v) => `This read shows only the approvers who decided, and it is not known whether the step uses approver groups, so ${v.name}'s vote can't be confirmed.`, action: () => 'Set the step type for this request type, or wait for the next approval-time snapshot.' },
+  transition_not_found: { sentence: () => 'The approval step is approved, but no status change in History lines up with the approval time.', action: () => 'Open the change History and check who moved it out of the approval status.' },
+  step_not_in_reread: { sentence: () => 'The approval step from the approval-time snapshot is missing from the current approvals record.', action: () => 'Review this change by hand; the approvals record may have been reset.' },
+  step_pending: { sentence: () => 'The approval step is still pending, so there is no approval to attribute yet.', action: RECHECK },
+  step_declined: { sentence: () => 'The approval step was declined, so there is no approval to attribute.', action: () => 'No action needed unless the change went ahead anyway.' },
+  approvals_not_read: { sentence: () => 'The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.', action: RECHECK },
+  changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
+  no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
+  no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => 'Use the app page, which reads as the app, or ask an admin for access to the space.' },
+  issue_deleted: { sentence: () => 'This change was deleted after the scan.', action: () => 'It stays in the scan ledger, flagged. Check why it was deleted.' },
+  rate_limited: { sentence: () => 'Jira asked the app to slow down. Re-checking shortly.', action: RECHECK },
+  not_measured_this_time: { sentence: () => 'Not measured this time: Jira did not answer.', action: RECHECK },
+  unmapped: { sentence: () => 'Not measured: Jira returned an answer the app does not recognise.', action: () => 'The response is logged as UNMAPPED. Re-check later; if it repeats, report it.' },
+};

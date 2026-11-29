@@ -1,0 +1,158 @@
+{
+ "key": "ENGS-59",
+ "expectedClass": "ghost",
+ "how": "rule, actor = the approver himself",
+ "origin": "cde2",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 200,
+  "body": {
+   "size": 1,
+   "start": 0,
+   "limit": 50,
+   "isLastPage": true,
+   "values": [
+    {
+     "id": "3843",
+     "name": "Authorize",
+     "finalDecision": "approved",
+     "canAnswerApproval": false,
+     "approvers": [
+      {
+       "approver": {
+        "accountId": "712020:anon-01",
+        "displayName": "Roman P.",
+        "active": true,
+        "timeZone": "America/New_York"
+       },
+       "approverDecision": "pending"
+      },
+      {
+       "approver": {
+        "accountId": "712020:anon-02",
+        "displayName": "config-fy26-bot",
+        "active": true,
+        "timeZone": "America/New_York"
+       },
+       "approverDecision": "pending"
+      },
+      {
+       "approver": {
+        "accountId": "712020:anon-03",
+        "displayName": "OneAtlassian Bitbucket0",
+        "active": true,
+        "timeZone": "America/New_York"
+       },
+       "approverDecision": "pending"
+      },
+      {
+       "approver": {
+        "accountId": "712020:anon-04",
+        "displayName": "provision-fy26-5-bot",
+        "active": true,
+        "timeZone": "America/New_York"
+       },
+       "approverDecision": "pending"
+      }
+     ],
+     "createdDate": {
+      "iso8601": "2026-11-29T05:05:02-0500",
+      "jira": "2026-11-29T05:05:02.541-0500",
+      "friendly": "Today 5:05 AM",
+      "epochMillis": 1795946702541
+     },
+     "completedDate": {
+      "iso8601": "2026-11-29T05:05:44-0500",
+      "jira": "2026-11-29T05:05:44.272-0500",
+      "friendly": "Today 5:05 AM",
+      "epochMillis": 1795946744272
+     }
+    }
+   ]
+  }
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 3,
+  "isLast": true,
+  "values": [
+   {
+    "id": "244111",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-29T05:05:00.838-0500",
+    "items": [
+     {
+      "field": "Approver groups",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10080",
+      "from": null,
+      "fromString": null,
+      "to": null,
+      "toString": "[jira-guests-one-atlas-tgca]"
+     },
+     {
+      "field": "labels",
+      "fieldtype": "jira",
+      "fieldId": "labels",
+      "from": null,
+      "fromString": "",
+      "to": null,
+      "toString": "cde2-G1 cde2-go-person"
+     }
+    ]
+   },
+   {
+    "id": "244112",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-29T05:05:02.022-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10010",
+      "fromString": "Review",
+      "to": "10013",
+      "toString": "Authorize"
+     }
+    ]
+   },
+   {
+    "id": "244126",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-29T05:05:44.456-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10013",
+      "fromString": "Authorize",
+      "to": "10016",
+      "toString": "Awaiting implementation"
+     }
+    ]
+   }
+  ]
+ }
+}

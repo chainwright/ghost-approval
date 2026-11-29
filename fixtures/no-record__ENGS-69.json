@@ -1,0 +1,38 @@
+{
+ "key": "ENGS-69",
+ "expectedClass": "no-record",
+ "how": "issue created via /rest/api/3/issue, no request type",
+ "origin": "d1",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 404,
+  "body": {
+   "errorMessage": "Either you don't have access to this request type, or it doesn't exist.",
+   "i18nErrorMessage": {
+    "i18nKey": "sd.customerview.error.vpOriginMissing",
+    "parameters": []
+   }
+  }
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 0,
+  "isLast": true,
+  "values": []
+ },
+ "asAppView": {
+  "status": 404,
+  "size": null,
+  "values": [],
+  "body": {
+   "errorMessage": "Either you don't have access to this request type, or it doesn't exist.",
+   "i18nErrorMessage": {
+    "i18nKey": "sd.customerview.error.vpOriginMissing",
+    "parameters": []
+   }
+  }
+ },
+ "noRecordKind": "404-vpOriginMissing"
+}

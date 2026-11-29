@@ -1,0 +1,229 @@
+{
+ "key": "ITS-6263",
+ "expectedClass": "no-record",
+ "how": "existing site change with a request type but no approval step: approval endpoint 200, size 0 (read-only in D1)",
+ "origin": "d1-readonly",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 200,
+  "body": {
+   "size": 0,
+   "start": 0,
+   "limit": 50,
+   "isLastPage": true,
+   "values": []
+  }
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 9,
+  "isLast": true,
+  "values": [
+   {
+    "id": "243164",
+    "author": {
+     "accountId": "legacy:anon-06",
+     "displayName": "Atlassian Assist",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-03-05T16:23:38.423-0500",
+    "items": [
+     {
+      "field": "Sentiment",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10226",
+      "from": null,
+      "fromString": null,
+      "to": "2000",
+      "toString": "Neutral"
+     }
+    ]
+   },
+   {
+    "id": "243165",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-03-05T16:23:41.870-0500",
+    "items": [
+     {
+      "field": "assignee",
+      "fieldtype": "jira",
+      "fieldId": "assignee",
+      "from": null,
+      "fromString": null,
+      "to": "legacy:anon-10",
+      "toString": "Emma Paris",
+      "tmpFromAccountId": null,
+      "tmpToAccountId": "legacy:anon-10"
+     }
+    ]
+   },
+   {
+    "id": "243166",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-03-05T16:23:43.494-0500",
+    "items": [
+     {
+      "field": "labels",
+      "fieldtype": "jira",
+      "fieldId": "labels",
+      "from": null,
+      "fromString": "",
+      "to": null,
+      "toString": "VIP"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243167",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-03-05T16:23:44.442-0500",
+    "items": [
+     {
+      "field": "Region",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10089",
+      "from": null,
+      "fromString": null,
+      "to": "[0a60bf0b-ed2b-4328-b3aa-f2f8451f1c96:16]",
+      "toString": "AMER"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243200",
+    "author": {
+     "accountId": "legacy:anon-11",
+     "displayName": "field-demo-bot",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-03-09T12:06:39.935-0400",
+    "items": [
+     {
+      "field": "Change type",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10005",
+      "from": null,
+      "fromString": null,
+      "to": "10005",
+      "toString": "Normal"
+     }
+    ]
+   },
+   {
+    "id": "243201",
+    "author": {
+     "accountId": "legacy:anon-11",
+     "displayName": "field-demo-bot",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-03-09T12:06:51.723-0400",
+    "items": [
+     {
+      "field": "Impact",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10004",
+      "from": null,
+      "fromString": null,
+      "to": "10001",
+      "toString": "Significant / Large"
+     }
+    ]
+   },
+   {
+    "id": "243202",
+    "author": {
+     "accountId": "legacy:anon-11",
+     "displayName": "field-demo-bot",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-03-09T12:06:56.213-0400",
+    "items": [
+     {
+      "field": "Urgency",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10034",
+      "from": "10022",
+      "fromString": "Medium",
+      "to": "10020",
+      "toString": "Critical"
+     }
+    ]
+   },
+   {
+    "id": "243203",
+    "author": {
+     "accountId": "legacy:anon-11",
+     "displayName": "field-demo-bot",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-03-09T12:07:01.703-0400",
+    "items": [
+     {
+      "field": "Change risk",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10006",
+      "from": null,
+      "fromString": null,
+      "to": "10007",
+      "toString": "Critical"
+     }
+    ]
+   },
+   {
+    "id": "243204",
+    "author": {
+     "accountId": "legacy:anon-11",
+     "displayName": "field-demo-bot",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-03-09T12:07:06.094-0400",
+    "items": [
+     {
+      "field": "Change reason",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10007",
+      "from": null,
+      "fromString": null,
+      "to": "10012",
+      "toString": "Upgrade"
+     }
+    ]
+   }
+  ]
+ },
+ "noRecordKind": "200-empty"
+}

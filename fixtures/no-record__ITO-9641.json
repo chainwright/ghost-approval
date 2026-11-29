@@ -1,0 +1,275 @@
+{
+ "key": "ITO-9641",
+ "expectedClass": "no-record",
+ "how": "existing site change with a request type but no approval step: approval endpoint 200, size 0 (read-only in D1)",
+ "origin": "d1-readonly",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 200,
+  "body": {
+   "size": 0,
+   "start": 0,
+   "limit": 50,
+   "isLastPage": true,
+   "values": []
+  }
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 11,
+  "isLast": true,
+  "values": [
+   {
+    "id": "242868",
+    "author": {
+     "accountId": "legacy:anon-06",
+     "displayName": "Atlassian Assist",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:43:58.838-0500",
+    "items": [
+     {
+      "field": "Sentiment",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10226",
+      "from": null,
+      "fromString": null,
+      "to": "3000",
+      "toString": "Positive"
+     }
+    ]
+   },
+   {
+    "id": "242867",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:44:01.046-0500",
+    "items": [
+     {
+      "field": "assignee",
+      "fieldtype": "jira",
+      "fieldId": "assignee",
+      "from": null,
+      "fromString": null,
+      "to": "legacy:anon-08",
+      "toString": "Kevin Campbell",
+      "tmpFromAccountId": null,
+      "tmpToAccountId": "legacy:anon-08"
+     }
+    ]
+   },
+   {
+    "id": "242869",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:44:02.336-0500",
+    "items": [
+     {
+      "field": "Impact",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10004",
+      "from": null,
+      "fromString": null,
+      "to": "10001",
+      "toString": "Significant / Large"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "242870",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:44:03.061-0500",
+    "items": [
+     {
+      "field": "Change risk",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10006",
+      "from": null,
+      "fromString": null,
+      "to": "10008",
+      "toString": "High"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "242871",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:44:03.328-0500",
+    "items": [
+     {
+      "field": "priority",
+      "fieldtype": "jira",
+      "fieldId": "priority",
+      "from": "10000",
+      "fromString": "Critical",
+      "to": "2",
+      "toString": "High"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "242872",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2025-12-12T17:44:04.638-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10010",
+      "fromString": "Review",
+      "to": "10012",
+      "toString": "Planning"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "242873",
+    "author": {
+     "accountId": "legacy:anon-09",
+     "displayName": "Mitch Davis",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2025-12-12T17:57:18.160-0500",
+    "items": [
+     {
+      "field": "Implementation plan",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10042",
+      "from": null,
+      "fromString": null,
+      "to": "",
+      "toString": "1. Trigger deployment via the CI/CD pipeline.\n2. Automated tests run in staging environment.\n3. If tests pass, pipeline promotes changes to production.\n4. Application observability tools monitor deployment.\n5. Automated rollback if any critical errors are detected."
+     }
+    ]
+   },
+   {
+    "id": "242874",
+    "author": {
+     "accountId": "legacy:anon-09",
+     "displayName": "Mitch Davis",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2025-12-12T17:57:32.233-0500",
+    "items": [
+     {
+      "field": "Backout plan",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10043",
+      "from": null,
+      "fromString": null,
+      "to": "",
+      "toString": "Automated rollback is built into the pipeline. If deployment fails or monitoring detects issues, the previous stable version is restored automatically."
+     }
+    ]
+   },
+   {
+    "id": "242875",
+    "author": {
+     "accountId": "legacy:anon-09",
+     "displayName": "Mitch Davis",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2025-12-12T17:57:41.144-0500",
+    "items": [
+     {
+      "field": "Test plan",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10044",
+      "from": null,
+      "fromString": null,
+      "to": "",
+      "toString": "The process is fully automated, well understood, and has been executed multiple times without incident. All steps are documented and monitored."
+     }
+    ]
+   },
+   {
+    "id": "242876",
+    "author": {
+     "accountId": "legacy:anon-09",
+     "displayName": "Mitch Davis",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2025-12-12T17:58:25.880-0500",
+    "items": [
+     {
+      "field": "Details",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10179",
+      "from": null,
+      "fromString": null,
+      "to": "",
+      "toString": "The use of WebSockets allows for immediate updates, meaning that users see changes as they happen. Additionally, the system is designed to minimize latency, aiming for synchronization times of less than 200 milliseconds. This change aims to improve the current state."
+     }
+    ]
+   },
+   {
+    "id": "242877",
+    "author": {
+     "accountId": "legacy:anon-09",
+     "displayName": "Mitch Davis",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2025-12-12T18:00:12.744-0500",
+    "items": [
+     {
+      "field": "description",
+      "fieldtype": "jira",
+      "fieldId": "description",
+      "from": null,
+      "fromString": null,
+      "to": null,
+      "toString": "This change request proposes an update to the Dashloop API aimed at enhancing performance and reducing latency during network synchronization across devices. The current API implementation has been identified as a bottleneck, leading to delays in data synchronization, which affects user experience and operational efficiency.\n\nObjectives:\n\n* Optimize API endpoints to handle requests more efficiently.\n* Implement asynchronous processing where applicable to improve response times.\n* Enhance data caching mechanisms to minimize redundant network calls.\n* Conduct thorough testing to ensure stability and performance improvements post-update.\n\nExpected Benefits:\n\n* Reduced latency in network syncs, leading to a smoother user experience.\n* Improved overall performance of the application, facilitating better resource utilization.\n* Increased reliability in data synchronization across devices, ensuring users have access to the most current information.\n\nThis update is critical for maintaining the application's performance standards and meeting user expectations."
+     }
+    ]
+   }
+  ]
+ },
+ "noRecordKind": "200-empty"
+}

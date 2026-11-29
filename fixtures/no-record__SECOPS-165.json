@@ -1,0 +1,74 @@
+{
+ "key": "SECOPS-165",
+ "expectedClass": "no-record",
+ "how": "[System] Change issue type with no request type; approval endpoint 404 vpOriginMissing (spike 5 text; body not saved)",
+ "origin": "spike5",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 404,
+  "body": {
+   "errorMessage": "Either you don't have access to this request type, or it doesn't exist.",
+   "i18nErrorMessage": {
+    "i18nKey": "sd.customerview.error.vpOriginMissing",
+    "parameters": []
+   }
+  },
+  "note": "body as measured on ENGS-68/69 in D1; SECOPS-165 status from spike 5 text"
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 2,
+  "isLast": true,
+  "values": [
+   {
+    "id": "243981",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-29T00:14:45.962-0500",
+    "items": [
+     {
+      "field": "assignee",
+      "fieldtype": "jira",
+      "fieldId": "assignee",
+      "from": null,
+      "fromString": null,
+      "to": "712020:anon-04",
+      "toString": "provision-fy26-5-bot",
+      "tmpFromAccountId": null,
+      "tmpToAccountId": "712020:anon-04"
+     }
+    ]
+   },
+   {
+    "id": "243982",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-29T00:14:57.923-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10010",
+      "fromString": "Review",
+      "to": "10013",
+      "toString": "Authorize"
+     }
+    ]
+   }
+  ]
+ },
+ "noRecordKind": "404-vpOriginMissing"
+}

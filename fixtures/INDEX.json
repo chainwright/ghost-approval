@@ -1,0 +1,416 @@
+{
+ "counts": {
+  "hand": 22,
+  "app": 7,
+  "ghost": 11,
+  "no-record": 5
+ },
+ "total": 45,
+ "fixtures": [
+  {
+   "file": "hand__ENGS-31.json",
+   "key": "ENGS-31",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-32.json",
+   "key": "ENGS-32",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-33.json",
+   "key": "ENGS-33",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-34.json",
+   "key": "ENGS-34",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-35.json",
+   "key": "ENGS-35",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-36.json",
+   "key": "ENGS-36",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-37.json",
+   "key": "ENGS-37",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-38.json",
+   "key": "ENGS-38",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-39.json",
+   "key": "ENGS-39",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-40.json",
+   "key": "ENGS-40",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-41.json",
+   "key": "ENGS-41",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-42.json",
+   "key": "ENGS-42",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-43.json",
+   "key": "ENGS-43",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-47.json",
+   "key": "ENGS-47",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-48.json",
+   "key": "ENGS-48",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-49.json",
+   "key": "ENGS-49",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-50.json",
+   "key": "ENGS-50",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-51.json",
+   "key": "ENGS-51",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-52.json",
+   "key": "ENGS-52",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-53.json",
+   "key": "ENGS-53",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-54.json",
+   "key": "ENGS-54",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ENGS-55.json",
+   "key": "ENGS-55",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-56.json",
+   "key": "ENGS-56",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-57.json",
+   "key": "ENGS-57",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-58.json",
+   "key": "ENGS-58",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-44.json",
+   "key": "ENGS-44",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-45.json",
+   "key": "ENGS-45",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-46.json",
+   "key": "ENGS-46",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike5",
+   "hasEvent": true,
+   "hasAsAppView": false
+  },
+  {
+   "file": "app__ITO-9642.json",
+   "key": "ITO-9642",
+   "expectedClass": "app",
+   "noRecordKind": null,
+   "origin": "spike4",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ITO-9645.json",
+   "key": "ITO-9645",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "spike4",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ITO-9652.json",
+   "key": "ITO-9652",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "spike4",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-59.json",
+   "key": "ENGS-59",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "cde2",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "ghost__ENGS-60.json",
+   "key": "ENGS-60",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "cde2",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-61.json",
+   "key": "ENGS-61",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "cde2",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-62.json",
+   "key": "ENGS-62",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "cde2",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-63.json",
+   "key": "ENGS-63",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "cde2",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "no-record__SECOPS-165.json",
+   "key": "SECOPS-165",
+   "expectedClass": "no-record",
+   "noRecordKind": "404-vpOriginMissing",
+   "origin": "spike5",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "hand__ENGS-64.json",
+   "key": "ENGS-64",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "d1",
+   "hasEvent": true,
+   "hasAsAppView": true
+  },
+  {
+   "file": "hand__ENGS-65.json",
+   "key": "ENGS-65",
+   "expectedClass": "hand",
+   "noRecordKind": null,
+   "origin": "d1",
+   "hasEvent": true,
+   "hasAsAppView": true
+  },
+  {
+   "file": "ghost__ENGS-66.json",
+   "key": "ENGS-66",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "d1",
+   "hasEvent": true,
+   "hasAsAppView": true
+  },
+  {
+   "file": "ghost__ENGS-67.json",
+   "key": "ENGS-67",
+   "expectedClass": "ghost",
+   "noRecordKind": null,
+   "origin": "d1",
+   "hasEvent": true,
+   "hasAsAppView": true
+  },
+  {
+   "file": "no-record__ENGS-68.json",
+   "key": "ENGS-68",
+   "expectedClass": "no-record",
+   "noRecordKind": "404-vpOriginMissing",
+   "origin": "d1",
+   "hasEvent": false,
+   "hasAsAppView": true
+  },
+  {
+   "file": "no-record__ENGS-69.json",
+   "key": "ENGS-69",
+   "expectedClass": "no-record",
+   "noRecordKind": "404-vpOriginMissing",
+   "origin": "d1",
+   "hasEvent": false,
+   "hasAsAppView": true
+  },
+  {
+   "file": "no-record__ITO-9641.json",
+   "key": "ITO-9641",
+   "expectedClass": "no-record",
+   "noRecordKind": "200-empty",
+   "origin": "d1-readonly",
+   "hasEvent": false,
+   "hasAsAppView": false
+  },
+  {
+   "file": "no-record__ITS-6263.json",
+   "key": "ITS-6263",
+   "expectedClass": "no-record",
+   "noRecordKind": "200-empty",
+   "origin": "d1-readonly",
+   "hasEvent": false,
+   "hasAsAppView": false
+  }
+ ]
+}

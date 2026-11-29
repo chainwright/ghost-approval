@@ -1,0 +1,368 @@
+{
+ "key": "ITO-9652",
+ "expectedClass": "ghost",
+ "how": "throwaway rule, actor = the approver himself",
+ "origin": "spike4",
+ "site": "one-atlas-tgca (dev)",
+ "approvalsView": "admin-rest (token user = site admin; full approver list)",
+ "approvals": {
+  "status": 200,
+  "body": {
+   "size": 1,
+   "start": 0,
+   "limit": 50,
+   "isLastPage": true,
+   "values": [
+    {
+     "id": "3812",
+     "name": "Authorize",
+     "finalDecision": "approved",
+     "canAnswerApproval": false,
+     "approvers": [
+      {
+       "approver": {
+        "accountId": "712020:anon-01",
+        "displayName": "Roman P.",
+        "active": true,
+        "timeZone": "America/New_York"
+       },
+       "approverDecision": "pending"
+      }
+     ],
+     "createdDate": {
+      "iso8601": "2026-11-28T23:23:06-0500",
+      "jira": "2026-11-28T23:23:06.009-0500",
+      "friendly": "Today 11:23 PM",
+      "epochMillis": 1795926186009
+     },
+     "completedDate": {
+      "iso8601": "2026-11-28T23:23:40-0500",
+      "jira": "2026-11-28T23:23:40.965-0500",
+      "friendly": "Today 11:23 PM",
+      "epochMillis": 1795926220965
+     }
+    }
+   ]
+  }
+ },
+ "changelog": {
+  "maxResults": 100,
+  "startAt": 0,
+  "total": 13,
+  "isLast": true,
+  "values": [
+   {
+    "id": "243961",
+    "author": {
+     "accountId": "legacy:anon-06",
+     "displayName": "Atlassian Assist",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:48.507-0500",
+    "items": [
+     {
+      "field": "Sentiment",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10226",
+      "from": null,
+      "fromString": null,
+      "to": "1000",
+      "toString": "Negative"
+     }
+    ]
+   },
+   {
+    "id": "243962",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:50.518-0500",
+    "items": [
+     {
+      "field": "assignee",
+      "fieldtype": "jira",
+      "fieldId": "assignee",
+      "from": null,
+      "fromString": null,
+      "to": "legacy:anon-08",
+      "toString": "Kevin Campbell",
+      "tmpFromAccountId": null,
+      "tmpToAccountId": "legacy:anon-08"
+     }
+    ]
+   },
+   {
+    "id": "243963",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:50.596-0500",
+    "items": [
+     {
+      "field": "assignee",
+      "fieldtype": "jira",
+      "fieldId": "assignee",
+      "from": null,
+      "fromString": null,
+      "to": "legacy:anon-07",
+      "toString": "Ryan Lee",
+      "tmpFromAccountId": null,
+      "tmpToAccountId": "legacy:anon-07"
+     }
+    ]
+   },
+   {
+    "id": "243964",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:50.888-0500",
+    "items": [
+     {
+      "field": "Change risk",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10006",
+      "from": null,
+      "fromString": null,
+      "to": "10010",
+      "toString": "Low"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243965",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:51.056-0500",
+    "items": [
+     {
+      "field": "Impact",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10004",
+      "from": null,
+      "fromString": null,
+      "to": "10003",
+      "toString": "Minor / Localized"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243966",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:51.944-0500",
+    "items": [
+     {
+      "field": "priority",
+      "fieldtype": "jira",
+      "fieldId": "priority",
+      "from": "10000",
+      "fromString": "Critical",
+      "to": "3",
+      "toString": "Medium"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243967",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:22:52.046-0500",
+    "items": [
+     {
+      "field": "Change type",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10005",
+      "from": null,
+      "fromString": null,
+      "to": "10005",
+      "toString": "Normal"
+     }
+    ],
+    "historyMetadata": {}
+   },
+   {
+    "id": "243968",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-28T23:23:01.580-0500",
+    "items": [
+     {
+      "field": "Approvers",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10003",
+      "from": null,
+      "fromString": null,
+      "to": "[712020:anon-01]",
+      "toString": "[Roman P.]"
+     },
+     {
+      "field": "Impact",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10004",
+      "from": "10003",
+      "fromString": "Minor / Localized",
+      "to": "10000",
+      "toString": "Extensive / Widespread"
+     },
+     {
+      "field": "Change risk",
+      "fieldtype": "custom",
+      "fieldId": "customfield_10006",
+      "from": "10010",
+      "fromString": "Low",
+      "to": "10008",
+      "toString": "High"
+     }
+    ]
+   },
+   {
+    "id": "243969",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-28T23:23:05.498-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10010",
+      "fromString": "Review",
+      "to": "10013",
+      "toString": "Authorize"
+     }
+    ]
+   },
+   {
+    "id": "243970",
+    "author": {
+     "accountId": "712020:anon-01",
+     "displayName": "Roman P.",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "atlassian"
+    },
+    "created": "2026-11-28T23:23:41.105-0500",
+    "items": [
+     {
+      "field": "status",
+      "fieldtype": "jira",
+      "fieldId": "status",
+      "from": "10013",
+      "fromString": "Authorize",
+      "to": "10016",
+      "toString": "Awaiting implementation"
+     }
+    ]
+   },
+   {
+    "id": "243971",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:23:43.304-0500",
+    "items": [
+     {
+      "field": "Sub-task",
+      "fieldtype": "jira",
+      "fieldId": "subtask",
+      "from": null,
+      "fromString": null,
+      "to": "66501",
+      "toString": "ITO-9653"
+     }
+    ]
+   },
+   {
+    "id": "243973",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:23:44.654-0500",
+    "items": [
+     {
+      "field": "Sub-task",
+      "fieldtype": "jira",
+      "fieldId": "subtask",
+      "from": null,
+      "fromString": null,
+      "to": "66502",
+      "toString": "ITO-9654"
+     }
+    ]
+   },
+   {
+    "id": "243976",
+    "author": {
+     "accountId": "557058:anon-05",
+     "displayName": "Automation for Jira",
+     "active": true,
+     "timeZone": "America/New_York",
+     "accountType": "app"
+    },
+    "created": "2026-11-28T23:23:46.037-0500",
+    "items": [
+     {
+      "field": "Sub-task",
+      "fieldtype": "jira",
+      "fieldId": "subtask",
+      "from": null,
+      "fromString": null,
+      "to": "66503",
+      "toString": "ITO-9655"
+     }
+    ]
+   }
+  ]
+ }
+}
