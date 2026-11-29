@@ -6,20 +6,45 @@ import { banner } from './states.js';
 
 const PAGE = 60;
 
+// D6 (P0 9): the hero says what the count is in audit words, and the no-approval-step count is context, not a failure
+// rate (seat 02: "552 NO APPROVAL RECORD" read as "96% of my changes failed").
 function hero(d) {
   const c = d.counts || { total: 0, ghost: 0, noRecord: 0, byVerdict: {} };
   const g = c.ghost;
   const word = g === 1 ? 'GHOST' : 'GHOSTS';
-  const line = `${c.total} ${c.total === 1 ? 'change' : 'changes'} · ${g} ${g === 1 ? 'ghost' : 'ghosts'} · ${c.noRecord} no approval record`;
+  const ctx = c.noRecord ? `${c.noRecord} ${c.noRecord === 1 ? 'request has' : 'requests have'} no approval step — context, not exceptions` : 'every change checked has an approval step';
+  const line = `${g} ${g === 1 ? 'approval' : 'approvals'} not attributable (${g === 1 ? 'ghost' : 'ghosts'}) in ${c.total} ${c.total === 1 ? 'change' : 'changes'} checked. ${ctx}.`;
   const el = h('div', { class: 'heroA' },
-    h('h1', { class: 'big', 'aria-label': line },
-      flap(String(g), { cls: 'xl' + (g > 0 ? ' red' : '') }),
-      flap(word, { cls: 'xl' })),
+    h('div', { class: 'lft' },
+      h('h1', { class: 'big', 'aria-label': line },
+        flap(String(g), { cls: 'xl' + (g > 0 ? ' red' : '') }),
+        flap(word, { cls: 'xl' })),
+      h('div', { class: 'hsub', 'aria-hidden': 'true' }, `${g === 1 ? 'Approval' : 'Approvals'} not attributable to the approver of record`)),
     h('div', { class: 'cnt', 'aria-hidden': 'true' },
-      h('div', { class: 'ln' }, flap(`${c.total} CHANGES`, { cls: 'md' })),
-      h('div', { class: 'ln' }, flap(`${c.noRecord} NO APPROVAL RECORD`, { cls: 'md dim' }))));
+      h('div', { class: 'ln' }, flap(`${c.total} CHECKED`, { cls: 'md' })),
+      h('div', { class: 'hctx' }, ctx)));
   flipIn(el, 200);
   return el;
+}
+
+/** D6 (P0 1): a site with no ghost yet shows how to make one with your own name, instead of a dead "0 GHOSTS" page. */
+export function reproduceCard(d, act) {
+  const watching = !!act.watching;
+  return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
+    h('div', { class: 'over' }, 'Not reproduced on this site yet'),
+    h('h2', { id: 'reproh', class: 'rh disp' }, 'Reproduce it here in 90 s'),
+    h('p', { class: 'dp' }, 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space with change approvals.'),
+    h('ol', { class: 'steps' },
+      h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Raise it on behalf of a colleague, so you are not its reporter.'),
+      h('li', null, h('b', null, 'Add a rule: '), 'Project settings → Automation → Create rule. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. In Rule details set ', h('b', { class: 'hl' }, 'Actor: you'), '. Turn it on.'),
+      h('li', null, h('b', null, 'Comment on that change. '), 'The rule approves it under your name. The row lands here within seconds, credited to you, without waiting for the hourly re-check.')),
+    h('div', { class: 'acts' },
+      d.admin ? h('button', { class: 'btn pri', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now') : null,
+      h('button', { class: 'btn', 'aria-expanded': String(!!act.showRec), onclick: act.toggleRec }, act.showRec ? 'Hide the recording' : 'Watch the labelled recording')),
+    act.showRec ? h('figure', { class: 'rec' },
+      h('video', { src: './recording/reproduce_on_dev_site.mp4', controls: true, muted: true, playsinline: true, preload: 'metadata', 'aria-label': 'Recording of the three steps on the builder’s own dev site' }),
+      h('figcaption', null, 'Recorded on the builder’s own dev site (one-atlas-tgca), 29 Nov 2026, build 0.6.0-d6: a comment fires a rule whose Actor is the builder, and the page flips by itself. Not data from this site.')) : null,
+    h('p', { class: 'note', role: 'status' }, watching ? 'Watching for new approvals on this page… ' : '', 'Delete the rule afterwards. Ghost Approval never creates rules and never approves anything.'));
 }
 
 function row(r, open) {
@@ -37,9 +62,10 @@ function row(r, open) {
   h('span', { class: 'seam', 'aria-hidden': 'true' }, g ? h('span', { class: 'ne' }, '≠') : h('span', { class: 'eq' + (m.seam === '=' ? '' : ' n') }, m.seam)),
   h('span', { class: 'rc' }, r.recordedVote === '—'
     ? h('span', { class: 'pill dash' }, gap ? 'no record' : '—')
-    : h('span', { class: 'pill', title: voteLabel(r.recordedVote).title }, voteLabel(r.recordedVote).short)),
+    : [h('span', { class: 'pill', title: voteLabel(r.recordedVote).title }, voteLabel(r.recordedVote).short),
+      voteLabel(r.recordedVote).src ? h('small', { class: 'src' }, voteLabel(r.recordedVote).src) : null]),
   h('span', { class: 'v' }, tag(r.verdict)),
-  (g || gap || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'NOT_MEASURED') ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost. ') : null, r.sentence) : null,
+  (g || gap || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'NOT_MEASURED') ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
   r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null);
 }
 
@@ -47,8 +73,8 @@ function row(r, open) {
 // ghost is never one line in a wall of 584 "no approval record" rows. Filters (chips) still show any verdict in full.
 export const EXCEPTIONS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'CANNOT_DETERMINE', 'NOT_MEASURED'];
 const GROUP_TEXT = {
-  NO_APPROVAL_RECORD: (n) => `${n} with no approval record`,
-  PERSON: (n) => `${n} approved by the person Jira credits`,
+  NO_APPROVAL_RECORD: (n) => `${n} with no approval step, or not a service request: context, not exceptions`,
+  PERSON: (n) => `${n} with the credited person's own approved vote recorded (an agent acting on that person's account would look the same)`,
   AUTOMATION_APP: (n) => `${n} moved past approval by an app or rule account`,
   STANDARD: (n) => `${n} standard (pre-approved) changes`,
 };
@@ -97,7 +123,7 @@ function exceptionsList(d, st, act) {
   return h('div', { class: 'list', role: 'region', 'aria-label': `Exceptions: ${exc.length}; other verdicts summarised` },
     h('div', { class: 'lh', 'aria-hidden': 'true' }, h('span', null, 'Key'), h('span', null, 'Request type'), h('span', { class: 'c' }, 'Jira credits'), h('span'), h('span', { class: 'r' }, 'Vote recorded'), h('span', null, 'Verdict')),
     exc.map((r) => row(r, act.open)),
-    exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: every change with an approval step credits a person who voted, or an app.') : null,
+    exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: every approved change credits a person whose own approved vote is recorded, or an app.') : null,
     rest.map(([v, rs]) => summaryRow(v, rs, st, act)));
 }
 
@@ -109,11 +135,14 @@ function page(d, st, act, c, listEl) {
   return h('div', null,
     h('div', { class: 'over' }, `Change approvals · ${d.config && d.config.periodDays ? 'last ' + d.config.periodDays + ' days' : 'all time'} · ${plural(c.total, 'change')} checked`),
     hero(d),
-    h('p', { class: 'lede' }, 'A ghost is a change Jira credits to a person whose own vote was never recorded.'),
-    h('div', { class: 'meta' }, [last ? `last scan ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} ratified · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
+    // D6 (hound B1): the old lede claimed the vote never existed; the rows show it as pending. Said as the records say it.
+    h('p', { class: 'lede' }, 'A ghost: Jira credits a person with the approval, but that person’s own vote is not recorded as approved. In audit terms, the approval is not attributable to the approver of record.'),
+    h('div', { class: 'meta' }, [last ? `last checked ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} confirmed (self-attested) · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
+    act.liveNote ? h('div', { class: 'msg ok', role: 'status' }, act.liveNote) : null,
     act.busy ? h('div', { class: 'msg', role: 'status' }, act.busy) : null,
     act.note ? h('div', { class: 'msg warn', role: 'status' }, act.note) : null,
     banner(d, act),
+    c.ghost === 0 && c.total > 0 ? reproduceCard(d, act) : null,
     h('div', { class: 'filters', role: 'group', 'aria-label': 'Filter by verdict' },
       chip('EXCEPTIONS', EXCEPTIONS.reduce((n, v) => n + ((c.byVerdict && c.byVerdict[v]) || 0), 0), 'Exceptions'),
       chip('ALL', c.total, 'All'),
@@ -122,16 +151,21 @@ function page(d, st, act, c, listEl) {
     about(d, act));
 }
 
+// D6 (P0 9, seat 02 "footer jargon"): everyone sees the build; engineering counters sit behind an admin-only
+// Diagnostics disclosure, in plain words.
 function about(d, act) {
   const hl = d.health || {};
   const t = hl.trigger || { events: 0, snapshots: 0 };
   const s = d.schedule;
+  const said = (o) => String(o || '').replace(/^answered:/, 'answered ').replace(/^refused:key_off_list$/, 'refused (project not allowed)').replace(/^refused:caller_off_list$/, 'refused (caller not allowed)').replace(/^refused:/, 'refused ').replace(/_/g, ' ');
   return h('footer', { class: 'foot', 'aria-label': 'About this app' },
-    h('span', null, `Ghost Approval ${hl.build || ''}`),
-    h('span', null, `mode: ${hl.mode || 'unknown'}`),
-    h('span', null, `approval-time events ${t.events} · snapshots ${t.snapshots}`),
-    h('span', null, s ? `hourly re-check: ${plural(s.runs, 'run')} · last ${timeLocal(s.lastStartAt)}` : 'hourly re-check: not run yet'),
-    d.admin && d.mcpCalls && d.mcpCalls.length ? h('span', null, `Rovo tool calls: ${d.mcpCalls.slice(0, 3).map((x) => `${timeLocal(x.at)} ${x.key} ${x.outcome}`).join(' · ')}`) : null,
+    h('span', null, `Ghost Approval build ${hl.build || ''}`),
     act.live ? null : h('span', null, 'dev fixture · people are fictional'),
+    d.admin ? h('details', { class: 'diag' },
+      h('summary', null, 'Diagnostics (admins only)'),
+      h('span', null, 'How it reads: a copy of both records at the approval moment, plus an hourly re-read as the app'),
+      h('span', null, `Jira update events seen ${t.events} · approval-time copies kept ${t.snapshots}`),
+      h('span', null, s ? `Hourly re-check: ${plural(s.runs, 'run')} · last ${timeLocal(s.lastStartAt)}` : 'Hourly re-check: not run yet'),
+      d.mcpCalls && d.mcpCalls.length ? h('span', null, `Rovo tool calls: ${d.mcpCalls.slice(0, 3).map((x) => `${timeLocal(x.at)} ${x.key} ${said(x.outcome)}`).join(' · ')}`) : null) : null,
     d.admin ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now')) : null);
 }

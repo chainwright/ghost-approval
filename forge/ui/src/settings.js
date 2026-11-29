@@ -64,7 +64,7 @@ export async function settingsView(root, onSaved) {
           h('select', { id: 'ext', onchange: (e) => { form.exceptionIssueTypeId = e.target.value; } }, (s.exceptionTypes || []).map((t) => { const o = h('option', { value: t.id }, t.name); if (t.id === form.exceptionIssueTypeId) o.selected = true; return o; }))) : null),
       errs('exceptionProjectKey'), errs('exceptionIssueTypeId')),
     h('fieldset', null, h('legend', null, 'Who else can open this page'),
-      h('p', { class: 'help' }, 'Jira admins always can. Add others, for example an auditor with the Guest role, by Atlassian account id, one per line. The same list may ask the Rovo tool.'),
+      h('p', { class: 'help' }, 'Jira admins always can, on the page and in the Rovo tool. Add others, for example an auditor with the Guest role, by Atlassian account id, one per line. The same list may ask the Rovo tool.'),
       h('label', { class: 'lbl', for: 'viewers' }, 'Account ids'),
       h('textarea', { id: 'viewers', rows: '4', oninput: (e) => { form.viewers = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); } }, form.viewers.join('\n')),
       errs('viewers')),

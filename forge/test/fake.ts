@@ -120,7 +120,7 @@ export function fakeJira(fxs: Fx[], pageSize = 20): FakeJira {
       m = /^\/rest\/api\/3\/issue\/([^/]+)\/changelog/.exec(path);
       if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { values: f.changelog.values, isLast: true } } : { status: 404, body: null }; }
       m = /^\/rest\/api\/3\/issue\/([^/?]+)\?/.exec(path);
-      if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { key: f.key, fields: { customfield_10010: { requestType: { id: '108', name: 'Request a change' } } } } } : { status: 404, body: null }; }
+      if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { key: f.key, fields: { customfield_10010: { requestType: { id: '108', name: 'Request a change' } }, issuetype: { id: '10009' }, created: '2026-11-29T05:00:00.000-0600' } } } : { status: 404, body: null }; }
       return { status: 418, body: { errorMessage: 'unexpected path in fake: ' + path } };
     },
   };

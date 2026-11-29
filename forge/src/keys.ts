@@ -8,7 +8,8 @@ export const K = {
   health: 'health',              // Health record (About block)
   trigger: 'health:trigger',     // trigger counters
   schedule: 'health:schedule',   // scheduled-trigger runs (proof the hourly re-check fires)
-  mcpLog: 'health:mcp',          // last rovo:mcp calls: time, caller (shortened), key, outcome
+  mcpLog: 'health:mcp',
+  live: 'health:live',           // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: 'cfg:catalog',        // request-type catalogue, cached 1 h (Settings + population)
   snap: (key: string) => `snap:${key}`,
   answer: (key: string) => `ans:${key}`,       // "Was this you?" answer + write-back progress

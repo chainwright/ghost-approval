@@ -12,8 +12,8 @@ const day = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocal
 function boardLines(row, det) {
   const k = voteKind(row.recordedVote);
   const vote = k === 'pending' ? 'PENDING' : k === 'declined' ? 'DECLINED' : 'NO VOTE';
+  // D6 (P0 8, ADV-12-2): no "Which change?" line: it always matched (same key) and pushed ≠ below the fold.
   const lines = [
-    { q: 'Which change?', a: row.key, b: row.key, ca: 'issue key', cb: 'request' },
     { q: 'Outcome?', a: 'APPROVED', b: det && det.finalDecision && det.finalDecision !== 'approved' ? det.finalDecision.toUpperCase() : 'APPROVED', ca: det && det.statusFrom ? `${det.statusFrom} → ${det.statusTo}` : 'status moved past approval', cb: 'finalDecision' },
   ];
   if (det && det.transitionAt && det.stepCompletedAt) {
@@ -52,24 +52,34 @@ function board(row, det) {
   return cmp;
 }
 
+// D6 (P0 8, ADV-12-1 / ADV-WOW-2): the verdict headline (cmp.head) appears in the same tick as the ≠ lights, never
+// before; reduced motion (or instant) shows everything at once.
 export function play(cmp, after, instant = false) {
   cancelAll();
   if (!cmp) return;
   const rows = [...cmp.querySelectorAll('.brow')];
+  const heads = cmp.heads || [];
   if (still() || instant) {
     cmp.classList.remove('arm'); after && after.classList.remove('arm');
+    heads.forEach((x) => { x.classList.remove('arm'); x.classList.add('go'); });
     rows.forEach((r) => { r.classList.add('lit'); r.querySelectorAll('.t').forEach((t) => { t.textContent = t.dataset.c; }); });
     cmp.classList.add('final');
     return;
   }
   cmp.classList.remove('go', 'final'); after && after.classList.remove('go');
+  heads.forEach((x) => { x.classList.add('arm'); x.classList.remove('go'); });
   rows.forEach((r) => { r.classList.remove('lit'); r.querySelectorAll('.t').forEach((t) => { t.textContent = ' '; }); });
   void cmp.offsetWidth; cmp.classList.add('go');
   rows.forEach((r) => {
     const s0 = +r.dataset.s, long = r.dataset.long;
     r.querySelectorAll('.flap').forEach((f, side) => f.querySelectorAll('.t').forEach((t, i) => spin(t, s0 + i * 26 + (side ? 40 : 0), long ? (side ? 700 : 380) : 300)));
-    later(() => { r.classList.add('lit'); if (long) { cmp.classList.add('final'); later(() => after && after.classList.add('go'), 350); } }, s0 + (long ? 1010 : 520));
+    later(() => { r.classList.add('lit'); if (long) { cmp.classList.add('final'); heads.forEach((x) => x.classList.add('go')); later(() => after && after.classList.add('go'), 350); } }, s0 + (long ? 1010 : 520));
   });
+}
+
+/** D6: the count follows the board (the key line is gone; no snapshot → no "When?" line). */
+export function matchLine(n) {
+  return n === 1 ? 'One line matches.' : `${['No', 'One', 'Two', 'Three', 'Four'][n] ?? n} lines match.`;
 }
 
 function askText(row) {
@@ -92,7 +102,7 @@ function ghostDetail(row, det, st, act) {
       h('button', { class: 'btn', onclick: () => openIssue(row.key) }, `Open ${row.key}`))) : null;
   const raw = st.raw ? h('pre', { class: 'raw', tabindex: '0', 'aria-label': 'Raw JSON of this row' }, JSON.stringify(det && det.raw ? { row, detail: det } : row, null, 2)) : null;
   const after = h('div', { class: 'after arm' },
-    h('div', { class: 'under' }, h('span', null, `${cmp.querySelectorAll('.brow').length - 1 === 3 ? 'Three' : 'Two'} lines match. One never does. `, h('i', null, `Not ${name}'s vote: likely a rule running as ${name} (inferred).`))),
+    h('div', { class: 'under' }, h('span', null, `${matchLine(cmp.querySelectorAll('.brow').length - 1)} One never does. `, h('i', null, `Not ${name}'s vote: likely a rule running as ${name} (inferred).`))),
     h('ol', { class: 'chain', 'aria-label': 'Delegation chain' },
       h('li', null, `Jira credits: ${name}, a person`), h('li', { class: 'arr', 'aria-hidden': 'true' }, '→'),
       h('li', { class: 'b' }, `What acted: not ${name}'s vote`), h('li', { class: 'arr', 'aria-hidden': 'true' }, '→'),
@@ -106,10 +116,12 @@ function ghostDetail(row, det, st, act) {
       h('button', { class: 'btn', 'aria-expanded': String(!!st.raw), onclick: act.toggleRaw }, st.raw ? 'Hide raw JSON' : 'Raw JSON'),
       h('button', { class: 'btn q', onclick: () => openIssue(row.key) }, `Open ${row.key} in Jira`)),
     ask, raw);
+  const verdictLamp = h('span', { class: 'lampw rev' + (still() ? '' : ' arm'), style: { color: 'var(--red-text)' } }, h('span', { class: 'lamp r', 'aria-hidden': 'true' }), meta(row.verdict).label);
+  const head = h('h1', { class: 'find disp rev' + (still() ? '' : ' arm') }, l1, h('span', { class: 'l2' }, l2));
+  cmp.heads = [verdictLamp, head];
   const el = h('div', null,
-    h('div', { class: 'btop' }, h('span', { class: 'lampw', style: { color: 'var(--red-text)' } }, h('span', { class: 'lamp r', 'aria-hidden': 'true' }), meta(row.verdict).label + ' approval'), h('span', { class: 't2' }, `${row.key} · ${row.requestType}`)),
-    h('h1', { class: 'find disp' }, l1, h('span', { class: 'l2' }, l2)),
-    cmp, after);
+    h('div', { class: 'btop' }, h('span', { class: 't2' }, `${row.key} · ${row.requestType}`), verdictLamp),
+    cmp, head, after);
   return { el, cmp, after };
 }
 

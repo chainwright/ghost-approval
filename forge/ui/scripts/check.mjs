@@ -27,13 +27,37 @@ for (const f of files(src)) {
   if (/\berr(or)?\.message\b|\be\.message\b/.test(t)) bad(`raw error message used in ${f.pathname.split('/src/')[1]}`);
   if (/\.innerHTML\s*=/.test(t)) bad(`innerHTML in ${f.pathname.split('/src/')[1]}`);
 }
-// D5: the list's vote pill must never truncate. Every recordedVote form page.ts can emit maps to a short label.
+// D5/D6: the list's vote pill holds the whole vote word (never cut) and the source goes on a caption line.
 const { voteLabel } = await import(new URL('../src/verdict.js', import.meta.url));
 for (const v of ['pending', 'approved', 'declined', 'pending (approval-time snapshot)', 'approved (approval-time snapshot)',
   'declined (approval-time snapshot)', 'no vote recorded', 'not visible on this read']) {
   const l = voteLabel(v);
   if (l.short.length > 20) bad(`vote pill "${l.short}" longer than 20 chars`);
+  if (/…|\.\.\./.test(l.short)) bad(`vote pill "${l.short}" is cut`);
+  if (!v.startsWith(l.short.split(' ')[0])) bad(`vote pill "${l.short}" lost the vote word`);
+  if ((l.short + (l.src ? ' (' + l.src + ')' : '')) !== v && !(v === 'not visible on this read')) bad(`pill + caption "${l.short}" / "${l.src}" do not add up to "${v}"`);
   if (!l.title.startsWith(v.split(' (')[0])) bad(`vote tooltip "${l.title}" lost the vote word`);
 }
+// D6: user-facing copy rules (hound FALSE/OVERSTATED list, seat 02 auditor test). Grep the UI source for the old lines.
+const BANNED = [
+  [/never recorded/i, 'lede "never recorded" (hound B1)'],
+  [/Ratified by/, '"Ratified" (hound B4) → "Confirmed … (self-attested)"'],
+  [/approved by the person Jira credits/, 'PERSON over-claim (hound B3)'],
+  [/a real vote would show/, 'certainty claim on n = 2 (hound B2)'],
+  [/NO APPROVAL RECORD`/, 'hero "N NO APPROVAL RECORD" (seat 02)'],
+  [/`mode: /, 'footer jargon "mode:" (seat 02)'],
+  [/Ghost Approval \(dev\)/, 'dev display name'],
+];
+for (const f of files(src)) {
+  if (!f.pathname.endsWith('.js') || f.pathname.endsWith('mock.js')) continue;
+  const t = readFileSync(f, 'utf8');
+  for (const [re, why] of BANNED) if (re.test(t)) bad(`${f.pathname.split('/src/')[1]}: ${why}`);
+}
+const { META } = await import(new URL('../src/verdict.js', import.meta.url));
+if (!/not attributable/i.test(META.GHOST.label) || !/ghost/i.test(META.GHOST.label)) bad('GHOST label must be audit wording with "ghost" as the nickname');
+const det = readFileSync(new URL('detail.js', src), 'utf8');
+if (/q: 'Which change\?'/.test(det)) bad('"Which change?" board line is back (pushes ≠ below the fold)');
+if (!/cmp\.heads/.test(det)) bad('headline is not gated on the ≠ (cmp.heads)');
+if (!/matchLine\(/.test(det) || /=== 3 \? 'Three' : 'Two'/.test(det)) bad('match count must follow the board lines');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

@@ -4,8 +4,8 @@ import ResolverModule from '@forge/resolver';
 const Resolver: typeof ResolverModule = (ResolverModule as any).default ?? ResolverModule;
 import { forgeDeps, viewerIsAdmin } from './forge.ts';
 import { handleUpdated } from './snapshot.ts';
-import { classifyKey, getConfig, runScan } from './scan.ts';
-import { pageData, panelData, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
+import { classifyLive, runScan, shouldClassifyLive, type ScanState } from './scan.ts';
+import { pageData, panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { answerGhost } from './loop.ts';
 import { K } from './keys.ts';
@@ -31,6 +31,7 @@ page.define('setViewers', (req) => safe('setViewers', () => setViewers(forgeDeps
 page.define('setPeriod', (req) => safe('setPeriod', () => setPeriod(forgeDeps, viewer(req.context), (req.payload as any)?.periodDays)));
 page.define('getSettings', (req) => safe('getSettings', () => getSettings(forgeDeps, viewer(req.context))));
 page.define('saveSettings', (req) => safe('saveSettings', () => saveSettings(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
+page.define('getPulse', (req) => safe('getPulse', () => pulse(forgeDeps, viewer(req.context))));
 page.define('getRow', (req) => safe('getRow', () => rowDetail(forgeDeps, viewer(req.context), (req.payload as any)?.key)));
 export const pageResolver = page.getDefinitions();
 
@@ -39,12 +40,13 @@ panel.define('getPanel', (req) => safe('getPanel', () => panelData(forgeDeps, vi
 panel.define('answer', (req) => safe('answer', () => answerGhost(forgeDeps, { accountId: (req.context as any)?.accountId }, (req.context as any)?.extension?.issue?.key, (req.payload as any)?.answer, (req.payload as any)?.note)));
 export const panelResolver = panel.getDefinitions();
 
-/** avi:jira:updated:issue → snapshot; on a stored snapshot, re-classify that change right away (fast path). */
+/** avi:jira:updated:issue → snapshot; then classify that change at the approval moment and admit it to the population
+ *  (D6), so the open page flips without waiting for the hourly run. */
 export async function onIssueUpdated(event: any): Promise<void> {
   const r = await handleUpdated(event, forgeDeps);
-  if (r.outcome === 'stored' && r.key) {
-    await safe('fastPath', async () => classifyKey(forgeDeps, r.key!, await getConfig(forgeDeps)));
-  }
+  if (!r.key) return;
+  const state = await forgeDeps.store.get<ScanState>(K.scanState).catch(() => undefined);
+  if (shouldClassifyLive(r.outcome, event, state)) await safe('livePath', () => classifyLive(forgeDeps, r.key!));
 }
 
 /** Hourly: re-check every row of the population (a lost trigger never leaves a green row). Each run is recorded. */
@@ -65,5 +67,5 @@ export async function onSchedule(): Promise<void> {
 }
 
 export async function mcpClassify(payload: any, context: any): Promise<string> {
-  return classifyApproval(forgeDeps, payload, context);
+  return classifyApproval(forgeDeps, payload, context, viewerIsAdmin);
 }

@@ -13,7 +13,7 @@ import { blocked, failure, empty } from './states.js';
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '' };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
@@ -52,7 +52,34 @@ async function pageApp(ctx, live) {
     moreGroup: (v) => { st.openLimit[v] = (st.openLimit[v] || 60) + 120; render(false); },
     toggleRaw: () => { st.raw = !st.raw; render(false); },
     toggleAsk: () => { st.ask = !st.ask; render(false); const t = root.querySelector('#asktext'); t && t.focus(); },
+    toggleRec: () => { st.showRec = !st.showRec; render(false); },
   };
+
+  // D6 (P0 1): while the page is open, poll the one-key pulse the trigger writes when it classifies a change at the
+  // approval moment. A new pulse reloads the page data, the hero flips to the new count, and a line says what landed.
+  const LIVE_EVERY_MS = 4000, LIVE_FOR_MS = 30 * 60_000;
+  let liveSeq = null;
+  const fmt = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); };
+  async function watchLive() {
+    if (!d || d.allowed === false || d.error) return;
+    liveSeq = d.live ? d.live.seq : 0;
+    st.watching = true;
+    const t0 = Date.now();
+    while (Date.now() - t0 < LIVE_FOR_MS) {
+      await new Promise((r) => setTimeout(r, LIVE_EVERY_MS));
+      if (document.hidden || st.busy) continue;
+      const p = await optional('getPulse');
+      if (!p || !p.live || p.live.seq === liveSeq) continue;
+      liveSeq = p.live.seq;
+      const L = p.live;
+      const ghost = L.verdict === 'GHOST' || L.verdict === 'GHOST_NO_SNAPSHOT';
+      // Only a ghost earns a line; any other re-check (e.g. a change entering approval) just refreshes the rows.
+      if (ghost) st.liveNote = `Reproduced on this site, ${fmt(L.at)}: ${L.key}. Jira credits ${L.credited || 'a person'} with the approval; that person's own vote is not recorded as approved.`;
+      await load();
+      if (!st.key && st.tab === 'changes') render(true);
+    }
+    st.watching = false;
+  }
 
   function bar() {
     return h('nav', { class: 'bar', 'aria-label': 'Ghost Approval' },
@@ -91,8 +118,8 @@ async function pageApp(ctx, live) {
       return;
     }
     const total = d.counts ? d.counts.total : 0;
-    if (total === 0) { mount(root, bar(), h('main', { class: 'pad' }, empty(d, act), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null)); return; }
-    mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note })));
+    if (total === 0) { mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null)); return; }
+    mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching })));
   }
 
   render();
@@ -100,6 +127,7 @@ async function pageApp(ctx, live) {
   if (!live && q.get('key')) { await open(q.get('key')); return; }
   render();
   if (d && d.allowed && d.admin && !d.scan && live) scan(false);
+  watchLive();
 }
 
 (async () => {

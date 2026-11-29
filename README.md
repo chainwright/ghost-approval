@@ -2,28 +2,28 @@
 
 The core takes the Jira records of one change and says who really approved it. It compares two records that Jira keeps separately: the History entry that moved the change past approval (who Jira credits) and the approvals record (whose vote is recorded). When they disagree, the row is a ghost: "Jira credits Lee. Lee's own vote is still pending."
 
-`core/` has no Forge, Node or network imports. A test checks that `src/` imports only its own files. The Forge layer (D3) reads Jira and passes plain JSON in.
+`core/src` has no Forge, Node or network imports (the tests use `node:test`, `node:fs` and `node:path`). A test checks that `src/` imports only its own files. The Forge layer (D3) reads Jira and passes plain JSON in.
 
 ## What the core does
 
-- Finds the approval transition: the first status change in History at or up to 10 s after the step's `completedDate`. The measured lag is 0.11–0.18 s on all 40 records that have an approved step.
+- Finds the approval transition: the first status change in History from 1 s before to 10 s after the step's `completedDate`. The measured lag is 0.11–0.18 s (106–184 ms) on all 40 records that have an approved step; a test asserts it.
 - Reads the credited person's own vote from the best record it has:
   - a full list (admin read, or the approval-time trigger snapshot);
-  - or an `asApp` re-read, which on group steps lists only approvers who decided (D1).
+  - or an `asApp` re-read, which on group steps listed only approvers who decided. Measured on 6 records (D1: 2 ghosts, 2 hands, 2 no-records); Atlassian's API reference does not document it.
 - Returns one row per change: `verdict`, `credited`, `recordedVote` and its source, `sentence`, `action`, and evidence (transition id, step id, views read, notes).
 
 | Verdict | When |
 |---|---|
-| PERSON | The credited person's own approved vote is recorded |
+| PERSON | The credited person's own approved vote is recorded. An agent acting on that person's account would look the same; agent approvals were not tested |
 | AUTOMATION_APP | The transition author has `accountType: app`, e.g. Automation for Jira with its default actor. Never a ghost |
-| GHOST | Step approved, credited person is a person, their own vote is `pending`, `declined` or missing from a full list |
-| GHOST_NO_SNAPSHOT | Same, seen only on an `asApp` re-read of a group step with the trigger snapshot lost. Copy: "No vote from Lee is recorded" |
+| GHOST | Step approved, credited person is a person, their own vote is `pending`, `declined` or missing from a full list. On screen: "Approval not attributable (ghost)" |
+| GHOST_NO_SNAPSHOT | Same, seen only on an `asApp` re-read of a group step with the trigger snapshot lost. Copy: "No vote from Lee is recorded on this read", with the 2-of-2 measurement it rests on |
 | NO_APPROVAL_RECORD | `404 vpOriginMissing` (not a service request) or `200, size 0` (no approval step) |
 | STANDARD | No approval step, and the request type is on the admin's standard-change list |
 | CANNOT_DETERMINE | Records disagree, fewer votes than required, condition unknown, author type unknown, transition not found, or a filtered read on an unknown step type |
 | NOT_MEASURED | Approvals or History not read, or the read failed (401/403/404/429/5xx). Never PERSON |
 
-Wording follows PLAN §9.2. "Lee's own vote is still pending" appears only when a full list shows `pending`. Everywhere else the copy is "No vote from Lee is recorded". All sentences and actions are in `src/errors.ts` (the §7/§9.6 error table plus copy for every reason code). No raw `err.message` reaches a row.
+Wording follows PLAN §9.2. "Lee's own vote is still pending" appears when the record read shows `pending` (a full list, or a filtered read that still lists the pending vote). `declined` reads "recorded as declined". An absent vote reads "No vote from Lee is recorded". All sentences and actions are in `src/errors.ts` (the §7/§9.6 error table plus copy for every reason code). No raw `err.message` reaches a row.
 
 ### Essential and enrichment inputs
 
@@ -37,7 +37,7 @@ Wording follows PLAN §9.2. "Lee's own vote is still pending" appears only when 
 ## What the core does not do
 
 - It does not call Jira or read the clock. It does not log, store or send anything.
-- It does not decide who set up a rule. Forge can't read the Automation API.
+- It does not decide who set up a rule. Forge apps can't call the Automation rule API today (community reports after its GA; JRACLOUD-95867), so the app infers "likely a rule" and says so.
 - It does not check post-approval drift; Change Decision Evidence does that.
 - It does not read the workflow approval condition. `requiredVotes` comes in from outside, and its `asApp` read is untested.
 - It does not guess step type from the project. It uses the caller's value, or falls back to which approver field (`Approver groups` / `Approvers`) was set in History.
@@ -45,7 +45,7 @@ Wording follows PLAN §9.2. "Lee's own vote is still pending" appears only when 
 
 ## Result on the 45 real records
 
-The records come from site one-atlas-tgca (dev): spike 4, spike 5, CDE test 2 and D1. They are redacted by `tools/build_fixtures.py`. Ground truth is how each approval was really made in the spike, not a classifier output.
+The records come from site one-atlas-tgca (dev): spike 4, spike 5, CDE test 2 and D1. They are redacted by `tools/build_fixtures.py`. Ground truth is how each approval was really made in the spike (the builder's own label), not a classifier output. Limits: one site, one human approver (the builder), and every ghost was made on purpose.
 
 **Confusion table (default input, `npm test` prints it): 45/45.**
 
@@ -133,7 +133,7 @@ npm run report       # the per-record table above
 |---|---|
 | C1 | 11/11 ghosts: GHOST, credited Roman P., vote `pending`, exact sentence |
 | C1, §9.2 | `asApp`-only: GHOST_NO_SNAPSHOT with "No vote … is recorded" (2/2 measured) |
-| C2 | 22/22 hand records are PERSON in every view |
+| C2 | 22/22 hand records are PERSON in the admin and default views; 2/2 on a measured `asApp` view; the other 20 `asApp` rows are simulated (second pass) |
 | C3 | 7/7 app records are AUTOMATION_APP |
 | C4 | Missing approvals → NOT_MEASURED (45/45). Missing History → NOT_MEASURED (40/40). Every error status → NOT_MEASURED |
 | C5 | `requiredVotes: 2` or an unknown condition → CANNOT_DETERMINE (22/22). Ghosts stay GHOST |

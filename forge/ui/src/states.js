@@ -1,6 +1,7 @@
 // D: every non-happy state is one sentence + one action (PLAN craft 2). No raw error text.
 import { h, copyText } from './dom.js';
 import { flap, flipIn } from './flap.js';
+import { reproduceCard } from './list.js';
 
 function eboard(lines) {
   const b = h('div', { class: 'eboard', 'aria-hidden': 'true' }, lines.map((l) => flap(l, { cls: 'sm dim', n: 18 })));
@@ -32,7 +33,7 @@ export function failure(d, reload) {
 }
 
 /** No scan yet, or the population is empty. */
-export function empty(d, { scan, settings }) {
+export function empty(d, { scan, settings, ...rest }) {
   const never = !d.health || !d.health.lastScan;
   const head = never ? 'No departures yet.' : 'No changes found.';
   const text = never
@@ -48,7 +49,8 @@ export function empty(d, { scan, settings }) {
         h('button', { class: 'btn pri', onclick: () => scan(true) }, 'Scan now'),
         !never ? h('button', { class: 'btn', onclick: settings }, 'Choose request types') : null)
       : h('p', { class: 'dp' }, 'The hourly re-check runs on its own; reload this page in an hour.'),
-    h('p', { class: 'note' }, 'Every Change request type is read as the app. Nothing on the site is changed by a scan.'));
+    h('p', { class: 'note' }, 'Every Change request type is read as the app. Nothing on the site is changed by a scan.'),
+    !never ? reproduceCard(d, { scan, ...rest }) : null);
 }
 
 /** Banner over the list when the population was read but no row has an approval step, or the scan failed. */

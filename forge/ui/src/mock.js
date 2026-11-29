@@ -2,6 +2,7 @@
 // settings.ts). Counts mirror the dev site's 12:13Z scan (D3): 634 changes · 1 ghost · 584 no approval record ·
 // 48 person · 1 cannot determine. People here are fictional (F). Query switches:
 //   view=page|panel  key=ENGS-71  as=admin|lee|viewer|outsider  state=empty|noscan|blocked|failure|notmeasured|error
+//   state=zero (no ghost: the "Reproduce it here" card)  live=1 (a ghost lands 5 s after load, as the trigger would)
 //   answered=yes|no|rule|partial  noexc=1 (no exception project)  vote=absent (asApp group-step form)  getrow=0 (no getRow)
 const NOW = Date.parse('2026-11-29T15:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -9,7 +10,7 @@ const ADMIN = '712020:0e31ef96-0000-4000-8000-00000000ad01';
 const LEE = '712020:5a7c1d22-0000-4000-8000-0000000001ee';
 const VIEWER = '712020:9b2e44a0-0000-4000-8000-0000000000a1';
 
-const LABEL = { GHOST: 'Ghost', GHOST_NO_SNAPSHOT: 'Ghost (no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
+const LABEL = { GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
 const SEV = { GHOST: 7, GHOST_NO_SNAPSHOT: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0 };
 const PEOPLE = ['Dana R.', 'Sam K.', 'Priya N.', 'Jo T.', 'Alex M.', 'Chris B.'];
 
@@ -18,7 +19,7 @@ function makeRows(q) {
   const scannedAt = iso(NOW - 47 * 60_000);
   const absent = q.get('vote') === 'absent';
   rows.push({
-    key: 'ENGS-71', verdict: 'GHOST', label: 'Ghost', red: true, credited: 'M. Lee',
+    key: 'ENGS-71', verdict: 'GHOST', label: LABEL.GHOST, red: true, credited: 'M. Lee',
     recordedVote: absent ? 'no vote recorded' : 'pending (approval-time snapshot)',
     sentence: absent ? 'Jira credits M. Lee with the approval. No vote from M. Lee is recorded.' : "Jira credits M. Lee with the approval. M. Lee's own vote is still pending.",
     action: 'Ask M. Lee "Was this you?" from the change panel. Until then, treat this approval as unverified.',
@@ -28,7 +29,7 @@ function makeRows(q) {
   if (q.get('state') === 'notmeasured') rows.push({ key: 'SECOPS-171', verdict: 'NOT_MEASURED', label: 'Not measured', red: false, credited: 'Dana R.', recordedVote: '—', sentence: "The app can't read approvals in this project.", action: "Ask a Jira admin to re-approve the app's access.", requestType: 'Request a change', scannedAt, answer: null });
   for (let i = 0; i < 48; i++) {
     const p = i === 0 ? 'Dana R.' : PEOPLE[i % PEOPLE.length];
-    rows.push({ key: i === 0 ? 'ENGS-70' : `ENGS-${12 + i}`, verdict: 'PERSON', label: 'Person', red: false, credited: p, recordedVote: 'approved', sentence: `Jira credits ${p} with the approval, and ${p}'s own approved vote is recorded.`, action: 'No action needed.', requestType: 'Request a change', scannedAt, answer: null });
+    rows.push({ key: i === 0 ? 'ENGS-70' : `ENGS-${12 + i}`, verdict: 'PERSON', label: 'Person', red: false, credited: p, recordedVote: 'approved', sentence: `Jira credits ${p} with the approval, and ${p}'s own approved vote is recorded. An agent acting on ${p}'s account would look the same.`, action: 'No action needed.', requestType: 'Request a change', scannedAt, answer: null });
   }
   const proj = ['ITS', 'ITO', 'HR', 'FAC'];
   for (let i = 0; i < 584; i++) {
@@ -51,6 +52,9 @@ export function mockApi(q) {
   const admin = who === 'admin';
   const state = q.get('state') || '';
   let rows = state === 'empty' || state === 'noscan' ? [] : makeRows(q);
+  const ghostRow = rows.find((r) => r.key === 'ENGS-71');
+  if (state === 'zero') rows = rows.filter((r) => !r.red);
+  const t0 = Date.now(); let pulse = null;
   const answers = {};
   const pre = q.get('answered');
   if (pre) {
@@ -86,12 +90,20 @@ export function mockApi(q) {
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: withAnswers(),
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.5.0-dev', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) ORDER BY created DESC', truncated: false } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.6.0-d6', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) ORDER BY created DESC', truncated: false } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." } : scanned ? { phase: 'done', done: c.total, total: c.total, failure: null } : null,
         schedule: scanned ? { runs: 3, lastStartAt: iso(NOW - 47 * 60_000), recent: [] } : null,
+        live: pulse,
         mcpCalls: admin ? [{ at: iso(NOW - 20 * 60_000), key: 'ENGS-71', outcome: 'GHOST' }] : [],
         config: { periodDays: 90 }, viewers: admin ? [VIEWER] : [],
       };
+    },
+    async getPulse() {
+      if (q.get('live') === '1' && !pulse && Date.now() - t0 > 5000 && ghostRow) {
+        rows = [ghostRow, ...rows.filter((r) => r.key !== 'ENGS-71')];
+        pulse = { seq: 1, at: iso(Date.now()), key: 'ENGS-71', verdict: 'GHOST', credited: 'M. Lee', admitted: true };
+      }
+      return { allowed: true, live: pulse };
     },
     async scanNow() {
       if (!admin) return { ...notAllowed, sentence: 'Only a Jira admin can start a scan.', action: 'The hourly re-check runs on its own.' };

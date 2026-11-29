@@ -18,7 +18,8 @@ async function logCall(deps: Deps, e: McpLogEntry): Promise<void> {
   } catch { deps.log('mcp: log not written'); }
 }
 
-export async function classifyApproval(deps: Deps, payload: any, context: any): Promise<string> {
+/** isAdmin: Jira ADMINISTER for the caller (asUser in Forge). Settings says "Jira admins always can"; the tool agrees (D6). */
+export async function classifyApproval(deps: Deps, payload: any, context: any, isAdmin: () => Promise<boolean> = async () => false): Promise<string> {
   const caller = context?.principal?.accountId ?? payload?.context?.principal?.accountId;
   const key = String(payload?.issueKey ?? '').trim().toUpperCase();
   const at = new Date(deps.now()).toISOString();
@@ -27,7 +28,10 @@ export async function classifyApproval(deps: Deps, payload: any, context: any): 
     const cfg = await getConfig(deps);
     const ledger = await deps.store.get<{ keys: string[] }>(K.ledger);
     const projects = cfg.mcpProjects ?? [...new Set((ledger?.keys ?? []).map((k) => k.split('-')[0]!))];
-    const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers: await getViewers(deps) });
+    const callers = await getViewers(deps);
+    // Admins pass the caller check like the page does (page.ts access()); the project check still applies to them.
+    if (typeof caller === 'string' && !callers.includes(caller) && await isAdmin().catch(() => false)) callers.push(caller);
+    const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers });
     if (!g.ok) {
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       return `Refused: ${g.sentence} ${g.action}`;
@@ -39,7 +43,8 @@ export async function classifyApproval(deps: Deps, payload: any, context: any): 
     return JSON.stringify({
       key: p.key, verdict: p.verdict, label: p.label, jiraCredits: p.credited, recordedVote: p.recordedVote,
       sentence: p.sentence, action: p.action, requestType: p.requestType, scannedAt: p.scannedAt,
-      wasThisYou: ans ? { status: ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
+      // D6 (hound B4): agents read the status word; a "Yes" is the person's own after-the-fact statement.
+      wasThisYou: ans ? { status: ans.status === 'ratified' ? 'confirmed (self-attested)' : ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
       evidence: row.evidence,
     });
   } catch {

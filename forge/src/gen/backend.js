@@ -126,7 +126,8 @@ var K = {
   schedule: "health:schedule",
   // scheduled-trigger runs (proof the hourly re-check fires)
   mcpLog: "health:mcp",
-  // last rovo:mcp calls: time, caller (shortened), key, outcome
+  live: "health:live",
+  // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: "cfg:catalog",
   // request-type catalogue, cached 1 h (Settings + population)
   snap: (key) => `snap:${key}`,
@@ -192,12 +193,12 @@ function errorRowFor(read2) {
 var ASK = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item.`;
 var RECHECK = () => "Nothing to do now: the scheduled re-check reads it again.";
 var REASON_COPY = {
-  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded.`, action: () => "No action needed." },
+  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded. An agent acting on ${v.name}'s account would look the same.`, action: () => "No action needed." },
   app_author: { sentence: (v) => `An app account (${v.name}) moved this change past approval. No person is credited.`, action: () => "Make sure the rule or app that approves this change type is documented as an approved control." },
   ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
   ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
   ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
-  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded; decided votes are visible on this read, so a real vote would show.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until ${v.name} confirms.`, action: ASK },
   not_service_request: { sentence: () => "Not a service request: no approval record exists.", action: () => "If this change needs approval, raise it through a request type that has an approval step." },
   no_approval_step: { sentence: () => "No approval step on this request.", action: () => "If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change." },
   standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => "Confirm once a quarter that the standard-change list is still current." },
@@ -525,8 +526,8 @@ var SEVERITY2 = {
   PERSON: 0
 };
 var VERDICT_LABEL = {
-  GHOST: "Ghost",
-  GHOST_NO_SNAPSHOT: "Ghost (no snapshot)",
+  GHOST: "Approval not attributable (ghost)",
+  GHOST_NO_SNAPSHOT: "Approval not attributable (ghost, no snapshot)",
   CANNOT_DETERMINE: "Cannot determine",
   NOT_MEASURED: "Not measured",
   AUTOMATION_APP: "Automation (app)",
@@ -605,7 +606,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.4.0-d4";
+var APP_BUILD = "0.6.0-d6";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -888,6 +889,41 @@ async function classifyKey(deps, entry, cfg, scanId) {
   if (scanId) stored.scanId = scanId;
   await deps.store.set(K.row(key), stored);
   return stored;
+}
+function shouldClassifyLive(outcome, event, state) {
+  if (!state || !state.issueTypeIds?.length) return false;
+  if (outcome === "stored") return true;
+  if (outcome !== "no_approvals_in_payload") return false;
+  const it = event?.issue?.fields?.issuetype?.id;
+  return it === void 0 || it === null || state.issueTypeIds.includes(String(it));
+}
+async function classifyLive(deps, key) {
+  const state = await deps.store.get(K.scanState);
+  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: "no_scan_yet" };
+  const cfg = await getConfig(deps);
+  const f = await discoverFields(deps);
+  const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), "issuetype", "created"].join(",")}`);
+  if (r.status !== 200) return { admitted: false, reason: "issue_not_read" };
+  const fields = r.body?.fields ?? {};
+  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ""))) return { admitted: false, reason: "not_a_change_type" };
+  const e = entryFrom({ ...r.body, key }, f);
+  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: "other_request_type" };
+  if (cfg.periodDays) {
+    const c = Date.parse(String(fields.created ?? "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+    if (Number.isFinite(c) && c < deps.now() - cfg.periodDays * 864e5) return { admitted: false, reason: "outside_period" };
+  }
+  const row = await classifyKey(deps, e, cfg, state.id);
+  const ledger = await deps.store.get(K.ledger);
+  let admitted = !!ledger && ledger.keys.includes(key);
+  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
+    ledger.keys.push(key);
+    await deps.store.set(K.ledger, ledger);
+    admitted = true;
+  }
+  const prev = await deps.store.get(K.live);
+  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted });
+  deps.log("live: classified at approval time", { key, verdict: row.verdict, admitted });
+  return { row, admitted, reason: "ok" };
 }
 async function getConfig(deps) {
   return { ...DEFAULT_CONFIG, ...await deps.store.get(K.config) ?? {} };
@@ -1217,6 +1253,7 @@ async function pageData(deps, v) {
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
+  health.build = APP_BUILD;
   health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
   const schedule = await deps.store.get(K.schedule) ?? null;
   const cfg = await getConfig(deps);
@@ -1230,10 +1267,16 @@ async function pageData(deps, v) {
     health,
     scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
     schedule,
+    live: await deps.store.get(K.live) ?? null,
     mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],
     config: { periodDays: cfg.periodDays },
     viewers: acc.admin ? await getViewers(deps) : []
   };
+}
+async function pulse(deps, v) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  return { allowed: true, live: await deps.store.get(K.live) ?? null };
 }
 async function scanNow(deps, v, force) {
   const acc = await access(deps, v);
@@ -1327,7 +1370,7 @@ async function logCall(deps, e) {
     deps.log("mcp: log not written");
   }
 }
-async function classifyApproval(deps, payload, context) {
+async function classifyApproval(deps, payload, context, isAdmin = async () => false) {
   const caller = context?.principal?.accountId ?? payload?.context?.principal?.accountId;
   const key = String(payload?.issueKey ?? "").trim().toUpperCase();
   const at = new Date(deps.now()).toISOString();
@@ -1336,7 +1379,9 @@ async function classifyApproval(deps, payload, context) {
     const cfg = await getConfig(deps);
     const ledger = await deps.store.get(K.ledger);
     const projects = cfg.mcpProjects ?? [...new Set((ledger?.keys ?? []).map((k) => k.split("-")[0]))];
-    const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers: await getViewers(deps) });
+    const callers = await getViewers(deps);
+    if (typeof caller === "string" && !callers.includes(caller) && await isAdmin().catch(() => false)) callers.push(caller);
+    const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers });
     if (!g.ok) {
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       return `Refused: ${g.sentence} ${g.action}`;
@@ -1355,7 +1400,8 @@ async function classifyApproval(deps, payload, context) {
       action: p.action,
       requestType: p.requestType,
       scannedAt: p.scannedAt,
-      wasThisYou: ans ? { status: ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
+      // D6 (hound B4): agents read the status word; a "Yes" is the person's own after-the-fact statement.
+      wasThisYou: ans ? { status: ans.status === "ratified" ? "confirmed (self-attested)" : ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
       evidence: row.evidence
     });
   } catch {
@@ -1386,6 +1432,7 @@ page.define("setViewers", (req) => safe("setViewers", () => setViewers(forgeDeps
 page.define("setPeriod", (req) => safe("setPeriod", () => setPeriod(forgeDeps, viewer(req.context), req.payload?.periodDays)));
 page.define("getSettings", (req) => safe("getSettings", () => getSettings(forgeDeps, viewer(req.context))));
 page.define("saveSettings", (req) => safe("saveSettings", () => saveSettings(forgeDeps, viewer(req.context), req.payload ?? {})));
+page.define("getPulse", (req) => safe("getPulse", () => pulse(forgeDeps, viewer(req.context))));
 page.define("getRow", (req) => safe("getRow", () => rowDetail(forgeDeps, viewer(req.context), req.payload?.key)));
 var pageResolver = page.getDefinitions();
 var panel = new Resolver();
@@ -1394,9 +1441,9 @@ panel.define("answer", (req) => safe("answer", () => answerGhost(forgeDeps, { ac
 var panelResolver = panel.getDefinitions();
 async function onIssueUpdated(event) {
   const r = await handleUpdated(event, forgeDeps);
-  if (r.outcome === "stored" && r.key) {
-    await safe("fastPath", async () => classifyKey(forgeDeps, r.key, await getConfig(forgeDeps)));
-  }
+  if (!r.key) return;
+  const state = await forgeDeps.store.get(K.scanState).catch(() => void 0);
+  if (shouldClassifyLive(r.outcome, event, state)) await safe("livePath", () => classifyLive(forgeDeps, r.key));
 }
 async function onSchedule() {
   const start = new Date(forgeDeps.now()).toISOString();
@@ -1416,7 +1463,7 @@ async function onSchedule() {
   });
 }
 async function mcpClassify(payload, context) {
-  return classifyApproval(forgeDeps, payload, context);
+  return classifyApproval(forgeDeps, payload, context, viewerIsAdmin);
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

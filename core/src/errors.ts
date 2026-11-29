@@ -57,12 +57,12 @@ const RECHECK: Template = () => 'Nothing to do now: the scheduled re-check reads
 
 /** Copy for every reason code. PLAN §9.2: "pending" only when a full list shows it; otherwise "No vote ... is recorded". */
 export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
-  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded.`, action: () => 'No action needed.' },
+  person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded. An agent acting on ${v.name}'s account would look the same.`, action: () => 'No action needed.' },
   app_author: { sentence: (v) => `An app account (${v.name}) moved this change past approval. No person is credited.`, action: () => 'Make sure the rule or app that approves this change type is documented as an approved control.' },
   ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
   ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
   ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
-  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded; decided votes are visible on this read, so a real vote would show.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until ${v.name} confirms.`, action: ASK },
   not_service_request: { sentence: () => 'Not a service request: no approval record exists.', action: () => 'If this change needs approval, raise it through a request type that has an approval step.' },
   no_approval_step: { sentence: () => 'No approval step on this request.', action: () => 'If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change.' },
   standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => 'Confirm once a quarter that the standard-change list is still current.' },

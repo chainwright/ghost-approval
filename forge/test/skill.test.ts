@@ -26,7 +26,9 @@ test('skill: frontmatter name matches the directory, description length within F
 
 test('skill: allowed-tools are exactly the declared action keys used by rovo:skill', () => {
   const allowed = /^allowed-tools: (.+)$/m.exec(forgeSkill)![1]!.trim().split(/\s+/);
-  assert.deepEqual(allowed, ['classify-approval']);
+  // D6: Rovo calls it by its action key; external MCP clients see an environment suffix on dev (d7/MCP_PROOF).
+  assert.deepEqual(allowed, ['classify-approval', 'classify-approval_development']);
+  assert.match(forgeSkill, /classify-approval_development/);
   assert.match(manifest, /  action:\n    - key: classify-approval\n/);
   assert.match(manifest, /rovo:skill:[\s\S]*?dependencies:\n        tools:\n          - classify-approval\n/);
 });

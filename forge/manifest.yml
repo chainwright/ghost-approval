@@ -1,4 +1,4 @@
-# Ghost Approval (dev). Scopes, each with why:
+# Ghost Approval. Scopes, each with why:
 #   read:jira-work            JQL population search, changelog (who Jira credits), /field discovery, issue types,
 #                             mypermissions (is the viewer a Jira admin)
 #   read:servicedesk-request  GET /rest/servicedeskapi/request/{key}/approval (the recorded votes), service spaces and

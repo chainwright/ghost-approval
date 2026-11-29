@@ -1,11 +1,12 @@
 // Resolvers for the global page and the issue panel. They read only the app's own storage (snapshots + rows written by
 // the scan), so the page is fast and makes no Jira or external call on render; "Scan now" is the one exception.
 // Access: accountIds on the admin-set allow-list, or a Jira admin (checked asUser). ctx.accountType can't detect a Guest
-// (spike 1: a Guest reads "licensed"), so the allow-list is by accountId.
+// (measured in spike 1: a Guest's context read "licensed", although Atlassian's docs call Guests unlicensed), so the
+// allow-list is by accountId.
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
-import { countRows, countsLine, getConfig, loadRows, runScan, type Health, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
+import { countRows, countsLine, getConfig, loadRows, runScan, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
 import { SEVERITY, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
@@ -64,6 +65,7 @@ export async function pageData(deps: Deps, v: Viewer) {
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const health = (await deps.store.get<Health>(K.health)) ?? { build: APP_BUILD, mode: 'trigger snapshot + asApp re-read (scheduled hourly)' };
+  health.build = APP_BUILD; // the running build, not the one that wrote the last scan (D6: one version string)
   health.trigger = (await deps.store.get<TriggerHealth>(K.trigger)) ?? { events: 0, snapshots: 0 };
   const schedule = (await deps.store.get<ScheduleHealth>(K.schedule)) ?? null;
   const cfg = await getConfig(deps);
@@ -77,10 +79,18 @@ export async function pageData(deps: Deps, v: Viewer) {
     health,
     scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
     schedule,
+    live: (await deps.store.get<LivePulse>(K.live)) ?? null,
     mcpCalls: acc.admin ? ((await deps.store.get<{ calls: unknown[] }>(K.mcpLog))?.calls ?? []) : [],
     config: { periodDays: cfg.periodDays },
     viewers: acc.admin ? await getViewers(deps) : [],
   };
+}
+
+/** D6: the open page polls this every few seconds; one KVS read, no Jira call. */
+export async function pulse(deps: Deps, v: Viewer) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  return { allowed: true as const, live: (await deps.store.get<LivePulse>(K.live)) ?? null };
 }
 
 export async function scanNow(deps: Deps, v: Viewer, force: boolean): Promise<ScanProgress | typeof NOT_ALLOWED> {

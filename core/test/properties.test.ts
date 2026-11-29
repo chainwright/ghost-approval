@@ -80,7 +80,7 @@ test('group step, asApp only: GHOST_NO_SNAPSHOT if and only if the credited is a
     const r = classify(input);
     const expectGhost = st === 'group' && (accountType === 'atlassian' || accountType === 'customer') && finalDecision === 'approved' && list.name !== 'credited approved';
     assert.equal(r.verdict === 'GHOST_NO_SNAPSHOT', expectGhost, `${accountType} ${finalDecision} ${list.name} ${st} → ${r.verdict}`);
-    if (expectGhost) { hits++; assert.equal(r.sentence, 'Jira credits Lee with the approval. No vote from Lee is recorded; decided votes are visible on this read, so a real vote would show.'); }
+    if (expectGhost) { hits++; assert.equal(r.sentence, 'Jira credits Lee with the approval. No vote from Lee is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until Lee confirms.'); }
     // the asApp read never produces a plain "still pending" claim when nothing pending is visible
     if (list.rows.every((x) => x.approverDecision !== 'pending')) assert.doesNotMatch(r.sentence, /own vote is still pending/);
     n++;
@@ -104,13 +104,21 @@ test('enrichment never upgrades: a standard-change list turns only "no approval 
 });
 
 test('the approval transition is found on every approved fixture (40/40), lag 0.11–0.18 s; the Review → Authorize entry is never picked', () => {
-  let n = 0;
+  let n = 0; const lags: number[] = [];
   for (const fx of FX.filter((f) => f.expectedClass !== 'no-record')) {
     const input = prepareInput(rawFor(fx, 'admin'));
     const t = Object.values(input.transitions!)[0];
     assert.ok(t, fx.key);
     assert.equal(t!.toStatus, 'Awaiting implementation', fx.key);
+    // D6 (hound R3): the lag the README quotes is now asserted, not just stated.
+    const step = (rawFor(fx, 'admin').approvals as any).steps.find((s: any) => s.finalDecision === 'approved' && s.completedDate);
+    const done = Number.isFinite(step.completedDate.epochMillis) ? step.completedDate.epochMillis : Date.parse(step.completedDate.iso8601);
+    const lag = Date.parse(t!.at) - done;
+    lags.push(lag);
     n++;
   }
+  console.log(`transition lag ms: min ${Math.min(...lags)} max ${Math.max(...lags)}`);
+  // README says 0.11–0.18 s: measured 106–184 ms, i.e. 0.11–0.18 s at two decimals (D6, hound R3).
+  assert.ok(Math.round(Math.min(...lags) / 10) === 11 && Math.round(Math.max(...lags) / 10) === 18, 'lag 0.11–0.18 s');
   assert.equal(n, 40);
 });

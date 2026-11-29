@@ -60,7 +60,8 @@ test('C1 / §9.2: asApp re-read of a group step without snapshot → GHOST_NO_SN
     assert.equal(r.verdict, 'GHOST_NO_SNAPSHOT', fx.key);
     assert.equal(r.recordedVote, 'absent');
     assert.equal(r.voteSource, 'asApp');
-    assert.match(r.sentence, /^Jira credits Roman P\. with the approval\. No vote from Roman P\. is recorded;/);
+    assert.match(r.sentence, /^Jira credits Roman P\. with the approval\. No vote from Roman P\. is recorded on this read\. .*\(2 of 2\)/);
+    assert.doesNotMatch(r.sentence, /would show/, 'D6 (hound B2): no certainty claim on n = 2');
     assert.doesNotMatch(r.sentence, /pending/);
   }
 });
@@ -82,6 +83,8 @@ test('C2: does NOT call a hand approval a ghost (22/22, every variant)', () => {
       const r = classifyRecords(rawFor(fx, v));
       assert.equal(r.verdict, 'PERSON', `${fx.key} ${v}`);
       assert.equal(r.recordedVote, 'approved');
+      // D6 (hound B3): PERSON copy says an agent on the person's account would look the same.
+      assert.match(r.sentence, /own approved vote is recorded\. An agent acting on Roman P\.'s account would look the same\.$/);
     }
     n++;
   }

@@ -169,6 +169,53 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
   return stored;
 }
 
+export interface LivePulse { seq: number; at: string; key: string; verdict: VerdictClass; credited: string | null; admitted: boolean }
+
+/** Which trigger outcomes start a live classify (D6, P0 1). A stored snapshot always does. A status change whose payload
+ *  carried no approvals (customFieldsStatus OMITTED, hound C) does too, but only on a population issue type when the
+ *  payload names one, so ordinary status changes elsewhere on the site cost nothing. */
+export function shouldClassifyLive(outcome: string, event: any, state: Pick<ScanState, 'issueTypeIds'> | undefined): boolean {
+  if (!state || !state.issueTypeIds?.length) return false;
+  if (outcome === 'stored') return true;
+  if (outcome !== 'no_approvals_in_payload') return false;
+  const it = event?.issue?.fields?.issuetype?.id;
+  return it === undefined || it === null || state.issueTypeIds.includes(String(it));
+}
+
+/**
+ * D6 (P0 1, seat 12 "land on your own name"): classify one change at the approval moment and admit it to the population
+ * ledger, so the page shows the new row without waiting for the hourly run. Membership is the last scan's rule: its issue
+ * types, its request types and its period. Writes health:live, which the open page polls.
+ */
+export async function classifyLive(deps: Deps, key: string): Promise<{ row?: StoredRow; admitted: boolean; reason: string }> {
+  const state = await deps.store.get<ScanState>(K.scanState);
+  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: 'no_scan_yet' };
+  const cfg = await getConfig(deps);
+  const f = await discoverFields(deps);
+  const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), 'issuetype', 'created'].join(',')}`);
+  if (r.status !== 200) return { admitted: false, reason: 'issue_not_read' };
+  const fields = r.body?.fields ?? {};
+  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ''))) return { admitted: false, reason: 'not_a_change_type' };
+  const e = entryFrom({ ...r.body, key }, f);
+  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: 'other_request_type' };
+  if (cfg.periodDays) {
+    const c = Date.parse(String(fields.created ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+    if (Number.isFinite(c) && c < deps.now() - cfg.periodDays * 86_400_000) return { admitted: false, reason: 'outside_period' };
+  }
+  const row = await classifyKey(deps, e, cfg, state.id);
+  const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
+  let admitted = !!ledger && ledger.keys.includes(key);
+  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
+    ledger.keys.push(key);
+    await deps.store.set(K.ledger, ledger);
+    admitted = true;
+  }
+  const prev = await deps.store.get<LivePulse>(K.live);
+  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted } satisfies LivePulse);
+  deps.log('live: classified at approval time', { key, verdict: row.verdict, admitted });
+  return { row, admitted, reason: 'ok' };
+}
+
 export async function getConfig(deps: Deps): Promise<ScanConfig> {
   return { ...DEFAULT_CONFIG, ...((await deps.store.get<ScanConfig>(K.config)) ?? {}) };
 }

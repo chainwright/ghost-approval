@@ -115,6 +115,6 @@ export const SEVERITY: Record<VerdictClass, number> = {
 };
 
 export const VERDICT_LABEL: Record<VerdictClass, string> = {
-  GHOST: 'Ghost', GHOST_NO_SNAPSHOT: 'Ghost (no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
+  GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
   AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person',
 };
