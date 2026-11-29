@@ -28,7 +28,7 @@ It is read-only. It never changes Jira. It refuses keys from projects the app do
 1. **Get the keys.** Use the keys the user gives you. If they give a project and a period instead, list the change keys with whatever Jira search tool you have (for example a JQL search such as `project = CHG AND created >= -90d`). Ghost Approval does not search; it classifies one key per call.
 2. **Classify each key** with `classify-approval`. Call it once per key. Do not guess a verdict for a key you did not classify.
 3. **Read the result.** A JSON result has `verdict`, `jiraCredits`, `recordedVote`, `sentence`, `action`, `wasThisYou` and `evidence`. A text result that starts with `Refused:` or `Not measured:` is not a verdict.
-4. **Report exceptions first**, in this order: `GHOST`, `GHOST_NO_SNAPSHOT`, `CANNOT_DETERMINE`, `NOT_MEASURED`. Then give one count line for every other verdict.
+4. **Report exceptions first**, in this order: `GHOST`, `GHOST_NO_SNAPSHOT`, `PROCEEDED_UNAPPROVED`, `SELF_APPROVED`. Then the open questions, `CANNOT_DETERMINE` and `NOT_MEASURED`, which are not exceptions. Then give one count line for every other verdict.
 5. **For each exception**, quote `sentence` and `action` exactly as returned. Give `jiraCredits` and `recordedVote`. If `wasThisYou` is set, say what the credited person answered (confirmed, which is a self-attestation and not approval evidence; disputed, with an exception item key; or "a rule I set up").
 
 ## Verdicts
@@ -37,7 +37,9 @@ It is read-only. It never changes Jira. It refuses keys from projects the app do
 |---|---|
 | `GHOST` | Jira credits a person, the step is approved, and that person's own vote is pending or declined. Exception. |
 | `GHOST_NO_SNAPSHOT` | Same, seen on a re-read that lists only decided votes; no vote from that person is recorded. Exception. |
-| `CANNOT_DETERMINE` | The records don't settle it. Review by hand. Never report it as approved. |
+| `PROCEEDED_UNAPPROVED` | The approval step is pending or declined, but the change is already in a status whose name reads like implementation. Exception. |
+| `SELF_APPROVED` | The person Jira credits has their own approved vote recorded, and is also the change's reporter. Exception if the change policy forbids requesters approving their own changes. |
+| `CANNOT_DETERMINE` | The records don't settle it (for example, the step is still pending). Review by hand. Not an exception, and never report it as approved. |
 | `NOT_MEASURED` | The app could not read one of the records. Never report it as approved. |
 | `NO_APPROVAL_RECORD` | The change has no approval step. Not a ghost, but an auditor may still ask why. |
 | `AUTOMATION_APP` | An app or rule account moved it past approval under its own name. Not a ghost. |

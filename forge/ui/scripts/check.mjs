@@ -68,5 +68,41 @@ if (!/call\('exportFreeze', \{ id, format \}\)/.test(mn)) bad('export must name 
 if (/Scan now|Ask |detail|openIssue/.test(aud.slice(aud.indexOf('export function frozenView'), aud.indexOf('export function download')))) bad('frozen view must stay read-only (no scan, ask or live links)');
 if (!/approval step was decided/.test(aud)) bad('period basis must be said in plain words');
 if (!/Truncated at \$\{d\.truncated\.at\}/.test(aud)) bad('truncation must be visible');
+// D8 (build-r2 P0 6, 12, 13 and the hound's on-screen list): no false assurance, no endless motion, no clichés.
+const css = readFileSync(new URL('style.css', src), 'utf8');
+if (/\binfinite\b/.test(css)) bad('style.css: an infinite animation is back (P0 12: no blink/pulse loops)');
+if (/\.lr\.g:after|\.lr\.g\{background/.test(css)) bad('style.css: red side stripe / red wash on ghost rows is back (P0 12)');
+if (/cubic-bezier\([^)]*1\.[1-9]/.test(css)) bad('style.css: an overshooting (bouncy) easing is back (P0 12)');
+if (/scale\((0|0?\.[0-4]\d*)\)/.test(css.slice(css.indexOf('@keyframes ignite')).split('}}')[0])) bad('style.css: ignite starts from a tiny scale (P0 12)');
+const fl = readFileSync(new URL('flap.js', src), 'utf8');
+if (!/export function flipOnce/.test(fl) || !/flipOnce\(el, `hero:/.test(lst)) bad('hero must flip once per new count, not on every render (P0 12)');
+const rv = /export const REVEAL = (\{[^}]+\})/.exec(det);
+const REVEAL = rv ? Function(`return (${rv[1]})`)() : null;
+if (!REVEAL) bad('detail.js: REVEAL timings not found');
+else {
+  const line = 11 * REVEAL.tile + REVEAL.side + REVEAL.ghostR; // last tile of the 12-tile ghost line settles
+  const total = REVEAL.start + 2 * REVEAL.step + REVEAL.ghostLit + REVEAL.after; // 3 lines; headline + after-block
+  if (line > 420 || 11 * REVEAL.tile + REVEAL.spin > 400) bad(`reveal: a line takes ${line} ms (> ~400, ADS 150–400 ms)`);
+  if (total > 1200) bad(`reveal: the board takes ${total} ms (> 1.2 s)`);
+  console.log(`reveal: line ≤ ${line} ms · ≠ + headline at ${REVEAL.start + 2 * REVEAL.step + REVEAL.ghostLit} ms · done ${total} ms`);
+}
+const panel = readFileSync(new URL('panel.js', src), 'utf8');
+if (/blink/.test(panel)) bad('panel.js: blinking lamp is back');
+if (/o\.value === 'yes' \? ' pri'/.test(panel)) bad('panel.js: "Yes" is the primary button again (nudges self-attestation)');
+const BANNED8 = [
+  [/until \$\{[^}]+\} confirms/, 'a later answer clears the ghost (P0 6)'],
+  [/Later scans never change it\./, 'freeze permanence without the no-eviction rule (P0 6)'],
+  [/No departures yet/, 'metaphor on the auditor-facing empty state (hound P2)'],
+  [/Recording of the three steps/, 'recording aria over-claims (hound P2)'],
+];
+for (const f of files(src)) {
+  if (!f.pathname.endsWith('.js') || f.pathname.endsWith('mock.js')) continue;
+  const t = readFileSync(f, 'utf8');
+  for (const [re, why] of BANNED8) if (re.test(t)) bad(`${f.pathname.split('/src/')[1]}: ${why}`);
+}
+if (!/Download blocked\? Copy the file instead/.test(aud.slice(aud.indexOf('export function frozenView')))) bad('frozen view lost its copy fallback (hound C)');
+const vj = await import(new URL('../src/verdict.js', import.meta.url));
+for (const v of ['PROCEEDED_UNAPPROVED', 'SELF_APPROVED']) if (!vj.META[v] || !vj.EXCEPTIONS.includes(v)) bad(`${v} must have a label and count as an exception (P0 5)`);
+for (const v of ['CANNOT_DETERMINE', 'NOT_MEASURED']) if (vj.EXCEPTIONS.includes(v)) bad(`${v} must not count as an exception (P0 8)`);
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

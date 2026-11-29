@@ -2,7 +2,7 @@
 // optional note (resolver `answer`, contract in app/forge/src/loop.ts). Answered states show the time, the internal
 // comment and the exception item. Everyone else on the viewer list sees the row, calm.
 import { h, mount, dateTimeLocal } from './dom.js';
-import { flap, flipIn } from './flap.js';
+import { flap, flipOnce } from './flap.js';
 import { call, openIssue } from './api.js';
 import { tag, isGhost, answerLine, voteKind } from './verdict.js';
 
@@ -31,12 +31,14 @@ export async function panelApp(root) {
   document.addEventListener('keydown', onKey);
 
   function answered(a) {
-    const lamp = a.status === 'ratified' ? 'g' : a.status === 'disputed' ? 'r' : '';
+    // D8 (P0 6, seat 13): a "Yes" is self-attested, not approval evidence, so it gets no green lamp.
+    const lamp = a.status === 'disputed' ? 'r' : '';
     const title = a.status === 'ratified' ? 'Answered: yes, this was me' : a.status === 'disputed' ? 'Answered: no, not me' : 'Answered: I set up this rule';
-    const color = a.status === 'ratified' ? 'var(--grn-text)' : a.status === 'disputed' ? 'var(--red-text)' : 'var(--ink2)';
+    const color = a.status === 'disputed' ? 'var(--red-text)' : 'var(--ink2)';
     return h('div', { class: 'done' },
       h('span', { class: 'lampw', style: { color } }, h('span', { class: 'lamp ' + lamp, 'aria-hidden': 'true' }), title),
       h('p', null, `Recorded ${dateTimeLocal(a.at)}. `, a.commentWritten ? 'Added to this change as an internal comment.' : 'The internal comment is not written yet.'),
+      a.status === 'ratified' ? h('p', null, 'Self-attested: your word, not approval evidence. The change still reads as not attributable to an approval.') : null,
       a.note ? h('p', null, `Your note: “${a.note}”`) : null,
       a.status === 'disputed' ? h('p', null, a.exceptionKey
         ? ['Exception ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, a.exceptionKey), ' is open and linked for the change manager.']
@@ -54,12 +56,12 @@ export async function panelApp(root) {
     const k = voteKind(r.recordedVote);
     const card = h('section', { class: 'pcard', 'aria-label': 'Ghost Approval' },
       h('div', { class: 'hd' }, h('span', { class: 'over' }, 'Ghost Approval'),
-        g ? h('span', { class: 'lampw', style: { color: 'var(--red-text)' } }, h('span', { class: 'lamp r' + (a ? '' : ' blink'), 'aria-hidden': 'true' }), r.label) : tag(r.verdict)));
+        g ? h('span', { class: 'lampw', style: { color: 'var(--red-text)' } }, h('span', { class: 'lamp r', 'aria-hidden': 'true' }), r.label) : tag(r.verdict)));
     if (w && !a) {
       const mb = h('div', { class: 'minib', role: 'group', 'aria-label': `Jira History credits you. Approvals record: your vote ${k === 'pending' ? 'is pending' : 'is not recorded'}.` },
         h('div', { class: 'mr' }, h('small', null, 'Jira History'), flap('CREDITS YOU', { cls: 'sm', n: 11 })),
         h('div', { class: 'mr' }, h('small', null, 'Approvals record · your vote'), flap(k === 'pending' ? 'PENDING' : k === 'declined' ? 'DECLINED' : 'NONE', { cls: 'sm red', n: 11 })));
-      flipIn(mb, 150);
+      flipOnce(mb, 'panel:' + r.key + ':' + k, 120);
       const ta = h('textarea', { id: 'note', maxlength: String(NOTE_MAX), 'aria-describedby': 'notecount', placeholder: 'For example: the CAB rule approves this request type under my name',
         oninput: (e) => { note = e.target.value; cnt.textContent = `${note.length} / ${NOTE_MAX}`; } });
       ta.value = note;
@@ -69,7 +71,7 @@ export async function panelApp(root) {
         h('p', { class: 'sub' }, w.question),
         h('label', { class: 'lbl', for: 'note' }, 'Note (optional)'), ta, cnt,
         h('div', { class: 'acts', role: 'group', 'aria-labelledby': 'askq' }, w.options.map((o) =>
-          h('button', { class: 'btn' + (o.value === 'yes' ? ' pri' : o.value === 'no' ? ' no' : ''), disabled: busy, 'aria-keyshortcuts': KBD[o.value], onclick: () => send(o.value) },
+          h('button', { class: 'btn', disabled: busy, 'aria-keyshortcuts': KBD[o.value], onclick: () => send(o.value) },
             o.label, KBD[o.value] ? h('kbd', { 'aria-hidden': 'true' }, KBD[o.value]) : null))),
         h('p', { class: 'fine' }, 'Often an automation rule runs under a person’s name. You haven’t done anything wrong. Your answer and its time are added to the change as an internal comment.'));
     } else {

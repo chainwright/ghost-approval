@@ -1,12 +1,19 @@
 // Verdict → text label + tag class + seam symbol. Colour never carries meaning alone: every tag has its words.
 import { h, timeLocal, dateTimeLocal } from './dom.js';
 
-export const ORDER = ['GHOST', 'GHOST_NO_SNAPSHOT', 'CANNOT_DETERMINE', 'NOT_MEASURED', 'NO_APPROVAL_RECORD', 'AUTOMATION_APP', 'STANDARD', 'PERSON'];
+export const ORDER = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED', 'CANNOT_DETERMINE', 'NOT_MEASURED', 'NO_APPROVAL_RECORD', 'AUTOMATION_APP', 'STANDARD', 'PERSON'];
+// D8 (P0 8): the one definition of "exception" (same as EXCEPTION_VERDICTS in src/core-adapter.ts). Cannot determine
+// (e.g. a step still pending) and Not measured are open questions, listed under the exceptions but never counted.
+export const EXCEPTIONS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
+export const OPEN_QUESTIONS = ['CANNOT_DETERMINE', 'NOT_MEASURED'];
 // D6 (P0 9, auditor cold test): the verdict is said in audit words; "ghost" stays as the nickname. `tagText` is the
 // short form in the list's verdict column; `label` is the full name (headings, aria, tooltips).
 export const META = {
   GHOST: { label: 'Approval not attributable (ghost)', tagText: 'Not attributable', tag: 'ghost', seam: '≠', dot: 'r', chip: 'Not attributable (ghost)' },
   GHOST_NO_SNAPSHOT: { label: 'Approval not attributable (ghost, no snapshot)', tagText: 'Not attributable', tag: 'ghost', seam: '≠', dot: 'r', chip: 'Not attributable (no snapshot)' },
+  // D8 (P0 5): the two gap rows. Red words, no ghost board: Jira's own records agree with each other here.
+  PROCEEDED_UNAPPROVED: { label: 'Went ahead without approval', tagText: 'Went ahead', tag: 'ghost', seam: '∅', dot: 'r', chip: 'Went ahead without approval' },
+  SELF_APPROVED: { label: 'Self-approved (approver is the reporter)', tagText: 'Self-approved', tag: 'ghost', seam: '=', dot: 'r', chip: 'Self-approved' },
   CANNOT_DETERMINE: { label: 'Cannot determine', tag: 'unk', seam: '?', dot: 'u', chip: 'Cannot determine' },
   NOT_MEASURED: { label: 'Not measured', tag: 'grey', seam: '?', dot: 'u', chip: 'Not measured' },
   NO_APPROVAL_RECORD: { label: 'No approval record', tag: 'norec', seam: '∅', dot: 'o', chip: 'No approval record' },

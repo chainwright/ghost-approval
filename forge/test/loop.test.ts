@@ -143,7 +143,7 @@ test('loop: a concurrent second click is refused while the first is saving', asy
   assert.match(r.sentence, /being saved/);
 });
 
-test('loop: row, panel and MCP show "ratified by" / "disputed → key"; page render still makes no Jira call', async () => {
+test('loop: row, panel and MCP show "confirmed (self-attested)" / "disputed → key"; page render still makes no Jira call', async () => {
   const { j, d, lee } = await scanned();
   await answerGhost(d, lee, 'ENGS-40', 'no', '');
   await answerGhost(d, lee, 'ENGS-41', 'yes', '');

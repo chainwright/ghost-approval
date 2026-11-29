@@ -9,7 +9,9 @@ export type VerdictClass =
   | 'NO_APPROVAL_RECORD' // 404 vpOriginMissing (not a service request) or 200 size 0 (no approval step)
   | 'CANNOT_DETERMINE'   // records disagree, required votes unmet/unknown, author type unknown, approver list filtered
   | 'NOT_MEASURED'       // essential data missing or unreadable: never PASS (claim C4)
-  | 'STANDARD';          // no approval step, and the request type is on the admin's standard-change list
+  | 'STANDARD'           // no approval step, and the request type is on the admin's standard-change list
+  | 'PROCEEDED_UNAPPROVED' // D8 (P0 5): the step is pending or declined, yet the change sits in an implementation-like status
+  | 'SELF_APPROVED';     // D8 (P0 5): the credited person's own approved vote is recorded, and that person is the reporter
 
 export type NoRecordKind = 'not_service_request' | 'no_approval_step';
 
@@ -53,6 +55,10 @@ export interface ClassifyInput {
   standardChangeRequestTypes?: string[];
   /** Enrichment: votes the workflow condition needs, or 'unknown-condition' when the condition can't be read. */
   requiredVotes?: number | 'unknown-condition';
+  /** Enrichment (D8): the change's current status name, from the same population read. Unknown → no "went ahead" row. */
+  currentStatus?: string;
+  /** Enrichment (D8): the change's reporter, from the same population read. Unknown → no self-approval row. */
+  reporter?: { accountId: string };
 }
 
 /** Raw records as read from Jira, before the approval transition is located. */
@@ -65,6 +71,8 @@ export interface RawChangeRecords {
   requestType?: ClassifyInput['requestType'];
   standardChangeRequestTypes?: string[];
   requiredVotes?: ClassifyInput['requiredVotes'];
+  currentStatus?: string;
+  reporter?: { accountId: string };
 }
 
 export type ReasonCode =
@@ -78,6 +86,7 @@ export type ReasonCode =
   | 'author_type_unknown' | 'actor_records_disagree' | 'votes_records_disagree'
   | 'approver_list_filtered' | 'transition_not_found' | 'step_not_in_reread'
   | 'step_pending' | 'step_declined'
+  | 'proceeded_while_pending' | 'proceeded_while_declined' | 'self_approved'
   | 'approvals_not_read' | 'changelog_not_read'
   | 'no_access' | 'no_access_as_user' | 'issue_deleted' | 'rate_limited' | 'not_measured_this_time' | 'unmapped';
 

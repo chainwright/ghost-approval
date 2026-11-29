@@ -72,8 +72,9 @@ test('snapshot: does NOT store non-approval events, and never throws', async () 
 });
 
 test('population JQL: Change issue types from request types; period optional', async () => {
-  assert.equal(buildJql(['10009'], null), 'issuetype in (10009) ORDER BY key ASC');
-  assert.equal(buildJql(['10009', '10012'], 90), 'issuetype in (10009, 10012) AND created >= -90d ORDER BY key ASC');
+  // D8 (P0 8): newest-updated first, so a cap keeps the current quarter; the admin window is on the updated date.
+  assert.equal(buildJql(['10009'], null), 'issuetype in (10009) ORDER BY updated DESC, key DESC');
+  assert.equal(buildJql(['10009', '10012'], 90), 'issuetype in (10009, 10012) AND updated >= -90d ORDER BY updated DESC, key DESC');
   const d = deps(fakeJira(FX));
   await runScan(d, { budgetMs: 60_000 });
   const s = await d.store.get(K.scanState);

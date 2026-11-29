@@ -230,7 +230,7 @@ test('C8: every row has a sentence and an action, never a raw err.message', () =
   }
   for (const row of ERROR_TABLE) {
     const c = REASON_COPY[row.reason];
-    const v = { name: 'Lee', key: 'CHG-1', requestType: 'Request a change', required: '2', approved: '1' };
+    const v = { name: 'Lee', key: 'CHG-1', requestType: 'Request a change', required: '2', approved: '1', step: 'Authorize', status: 'Implementing' };
     assert.ok(c.sentence(v).length > 10 && c.action(v).length > 5, row.reason);
   }
   assert.equal(errorRowFor({ kind: 'error', status: 403, i18nKey: 'sd.jsm.agent.servicedesk.error.project.nopermission.galaxia' }).reason, 'no_access_as_user');

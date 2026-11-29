@@ -10,8 +10,9 @@ const ADMIN = '712020:0e31ef96-0000-4000-8000-00000000ad01';
 const LEE = '712020:5a7c1d22-0000-4000-8000-0000000001ee';
 const VIEWER = '712020:9b2e44a0-0000-4000-8000-0000000000a1';
 
-const LABEL = { GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
-const SEV = { GHOST: 7, GHOST_NO_SNAPSHOT: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0 };
+const LABEL = { GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', PROCEEDED_UNAPPROVED: 'Went ahead without approval', SELF_APPROVED: 'Self-approved (approver is the reporter)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
+const SEV = { GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0 };
+const EXC = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
 const PEOPLE = ['Dana R.', 'Sam K.', 'Priya N.', 'Jo T.', 'Alex M.', 'Chris B.'];
 
 function makeRows(q) {
@@ -26,6 +27,9 @@ function makeRows(q) {
     requestType: 'Request a change', scannedAt, answer: null,
   });
   rows.push({ key: 'ITO-9618', verdict: 'CANNOT_DETERMINE', label: 'Cannot determine', red: false, credited: '—', recordedVote: '—', sentence: 'The approval step is still pending, so there is no approval to attribute yet.', action: 'If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again.', requestType: 'Request a change', scannedAt, answer: null });
+  // D8 (P0 5): one change that went ahead while its step was pending, one self-approval (fictional).
+  rows.push({ key: 'ITO-9620', verdict: 'PROCEEDED_UNAPPROVED', label: LABEL.PROCEEDED_UNAPPROVED, red: false, credited: '—', recordedVote: '—', sentence: 'The "Authorize" approval step is still pending, but the change is already in "Implementing": it went ahead without an approval.', action: 'Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when.', requestType: 'Request an emergency change', scannedAt, answer: null });
+  rows.push({ key: 'ENGS-64', verdict: 'SELF_APPROVED', label: LABEL.SELF_APPROVED, red: false, credited: 'Sam K.', recordedVote: 'approved', sentence: "Jira credits Sam K. with the approval and Sam K.'s own approved vote is recorded, but Sam K. also reported this change: the person who raised it approved it.", action: 'If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception.', requestType: 'Request a change', scannedAt, answer: null });
   if (q.get('state') === 'notmeasured') rows.push({ key: 'SECOPS-171', verdict: 'NOT_MEASURED', label: 'Not measured', red: false, credited: 'Dana R.', recordedVote: '—', sentence: "The app can't read approvals in this project.", action: "Ask a Jira admin to re-approve the app's access.", requestType: 'Request a change', scannedAt, answer: null });
   for (let i = 0; i < 48; i++) {
     const p = i === 0 ? 'Dana R.' : PEOPLE[i % PEOPLE.length];
@@ -40,7 +44,7 @@ function makeRows(q) {
   rows.forEach((r, i) => {
     const day = Date.UTC(2026, 6, 1) + ((i * 37) % 150) * 86_400_000 + 9 * 3600_000;
     if (r.key === 'ENGS-71') { r.completedAt = '2026-11-29T12:06:12.000Z'; r.createdAt = '2026-11-29T11:58:02.000Z'; }
-    else if (r.verdict === 'NO_APPROVAL_RECORD' || r.verdict === 'CANNOT_DETERMINE') { r.completedAt = ''; r.createdAt = iso(day); }
+    else if (r.verdict === 'NO_APPROVAL_RECORD' || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'PROCEEDED_UNAPPROVED') { r.completedAt = ''; r.createdAt = iso(r.verdict === 'PROCEEDED_UNAPPROVED' ? NOW - 6 * 86_400_000 : day); }
     else { r.completedAt = iso(day); r.createdAt = iso(day - 3 * 86_400_000); }
   });
   return rows.sort((a, b) => SEV[b.verdict] - SEV[a.verdict] || a.key.localeCompare(b.key, 'en', { numeric: true }));
@@ -64,8 +68,8 @@ async function sha256(text) {
 }
 
 function counts(rows) {
-  const c = { total: rows.length, ghost: 0, noRecord: 0, byVerdict: {} };
-  for (const r of rows) { c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] || 0) + 1; if (r.red) c.ghost++; if (r.verdict === 'NO_APPROVAL_RECORD') c.noRecord++; }
+  const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
+  for (const r of rows) { c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] || 0) + 1; if (r.red) c.ghost++; if (EXC.includes(r.verdict)) c.exceptions++; if (r.verdict === 'NO_APPROVAL_RECORD') c.noRecord++; }
   return c;
 }
 
@@ -104,7 +108,7 @@ export function mockApi(q) {
   let scanStep = 0;
 
   const freezes = [];
-  const POP = 'Request types on "[System] Change" whose name reads like a change (change, deploy, release): Request a change, Standard change. Changes with no request type on those issue types are kept. 57 other request types\' changes on the same issue types were left out. The scan reads only changes created in the last 90 days (admin setting).';
+  const POP = 'Request types on "[System] Change" whose name reads like a change (change, deploy, release): Request a change, Standard change. Changes with no request type on those issue types are kept. 57 other request types\' changes on the same issue types were left out. The scan reads only changes updated in the last 90 days (admin setting).';
   async function pageBody(P, bad, scannedCount) {
       if (state === 'error') return { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
       if (state === 'blocked' || who === 'outsider') return notAllowed;
@@ -115,15 +119,17 @@ export function mockApi(q) {
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: withAnswers(),
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.7.0-d7', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) ORDER BY created DESC', truncated: false } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.8.0-d8', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." } : scanned ? { phase: 'done', done: c.total, total: c.total, failure: null } : null,
         schedule: scanned ? { runs: 3, lastStartAt: iso(NOW - 47 * 60_000), recent: [] } : null,
         live: pulse,
         mcpCalls: admin ? [{ at: iso(NOW - 20 * 60_000), key: 'ENGS-71', outcome: 'GHOST' }] : [],
         config: { periodDays: 90 }, viewers: admin ? [VIEWER] : [],
         period: P ? { from: P.from, to: P.to, label: P.label, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', scanned: scannedCount, undated: 0, byCreated: rows.filter((r) => !r.completedAt).length } : null,
-        periodError: bad, population: POP, truncated: q.get('truncated') === '1' ? { at: 2000 } : null,
-        frozen: { freezes: freezes.map((f) => ({ id: f.meta.id, frozenAt: f.meta.frozenAt, period: f.meta.period, count: f.meta.count, fingerprint: f.meta.fingerprint })), latest: freezes[0] ? { id: freezes[0].meta.id, period: freezes[0].meta.period, count: freezes[0].meta.count, fingerprint: freezes[0].meta.fingerprint, frozenAt: freezes[0].meta.frozenAt, changed: q.get('changed') === '1' ? 1 : 0, items: q.get('changed') === '1' ? [{ key: 'ENGS-71', kind: 'changed', changes: [{ field: 'verdict', from: 'GHOST', to: 'PERSON' }] }] : [] } : null },
+        periodError: bad, population: POP,
+        truncated: q.get('truncated') === '1' ? { at: 2000, complete: false, sentence: 'Incomplete: the scan read only changes updated since 2026-11-20 (it stopped at 2000 changes, newest-updated first), so this period may be missing changes.' } : null,
+        coverage: { complete: true, sentence: 'Complete: the scan read every change of the population updated in the last 90 days (admin setting).' },
+        frozen: { kept: freezes.length, max: 20, freezes: freezes.map((f) => ({ id: f.meta.id, frozenAt: f.meta.frozenAt, period: f.meta.period, count: f.meta.count, fingerprint: f.meta.fingerprint })), latest: freezes[0] ? { id: freezes[0].meta.id, period: freezes[0].meta.period, count: freezes[0].meta.count, fingerprint: freezes[0].meta.fingerprint, frozenAt: freezes[0].meta.frozenAt, changed: q.get('changed') === '1' ? 1 : 0, items: q.get('changed') === '1' ? [{ key: 'ENGS-71', kind: 'changed', changes: [{ field: 'verdict', from: 'GHOST', to: 'PERSON' }] }] : [] } : null },
       };
     }
 
@@ -142,8 +148,11 @@ export function mockApi(q) {
       if (P && P.error) return { ok: false, sentence: P.error };
       const inP = (P ? rows.filter((r) => { const t = rowAt(r); return t >= P.a && t < P.b; }) : rows).slice().sort((a, b) => a.key < b.key ? -1 : 1);
       const fr = inP.map((r) => ({ key: r.key, verdict: r.verdict, credited: r.credited, recordedVote: r.recordedVote, completedDate: r.completedAt || '', requestType: r.requestType, created: r.createdAt || '', periodBasis: r.completedAt ? 'approval' : 'created', sentence: r.sentence, answer: '', exceptionKey: '' }));
-      const fp = await sha256(fr.map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate])).join('\n'));
-      const m = { id: `f${Date.now()}`, frozenAt: iso(Date.now()), frozenBy: accountId, build: '0.7.0-d7', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql: 'issuetype in (10010) ORDER BY key ASC', population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'SHA-256 (hex) of UTF-8 lines, one per row sorted by key (project, then number), each line the JSON array [key, verdict, credited, recorded_vote, approval_completed], lines joined by \\n with no final newline.', chunks: 1 };
+      const jql = 'issuetype in (10010) AND (cf[10010] in ("Request a change", "Standard change") OR cf[10010] is EMPTY)' + (P ? ` AND updated >= "${iso(P.a - 86_400_000).slice(0, 10)}" AND created < "${iso(P.b + 86_400_000).slice(0, 10)}"` : '') + ' ORDER BY key ASC';
+      const headerLine = JSON.stringify(['ghost-approval-freeze-v2', P ? P.from : '', P ? P.to : '', jql, '108,109', String(fr.length), 'false', 'true']);
+      const fp = await sha256([headerLine, ...fr.map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]))].join('\n'));
+      const m = { fpVersion: 'ghost-approval-freeze-v2', headerLine, requestTypeIds: ['108', '109'], complete: true, coverage: 'Complete: the scan read every change of the population updated in the last 90 days (admin setting).', scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
+        id: `f${Date.now()}`, frozenAt: iso(Date.now()), frozenBy: accountId, build: '0.8.0-d8', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
       freezes.unshift({ meta: m, rows: fr });
       return { ok: true, freeze: m, sentence: `Frozen: ${m.count} changes${m.period ? ` in ${m.period.label}` : ''}. Fingerprint ${fp.slice(0, 12)}…` };
     },
@@ -151,7 +160,7 @@ export function mockApi(q) {
       const f = freezes.find((x) => x.meta.id === id);
       if (!f) return { ok: false, sentence: 'That frozen population was not found.' };
       const changed = q.get('changed') === '1' ? [{ key: 'ENGS-71', kind: 'changed', changes: [{ field: 'verdict', from: 'GHOST', to: 'PERSON' }] }] : [];
-      return { ok: true, freeze: f.meta, rows: f.rows, sinceFreeze: { scanId: 's2', changed: changed.length, items: changed } };
+      return { ok: true, freeze: f.meta, rows: f.rows, sinceFreeze: { scanId: 's2', changed: changed.length, items: changed }, example: 'DEV FIXTURE: the real worked example is in src/period.ts (WORKED_EXAMPLE).', jqlNote: 'DEV FIXTURE.' };
     },
     async exportFreeze({ id, format }) {
       if (!id) return { ok: false, sentence: 'Only a frozen population can be downloaded.' };

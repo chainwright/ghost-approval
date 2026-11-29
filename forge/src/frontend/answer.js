@@ -5,7 +5,7 @@ export function whenLocal(iso) {
 export function answerLine(a) {
   if (!a) return '';
   const t = whenLocal(a.at);
-  if (a.status === 'ratified') return `ratified by ${a.by} ${t}`;
+  if (a.status === 'ratified') return `confirmed by ${a.by} (self-attested) ${t}`; // D8: the UI Kit fallback says it the same way as the Custom UI
   if (a.status === 'rule') return `rule confirmed by ${a.by} ${t}`;
   return a.exceptionKey ? `disputed → ${a.exceptionKey} (${a.by} ${t})` : `disputed by ${a.by} ${t} (no exception item yet)`;
 }

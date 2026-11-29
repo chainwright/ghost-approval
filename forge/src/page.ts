@@ -11,7 +11,7 @@ import { SEVERITY, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
 import { ANSWERS, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
-import { filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS } from './period.ts';
+import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
 export { ACCOUNT_ID };
 
@@ -94,12 +94,19 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,
     periodError: pp.ok ? null : pp.sentence,
     population: populationWords(cfg, await deps.store.get<Catalog>(K.catalog), health.lastScan),
-    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues } : null,
+    // D8 (P0 8): said per period. A cap or a scan window only warns when this period may be missing changes.
+    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues, ...covOf(health.lastScan, period) } : null,
+    coverage: health.lastScan ? covOf(health.lastScan, period) : null,
     viewers: acc.admin ? await getViewers(deps) : [],
   };
 }
 
 /** D6: the open page polls this every few seconds; one KVS read, no Jira call. */
+function covOf(last: NonNullable<Health['lastScan']>, period: Period | null) {
+  const c = coverage(last, period);
+  return { complete: c.complete, sentence: c.sentence, ...(c.readFrom ? { readFrom: c.readFrom } : {}), ...(c.windowFrom ? { windowFrom: c.windowFrom } : {}) };
+}
+
 export async function pulse(deps: Deps, v: Viewer) {
   const acc = await access(deps, v);
   if (!acc.allowed) return NOT_ALLOWED;
@@ -128,7 +135,7 @@ export async function setPeriod(deps: Deps, v: Viewer, periodDays: unknown) {
   if (n !== null && (!Number.isInteger(n) || n < 1 || n > 3650)) return { ok: false, sentence: 'The period must be a whole number of days between 1 and 3650, or empty for all time.' };
   const cfg = await getConfig(deps);
   await deps.store.set(K.config, { ...cfg, periodDays: n });
-  return { ok: true, sentence: n ? `Period saved: changes created in the last ${n} days. It applies from the next scan.` : 'Period saved: all time. It applies from the next scan.' };
+  return { ok: true, sentence: n ? `Scan window saved: changes updated in the last ${n} days. It applies from the next scan.` : 'Scan window saved: all time. It applies from the next scan.' };
 }
 
 export interface ScheduleHealth { runs: number; firstRunAt?: string; lastStartAt?: string; lastEndAt?: string; last?: { phase: string; done: number; total: number } ; recent?: string[] }

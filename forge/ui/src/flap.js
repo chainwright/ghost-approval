@@ -45,13 +45,31 @@ export function spin(t, start, dur) {
   }, start);
 }
 
-/** One-shot flip-in for hero counts (A, C, D). Blank target tiles stay blank. */
-export function flipIn(root, base = 200) {
+/** One-shot flip-in for hero counts (A, C, D). Blank target tiles stay blank. D8 (P0 12, ADS 150–400 ms): one family of
+ *  tiles settles within ~400 ms of its start (12 ms stagger, 240 ms spin). */
+export function flipIn(root, base = 120) {
   if (still()) return;
   root.querySelectorAll('.flap .t').forEach((t, i) => {
     if (t.dataset.c === ' ') { t.textContent = ' '; return; }
     t.textContent = ' ';
-    spin(t, base + (i % 12) * 28, 320);
+    spin(t, base + (i % 12) * 12, 240);
   });
+}
+
+/** D8 (P0 12): play a flip at most once per `key` in this browser session (a filter click, a period change or a reload
+ *  that shows the same numbers keeps the board still). Storage can be blocked; then it plays once per page load. */
+const playedHere = new Set();
+export function seenOnce(key) {
+  if (playedHere.has(key)) return true;
+  playedHere.add(key);
+  try {
+    if (sessionStorage.getItem('ga:' + key)) return true;
+    sessionStorage.setItem('ga:' + key, '1');
+  } catch (e) { /* private mode: the in-memory set still stops repeats on this page */ }
+  return false;
+}
+export function flipOnce(root, key, base = 120) {
+  if (seenOnce(key)) return;
+  flipIn(root, base);
 }
 export { later };

@@ -202,7 +202,7 @@ var REASON_COPY = {
   ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
   ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
   ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
-  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until ${v.name} confirms.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost. A later "Yes" from ${v.name} is self-attested, not approval evidence.`, action: ASK },
   not_service_request: { sentence: () => "Not a service request: no approval record exists.", action: () => "If this change needs approval, raise it through a request type that has an approval step." },
   no_approval_step: { sentence: () => "No approval step on this request.", action: () => "If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change." },
   standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => "Confirm once a quarter that the standard-change list is still current." },
@@ -218,6 +218,11 @@ var REASON_COPY = {
   // History for an undecided step, so it tells the auditor what to check instead of "nothing to do".
   step_pending: { sentence: () => "The approval step is still pending, so there is no approval to attribute yet.", action: () => "If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again." },
   step_declined: { sentence: () => "The approval step was declined, so there is no approval to attribute.", action: () => "If the change went ahead anyway (its History shows a move out of the approval status), test it as a change-approval exception. Otherwise no action is needed." },
+  // D8 (P0 5, seats 05/13/08): the two gap rows the deepest twin has, from data the scan already reads (status and
+  // reporter come with the population search). No rule engine beyond these two.
+  proceeded_while_pending: { sentence: (v) => `The "${v.step}" approval step is still pending, but the change is already in "${v.status}": it went ahead without an approval.`, action: () => "Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when." },
+  proceeded_while_declined: { sentence: (v) => `The "${v.step}" approval step was declined, but the change is in "${v.status}": it went ahead anyway.`, action: () => "Test it as a change-approval exception: open its History to see who moved it on after the decline, and when." },
+  self_approved: { sentence: (v) => `Jira credits ${v.name} with the approval and ${v.name}'s own approved vote is recorded, but ${v.name} also reported this change: the person who raised it approved it.`, action: () => "If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception." },
   approvals_not_read: { sentence: () => "The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.", action: RECHECK },
   changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
@@ -280,6 +285,8 @@ function prepareInput(raw) {
   if (raw.requestType) input.requestType = raw.requestType;
   if (raw.standardChangeRequestTypes) input.standardChangeRequestTypes = raw.standardChangeRequestTypes;
   if (raw.requiredVotes !== void 0) input.requiredVotes = raw.requiredVotes;
+  if (raw.currentStatus) input.currentStatus = raw.currentStatus;
+  if (raw.reporter?.accountId) input.reporter = raw.reporter;
   input.stepType = raw.stepType ?? (raw.changelog ? inferStepType(raw.changelog) : "unknown");
   const ev = raw.event;
   if (ev?.approvalsField && ev.approvalsField.length > 0) {
@@ -298,8 +305,10 @@ function prepareInput(raw) {
   return input;
 }
 var SEVERITY = {
-  GHOST: 7,
-  GHOST_NO_SNAPSHOT: 6,
+  GHOST: 9,
+  GHOST_NO_SNAPSHOT: 8,
+  PROCEEDED_UNAPPROVED: 7,
+  SELF_APPROVED: 6,
   CANNOT_DETERMINE: 5,
   NOT_MEASURED: 4,
   AUTOMATION_APP: 3,
@@ -307,6 +316,12 @@ var SEVERITY = {
   STANDARD: 1,
   PERSON: 0
 };
+var IMPLEMENTATION_STATUS = /implement|deploy|releas|complet/i;
+function proceededPastApproval(currentStatus, stepName) {
+  if (!currentStatus) return false;
+  const s = currentStatus.trim();
+  return s.toLowerCase() !== stepName.trim().toLowerCase() && IMPLEMENTATION_STATUS.test(s);
+}
 function voteOf(step, accountId) {
   const row = step.approvers.find((a) => a.approver.accountId === accountId);
   return row ? row.approverDecision : "absent";
@@ -341,6 +356,7 @@ function classifyStep(input, step, view) {
       const approved = step.approvers.filter((a) => a.approverDecision === "approved").length;
       if (approved < req) return { ...base, verdict: "CANNOT_DETERMINE", reason: "required_votes_unmet", recordedVote: "approved", voteSource: view, transition, notes: [...notes, `approved=${approved} required=${req}`] };
     }
+    if (input.reporter && input.reporter.accountId === who) return { ...base, verdict: "SELF_APPROVED", reason: "self_approved", recordedVote: "approved", voteSource: view, transition };
     return { ...base, verdict: "PERSON", reason: "person_vote_recorded", recordedVote: "approved", voteSource: view, transition };
   }
   const ghostReason = (v) => v === "pending" ? "ghost_vote_pending" : v === "declined" ? "ghost_vote_declined" : "ghost_vote_absent";
@@ -366,7 +382,9 @@ function render(input, o) {
     key: input.key,
     requestType: rt || "this request type",
     required: typeof input.requiredVotes === "number" ? String(input.requiredVotes) : "?",
-    approved: String(approved)
+    approved: String(approved),
+    step: (input.approvals?.kind === "ok" ? input.approvals.steps.find((s) => s.id === o.stepId)?.name : void 0) || "approval",
+    status: input.currentStatus || "an implementation status"
   };
   const copy = REASON_COPY[o.reason];
   const views = [];
@@ -412,7 +430,11 @@ function classify(input) {
   const approvedSteps = a.steps.filter((s) => s.finalDecision === "approved");
   if (approvedSteps.length === 0) {
     const declined = a.steps.some((s) => s.finalDecision === "declined");
-    return render(input, { verdict: "CANNOT_DETERMINE", reason: declined ? "step_declined" : "step_pending", stepId: a.steps[a.steps.length - 1].id });
+    const last = a.steps[a.steps.length - 1];
+    if (proceededPastApproval(input.currentStatus, last.name)) {
+      return render(input, { verdict: "PROCEEDED_UNAPPROVED", reason: declined ? "proceeded_while_declined" : "proceeded_while_pending", stepId: last.id });
+    }
+    return render(input, { verdict: "CANNOT_DETERMINE", reason: declined ? "step_declined" : "step_pending", stepId: last.id });
   }
   if (!input.transitions) return render(input, { verdict: "NOT_MEASURED", reason: "changelog_not_read" });
   const notes = [];
@@ -519,11 +541,15 @@ function classifyChange(a) {
   if (a.stepType) raw.stepType = a.stepType;
   if (a.requestType) raw.requestType = a.requestType;
   if (a.standardChangeRequestTypes && a.standardChangeRequestTypes.length) raw.standardChangeRequestTypes = a.standardChangeRequestTypes;
+  if (a.currentStatus) raw.currentStatus = a.currentStatus;
+  if (a.reporter) raw.reporter = { accountId: a.reporter };
   return classifyRecords(raw);
 }
 var SEVERITY2 = {
-  GHOST: 7,
-  GHOST_NO_SNAPSHOT: 6,
+  GHOST: 9,
+  GHOST_NO_SNAPSHOT: 8,
+  PROCEEDED_UNAPPROVED: 7,
+  SELF_APPROVED: 6,
   CANNOT_DETERMINE: 5,
   NOT_MEASURED: 4,
   AUTOMATION_APP: 3,
@@ -531,6 +557,7 @@ var SEVERITY2 = {
   STANDARD: 1,
   PERSON: 0
 };
+var EXCEPTION_VERDICTS = ["GHOST", "GHOST_NO_SNAPSHOT", "PROCEEDED_UNAPPROVED", "SELF_APPROVED"];
 var VERDICT_LABEL = {
   GHOST: "Approval not attributable (ghost)",
   GHOST_NO_SNAPSHOT: "Approval not attributable (ghost, no snapshot)",
@@ -539,7 +566,9 @@ var VERDICT_LABEL = {
   AUTOMATION_APP: "Automation (app)",
   NO_APPROVAL_RECORD: "No approval record",
   STANDARD: "Standard",
-  PERSON: "Person"
+  PERSON: "Person",
+  PROCEEDED_UNAPPROVED: "Went ahead without approval",
+  SELF_APPROVED: "Self-approved (approver is the reporter)"
 };
 
 // src/snapshot.ts
@@ -612,7 +641,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.7.0-d7";
+var APP_BUILD = "0.8.0-d8";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -803,15 +832,16 @@ async function saveSettings(deps, v, input) {
 
 // src/scan.ts
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
-var SEARCH_FIELDS = (f) => ["summary", "created", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
+var SEARCH_FIELDS = (f) => ["summary", "created", "updated", "status", "reporter", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
 var LEASE_MS = 6e4;
 var RESCAN_AFTER_MS = 55 * 6e4;
 var CONCURRENCY = 5;
 function countRows(rows) {
-  const c = { total: rows.length, ghost: 0, noRecord: 0, byVerdict: {} };
+  const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
   for (const r of rows) {
     c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
     if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") c.ghost += 1;
+    if (EXCEPTION_VERDICTS.includes(r.verdict)) c.exceptions += 1;
     if (r.verdict === "NO_APPROVAL_RECORD") c.noRecord += 1;
   }
   return c;
@@ -837,7 +867,7 @@ async function populationIssueTypes(deps, cfg) {
 }
 function buildJql(ids, periodDays) {
   const base = `issuetype in (${ids.join(", ")})`;
-  return `${base}${periodDays ? ` AND created >= -${Math.floor(periodDays)}d` : ""} ORDER BY key ASC`;
+  return `${base}${periodDays ? ` AND updated >= -${Math.floor(periodDays)}d` : ""} ORDER BY updated DESC, key DESC`;
 }
 function entryFrom(issue, f) {
   const fields = issue?.fields ?? {};
@@ -849,7 +879,11 @@ function entryFrom(issue, f) {
   const step = Array.isArray(groups) && groups.length ? "g" : Array.isArray(users) && users.length ? "u" : "";
   const e = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
   const created = isoTime(fields.created);
-  if (created) e[5] = created;
+  e[5] = created ?? "";
+  e[6] = typeof fields.status?.name === "string" ? fields.status.name : "";
+  e[7] = typeof fields.reporter?.accountId === "string" ? fields.reporter.accountId : "";
+  e[8] = isoTime(fields.updated) ?? "";
+  while (e.length > 5 && !e[e.length - 1]) e.pop();
   return e;
 }
 function isoTime(v) {
@@ -880,7 +914,7 @@ async function classifyKey(deps, entry, cfg, scanId) {
     const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
     e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
   } else e = entry;
-  const [key, rtId, rtName, step, rtPresent, created] = e;
+  const [key, rtId, rtName, step, rtPresent, created, status, reporter] = e;
   const a = await call2(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
   const approvals = toApprovalsRead(a.status, a.body, "asApp");
   const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
@@ -895,7 +929,9 @@ async function classifyKey(deps, entry, cfg, scanId) {
     snapshot,
     stepType,
     requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
-    standardChangeRequestTypes: cfg.standardRequestTypes
+    standardChangeRequestTypes: cfg.standardRequestTypes,
+    ...status ? { currentStatus: status } : {},
+    ...reporter ? { reporter } : {}
   });
   if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: row.reason });
   const stored = {
@@ -934,10 +970,6 @@ async function classifyLive(deps, key) {
   if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ""))) return { admitted: false, reason: "not_a_change_type" };
   const e = entryFrom({ ...r.body, key }, f);
   if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: "other_request_type" };
-  if (cfg.periodDays) {
-    const c = Date.parse(String(fields.created ?? "").replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
-    if (Number.isFinite(c) && c < deps.now() - cfg.periodDays * 864e5) return { admitted: false, reason: "outside_period" };
-  }
   const row = await classifyKey(deps, e, cfg, state.id);
   const ledger = await deps.store.get(K.ledger);
   let admitted = !!ledger && ledger.keys.includes(key);
@@ -968,7 +1000,7 @@ async function runScan(deps, opts) {
   if (stale) {
     const f2 = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg);
-    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || pop.ids.length === 0 || !f2.approvals) {
       s.phase = "failed";
@@ -999,19 +1031,25 @@ async function runScan(deps, opts) {
       break;
     }
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
+    const seen = new Set(s.queue.map((q) => q[0]));
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
+      if (seen.has(e[0])) continue;
       if (keep && e[1] && !keep.has(e[1])) {
         s.excludedOtherType = (s.excludedOtherType ?? 0) + 1;
         continue;
       }
+      seen.add(e[0]);
       s.queue.push(e);
     }
-    if (s.queue.length >= cfg.maxIssues) {
+    const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
+    if (s.queue.length > cfg.maxIssues || s.queue.length === cfg.maxIssues && more) {
       s.queue = s.queue.slice(0, cfg.maxIssues);
       s.truncated = true;
+      const last = s.queue[s.queue.length - 1];
+      if (last && last[8]) s.readFrom = last[8];
     }
-    if (!r.body?.nextPageToken || r.body?.isLast === true || s.truncated) {
+    if (!more || s.truncated) {
       delete s.nextPageToken;
       s.phase = "classify";
     } else s.nextPageToken = String(r.body.nextPageToken);
@@ -1053,7 +1091,11 @@ async function finish(deps, s) {
       truncated: !!s.truncated,
       maxIssues: (await getConfig(deps)).maxIssues,
       excludedOtherType: s.excludedOtherType ?? 0,
-      ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}
+      ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {},
+      ...s.readFrom ? { readFrom: s.readFrom } : {},
+      windowDays: s.windowDays ?? null,
+      issueTypeIds: s.issueTypeIds,
+      order: "updated-desc"
     }
   };
   await deps.store.set(K.health, health);
@@ -1319,15 +1361,73 @@ function compareKeys(a, b) {
   const na = ma ? Number(ma[2]) : 0, nb = mb ? Number(mb[2]) : 0;
   return na - nb || (a < b ? -1 : a > b ? 1 : 0);
 }
-var FINGERPRINT_METHOD = "SHA-256 (hex) of UTF-8 lines, one per row sorted by key (project, then number), each line the JSON array [key, verdict, credited, recorded_vote, approval_completed], lines joined by \\n with no final newline.";
-function canonical(rows) {
-  return [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate])).join("\n");
+var FP_VERSION = "ghost-approval-freeze-v2";
+var fpLine = (cells) => JSON.stringify(cells.map((c) => c === null || c === void 0 ? "" : String(c)));
+var headerLine = (h) => fpLine([FP_VERSION, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
+var rowLine = (r) => fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
+var FINGERPRINT_METHOD = `SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v2", period_from, period_to, jql, request_type_ids, count, truncated, complete]. Then one line per row, sorted by key (project in code-point order, then the number), each the array [key, verdict, credited, recorded_vote, approval_completed] taken from those CSV columns. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
+function canonical(rows, header) {
+  const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map(rowLine);
+  return (header ? [headerLine(header), ...body] : body).join("\n");
 }
-function fingerprint(rows) {
-  return (0, import_node_crypto.createHash)("sha256").update(canonical(rows), "utf8").digest("hex");
+function fingerprint(rows, header) {
+  return (0, import_node_crypto.createHash)("sha256").update(canonical(rows, header), "utf8").digest("hex");
+}
+var WORKED_EXAMPLE = {
+  header: { periodFrom: "2026-10-01", periodTo: "2026-12-31", jql: "issuetype in (10009) ORDER BY key ASC", requestTypeIds: "108", count: "2", truncated: "false", complete: "true" },
+  rows: [
+    { key: "CHG-9", verdict: "NO_APPROVAL_RECORD", credited: "\u2014", recordedVote: "\u2014", completedDate: "" },
+    { key: "CHG-10", verdict: "GHOST", credited: "Lee M\xFCller", recordedVote: "pending (approval-time snapshot)", completedDate: "2026-11-03T09:15:00.000Z" }
+  ],
+  sha256: ""
+};
+WORKED_EXAMPLE.sha256 = fingerprint(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
+var WORKED_EXAMPLE_TEXT = () => `Example: the 2 rows CHG-10 (GHOST, "Lee M\xFCller", pending, dated) and CHG-9 (NO_APPROVAL_RECORD, "\u2014", "\u2014", no date) under the header ${headerLine(WORKED_EXAMPLE.header)} give the 3 lines ${canonical(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header).split("\n").join(" | ")} (CHG-9 sorts before CHG-10) and the SHA-256 ${WORKED_EXAMPLE.sha256}.`;
+function coverage(last, p) {
+  if (!last) return { complete: false, truncated: false, sentence: "No finished scan yet." };
+  const truncated = !!last.truncated;
+  const legacyCut = truncated && (last.order !== "updated-desc" || !last.readFrom);
+  const floors = [];
+  if (truncated && last.readFrom) floors.push(Date.parse(last.readFrom));
+  let windowFrom;
+  if (last.windowDays) {
+    const w = Date.parse(last.startedAt) - last.windowDays * DAY2;
+    floors.push(w);
+    windowFrom = new Date(w).toISOString();
+  }
+  const floor = floors.length ? Math.max(...floors) : void 0;
+  const complete = !legacyCut && (floor === void 0 || !!p && floor <= p.startMs);
+  const out = { complete, truncated, ...last.readFrom ? { readFrom: last.readFrom } : {}, ...windowFrom ? { windowFrom } : {}, sentence: "" };
+  const since = floor !== void 0 ? ymd(floor) : "";
+  if (legacyCut) out.sentence = `The scan stopped at ${last.maxIssues ?? "?"} changes before this build ordered it by date, so no period is known to be complete. A Jira admin can press Scan now.`;
+  else if (complete) out.sentence = truncated ? `The scan stopped at ${last.maxIssues ?? "?"} changes, newest-updated first, and read every change updated since ${since}, so ${p ? "this period" : "the population"} is complete.` : `Complete: the scan read every change of the population${last.windowDays ? ` updated in the last ${last.windowDays} days (admin setting)` : ""}.`;
+  else out.sentence = `Incomplete: the scan read only changes updated since ${since}${truncated ? ` (it stopped at ${last.maxIssues ?? "?"} changes, newest-updated first)` : ` (admin scan window, ${last.windowDays} days)`}, so ${p ? "this period" : "all dates"} may be missing changes.`;
+  return out;
+}
+var jqlString = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+function reproducibleJql(o) {
+  const parts = [`issuetype in (${o.issueTypeIds.join(", ")})`];
+  if (o.requestTypeNames && o.requestTypeNames.length) {
+    const f = o.requestTypeField && /^customfield_\d+$/.test(o.requestTypeField) ? `cf[${o.requestTypeField.slice("customfield_".length)}]` : '"Request Type"';
+    parts.push(`(${f} in (${[...new Set(o.requestTypeNames)].map(jqlString).join(", ")}) OR ${f} is EMPTY)`);
+  }
+  if (o.period) parts.push(`updated >= "${ymd(o.period.startMs - DAY2)}" AND created < "${ymd(o.period.endMs + DAY2)}"`);
+  return `${parts.join(" AND ")} ORDER BY key ASC`;
+}
+var JQL_NOTE = "Re-run it in Jira issue search. Dates are one day wider than the period on each side (JQL reads dates in your own time zone), so it returns a superset: keep the rows whose approval date (or created date, when no step was decided) falls in the period. Request types are matched by name; their ids are listed separately.";
+function fpHeaderOf(m) {
+  return {
+    periodFrom: m.period?.from ?? "",
+    periodTo: m.period?.to ?? "",
+    jql: m.jql,
+    requestTypeIds: (m.requestTypeIds ?? []).join(","),
+    count: String(m.count),
+    truncated: m.truncated ? "true" : "false",
+    complete: m.complete ? "true" : "false"
+  };
 }
 var CHUNK = 400;
-var KEEP_FREEZES = 20;
+var MAX_FREEZES = 20;
 async function listFreezes(deps) {
   return (await deps.store.get(K.freezeIndex))?.freezes ?? [];
 }
@@ -1356,7 +1456,7 @@ function diffRows(frozen, now, cap = 50) {
 }
 function csvCell(v) {
   let s = v === null || v === void 0 ? "" : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (/^[=+\-@\t\r']/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 var CSV_COLUMNS = [
@@ -1373,22 +1473,38 @@ var CSV_COLUMNS = [
   { head: "sentence", get: (r) => r.sentence }
 ];
 function toCsv(meta, rows, withheld) {
+  const v2 = meta.fpVersion === FP_VERSION;
   const head = [
     `# Ghost Approval frozen population ${meta.id}`,
     `# fingerprint_sha256: ${meta.fingerprint}`,
     `# fingerprint_method: ${meta.method}`,
-    "# spreadsheet safety: a cell that starts with = + - @ carries a leading ' in this file; remove it before recomputing",
+    ...v2 ? [`# fingerprint_header_line: ${meta.headerLine ?? headerLine(fpHeaderOf(meta))}`, `# fingerprint_example: ${WORKED_EXAMPLE_TEXT()}`] : [],
+    "# spreadsheet safety: a cell that starts with = + - @ tab CR or ' carries one extra leading ' in this file; remove that one character before recomputing",
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : "all dates"}`,
     `# period_basis: ${meta.basis}`,
-    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}`,
+    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${v2 ? ` \xB7 ${meta.complete ? "complete" : "INCOMPLETE"}: ${meta.coverage ?? ""}` : ""}`,
     `# population: ${meta.population}`,
+    ...v2 ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
     `# jql: ${meta.jql}`,
+    ...v2 ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ""}`] : [],
     `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} \xB7 frozen ${meta.frozenAt} by ${meta.frozenBy} \xB7 build ${meta.build}`,
-    ...withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population`] : []
+    ...withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population, so it will not match this file until they are back`] : [],
+    ...v2 ? RECOMPUTE_PY.map((l) => `# py| ${l}`) : []
   ].map((l) => l.replace(/[\r\n]+/g, " "));
   const lines = [CSV_COLUMNS.map((c) => c.head).join(","), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => CSV_COLUMNS.map((c) => csvCell(c.get(r))).join(","))];
   return [...head, ...lines].join("\r\n") + "\r\n";
 }
+var RECOMPUTE_PY = [
+  "import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>",
+  "text = open(sys.argv[1], encoding='utf-8', newline='').read()",
+  "head = [l for l in text.split('\\r\\n') if l.startswith('# ')]",
+  "line1 = next(l for l in head if l.startswith('# fingerprint_header_line: ')).split(': ', 1)[1]",
+  "body = '\\r\\n'.join(l for l in text.split('\\r\\n') if not l.startswith('#'))",
+  "rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file",
+  `u = lambda c: c[1:] if c.startswith("'") else c  # undo the spreadsheet guard`,
+  "lines = [line1] + [json.dumps([u(c) for c in r[:5]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]",
+  "print(hashlib.sha256('\\n'.join(lines).encode('utf-8')).hexdigest())"
+];
 function populationWords(cfg, catalog, last) {
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
   const ids = last?.requestTypeIds ?? effectiveChangeTypes(cfg, catalog?.requestTypes ?? []).map((r) => r.id);
@@ -1398,7 +1514,7 @@ function populationWords(cfg, catalog, last) {
   parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types on "[System] Change" whose name reads like a change (change, deploy, release): ${shown || "none found"}.`);
   parts.push("Changes with no request type on those issue types are kept.");
   if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? "" : "s"}' changes on the same issue types were left out.`);
-  if (cfg.periodDays) parts.push(`The scan reads only changes created in the last ${cfg.periodDays} days (admin setting).`);
+  if (cfg.periodDays) parts.push(`The scan reads only changes updated in the last ${cfg.periodDays} days (admin setting).`);
   if (cfg.standardRequestTypes && cfg.standardRequestTypes.length) parts.push(`Marked standard (pre-approved): ${cfg.standardRequestTypes.map((x) => names.get(x) ?? x).join(", ")}.`);
   return parts.join(" ");
 }
@@ -1472,9 +1588,15 @@ async function pageData(deps, v, payload) {
     period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,
     periodError: pp.ok ? null : pp.sentence,
     population: populationWords(cfg, await deps.store.get(K.catalog), health.lastScan),
-    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues } : null,
+    // D8 (P0 8): said per period. A cap or a scan window only warns when this period may be missing changes.
+    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues, ...covOf(health.lastScan, period) } : null,
+    coverage: health.lastScan ? covOf(health.lastScan, period) : null,
     viewers: acc.admin ? await getViewers(deps) : []
   };
+}
+function covOf(last, period) {
+  const c = coverage(last, period);
+  return { complete: c.complete, sentence: c.sentence, ...c.readFrom ? { readFrom: c.readFrom } : {}, ...c.windowFrom ? { windowFrom: c.windowFrom } : {} };
 }
 async function pulse(deps, v) {
   const acc = await access(deps, v);
@@ -1501,7 +1623,7 @@ async function setPeriod(deps, v, periodDays) {
   if (n !== null && (!Number.isInteger(n) || n < 1 || n > 3650)) return { ok: false, sentence: "The period must be a whole number of days between 1 and 3650, or empty for all time." };
   const cfg = await getConfig(deps);
   await deps.store.set(K.config, { ...cfg, periodDays: n });
-  return { ok: true, sentence: n ? `Period saved: changes created in the last ${n} days. It applies from the next scan.` : "Period saved: all time. It applies from the next scan." };
+  return { ok: true, sentence: n ? `Scan window saved: changes updated in the last ${n} days. It applies from the next scan.` : "Scan window saved: all time. It applies from the next scan." };
 }
 async function panelData(deps, v, issueKey) {
   if (!issueKey) return { show: false, sentence: "No work item in view." };
@@ -1653,7 +1775,17 @@ async function freezePopulation(deps, v, input) {
   const last = health?.lastScan;
   const cur = await currentPopulation(deps, pp.period);
   if (!cur.ledger || !last) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
+  const existing = await listFreezes(deps);
+  if (existing.length >= MAX_FREEZES) {
+    return { ok: false, sentence: `Not frozen: this site already keeps ${MAX_FREEZES} frozen populations, the most it holds. Frozen populations are never deleted automatically, so none was removed to make room.`, action: "Open or download the frozen population you need from the list; each one stays exactly as it was frozen." };
+  }
   const catalog = await deps.store.get(K.catalog);
+  const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
+  const rtIds = last.requestTypeIds ?? [];
+  const rtNames = rtIds.map((id2) => names.get(id2)).filter((x) => !!x);
+  const issueTypeIds = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const fields = await discoverFields(deps);
+  const cov = coverage(last, pp.period);
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
   const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
@@ -1664,7 +1796,7 @@ async function freezePopulation(deps, v, input) {
     build: APP_BUILD,
     period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
     basis: PERIOD_BASIS_WORDS,
-    jql: last.jql,
+    jql: reproducibleJql({ issueTypeIds, requestTypeNames: rtIds.length && rtNames.length === rtIds.length ? rtNames : [], ...fields.requestType ? { requestTypeField: fields.requestType } : {}, period: pp.period }),
     population: populationWords(cur.cfg, catalog, last),
     scanId: last.id,
     scanStartedAt: last.startedAt,
@@ -1676,16 +1808,23 @@ async function freezePopulation(deps, v, input) {
     undated: cur.undated,
     withheldProjects: cur.withheldProjects,
     projects: [...new Set(cur.rows.map((r) => projectOf(r.key)))].sort(),
-    fingerprint: fingerprint(cur.rows),
+    fingerprint: "",
     method: FINGERPRINT_METHOD,
-    chunks
+    chunks,
+    fpVersion: FP_VERSION,
+    scanJql: last.jql,
+    requestTypeIds: rtIds,
+    requestTypeNames: rtNames,
+    complete: cov.complete,
+    coverage: cov.sentence,
+    ...cov.readFrom ? { readFrom: cov.readFrom } : {}
   };
+  meta.headerLine = headerLine(fpHeaderOf(meta));
+  meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
   for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
-  const list = [meta, ...await listFreezes(deps)];
-  for (const old of list.slice(KEEP_FREEZES)) for (let i = 0; i < old.chunks; i++) await deps.store.del(K.freezeChunk(old.id, i));
-  await deps.store.set(K.freezeIndex, { freezes: list.slice(0, KEEP_FREEZES) });
+  await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
   deps.log("freeze: stored", { id, count: meta.count, period: meta.period?.label ?? "all" });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026` };
 }
 function periodFromMeta(m) {
   const r = m.period ? parsePeriod({ from: m.period.from, to: m.period.to }) : { ok: true, period: null };
@@ -1699,16 +1838,22 @@ async function getFreeze(deps, v, id) {
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
   const diff = diffRows(rows, cur.rows);
-  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff } };
+  return {
+    ok: true,
+    freeze: meta,
+    rows,
+    sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff },
+    ...meta.fpVersion === FP_VERSION ? { example: WORKED_EXAMPLE_TEXT(), jqlNote: JQL_NOTE } : {}
+  };
 }
 async function latestFreezeSummary(deps) {
   const metas = await listFreezes(deps);
   const m = metas[0];
-  if (!m) return { freezes: [], latest: null };
+  if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
   const diff = diffRows(rows, cur.rows, 20);
-  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, ...diff } };
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 async function exportFreeze(deps, v, input) {
   const acc = await access(deps, v);

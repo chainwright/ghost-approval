@@ -69,6 +69,8 @@ export function prepareInput(raw: RawChangeRecords): ClassifyInput {
   if (raw.requestType) input.requestType = raw.requestType;
   if (raw.standardChangeRequestTypes) input.standardChangeRequestTypes = raw.standardChangeRequestTypes;
   if (raw.requiredVotes !== undefined) input.requiredVotes = raw.requiredVotes;
+  if (raw.currentStatus) input.currentStatus = raw.currentStatus;
+  if (raw.reporter?.accountId) input.reporter = raw.reporter;
   input.stepType = raw.stepType ?? (raw.changelog ? inferStepType(raw.changelog) : 'unknown');
   const ev = raw.event;
   if (ev?.approvalsField && ev.approvalsField.length > 0) {
@@ -101,8 +103,20 @@ interface StepOutcome {
 
 /** Higher = shown first. A row with several approved steps takes its most severe step. */
 const SEVERITY: Record<VerdictClass, number> = {
-  GHOST: 7, GHOST_NO_SNAPSHOT: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
+  GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
 };
+
+/**
+ * D8 (P0 5): a status name that reads like implementation or later. Jira has no "implementation" flag on a status, so
+ * this is a name rule, said on screen as such (JSM's [System] Change workflow: Awaiting implementation, Implementing,
+ * Completed). Declined, Canceled and the approval status itself never match.
+ */
+export const IMPLEMENTATION_STATUS = /implement|deploy|releas|complet/i;
+export function proceededPastApproval(currentStatus: string | undefined, stepName: string): boolean {
+  if (!currentStatus) return false;
+  const s = currentStatus.trim();
+  return s.toLowerCase() !== stepName.trim().toLowerCase() && IMPLEMENTATION_STATUS.test(s);
+}
 
 function voteOf(step: ApprovalStep, accountId: string): RecordedVote {
   const row = step.approvers.find((a) => a.approver.accountId === accountId);
@@ -145,6 +159,8 @@ function classifyStep(input: ClassifyInput, step: ApprovalStep, view: ApprovalsV
       const approved = step.approvers.filter((a) => a.approverDecision === 'approved').length;
       if (approved < req) return { ...base, verdict: 'CANNOT_DETERMINE', reason: 'required_votes_unmet', recordedVote: 'approved', voteSource: view, transition, notes: [...notes, `approved=${approved} required=${req}`] };
     }
+    // D8 (P0 5): approver = reporter. Only on a row that would otherwise pass; a ghost stays a ghost.
+    if (input.reporter && input.reporter.accountId === who) return { ...base, verdict: 'SELF_APPROVED', reason: 'self_approved', recordedVote: 'approved', voteSource: view, transition };
     return { ...base, verdict: 'PERSON', reason: 'person_vote_recorded', recordedVote: 'approved', voteSource: view, transition };
   }
 
@@ -181,6 +197,8 @@ function render(input: ClassifyInput, o: {
     requestType: rt || 'this request type',
     required: typeof input.requiredVotes === 'number' ? String(input.requiredVotes) : '?',
     approved: String(approved),
+    step: (input.approvals?.kind === 'ok' ? input.approvals.steps.find((s) => s.id === o.stepId)?.name : undefined) || 'approval',
+    status: input.currentStatus || 'an implementation status',
   };
   const copy = REASON_COPY[o.reason];
   const views: string[] = [];
@@ -229,7 +247,12 @@ export function classify(input: ClassifyInput): Row {
   const approvedSteps = a.steps.filter((s) => s.finalDecision === 'approved');
   if (approvedSteps.length === 0) {
     const declined = a.steps.some((s) => s.finalDecision === 'declined');
-    return render(input, { verdict: 'CANNOT_DETERMINE', reason: declined ? 'step_declined' : 'step_pending', stepId: a.steps[a.steps.length - 1]!.id });
+    const last = a.steps[a.steps.length - 1]!;
+    // D8 (P0 5): the step is undecided or declined, but the change already sits in an implementation-like status.
+    if (proceededPastApproval(input.currentStatus, last.name)) {
+      return render(input, { verdict: 'PROCEEDED_UNAPPROVED', reason: declined ? 'proceeded_while_declined' : 'proceeded_while_pending', stepId: last.id });
+    }
+    return render(input, { verdict: 'CANNOT_DETERMINE', reason: declined ? 'step_declined' : 'step_pending', stepId: last.id });
   }
   if (!input.transitions) return render(input, { verdict: 'NOT_MEASURED', reason: 'changelog_not_read' });
 

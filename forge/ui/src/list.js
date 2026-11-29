@@ -1,7 +1,7 @@
 // A: the global page. Split-flap count headline, then the calm list (direction 1), filters by verdict.
 import { h, timeLocal, plural } from './dom.js';
-import { flap, flipIn } from './flap.js';
-import { ORDER, meta, isGhost, tag, answerLine, voteLabel } from './verdict.js';
+import { flap, flipOnce } from './flap.js';
+import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, meta, isGhost, tag, answerLine, voteLabel } from './verdict.js';
 import { banner } from './states.js';
 import { periodBar, populationNotes, freezeBox, periodLabel } from './audit.js';
 
@@ -13,7 +13,7 @@ function hero(d) {
   const c = d.counts || { total: 0, ghost: 0, noRecord: 0, byVerdict: {} };
   const g = c.ghost;
   const word = g === 1 ? 'GHOST' : 'GHOSTS';
-  const ctx = c.noRecord ? `${c.noRecord} ${c.noRecord === 1 ? 'request has' : 'requests have'} no approval step — context, not exceptions` : 'every change checked has an approval step';
+  const ctx = c.noRecord ? `${c.noRecord} ${c.noRecord === 1 ? 'request has' : 'requests have'} no approval step — context, not exceptions` : 'Every change checked has an approval step';
   const line = `${g} ${g === 1 ? 'approval' : 'approvals'} not attributable (${g === 1 ? 'ghost' : 'ghosts'}) in ${c.total} ${c.total === 1 ? 'change' : 'changes'} checked. ${ctx}.`;
   const el = h('div', { class: 'heroA' },
     h('div', { class: 'lft' },
@@ -24,7 +24,9 @@ function hero(d) {
     h('div', { class: 'cnt', 'aria-hidden': 'true' },
       h('div', { class: 'ln' }, flap(`${c.total} CHECKED`, { cls: 'md' })),
       h('div', { class: 'hctx' }, ctx)));
-  flipIn(el, 200);
+  // D8 (P0 12): the counter flips once per new count in this browser session: not on a filter click, a period change
+  // or a reload with the same numbers.
+  flipOnce(el, `hero:${g}:${c.total}`, 200);
   return el;
 }
 
@@ -43,7 +45,7 @@ export function reproduceCard(d, act) {
       d.admin ? h('button', { class: 'btn pri', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now') : null,
       h('button', { class: 'btn', 'aria-expanded': String(!!act.showRec), onclick: act.toggleRec }, act.showRec ? 'Hide the recording' : 'Watch the labelled recording')),
     act.showRec ? h('figure', { class: 'rec' },
-      h('video', { src: './recording/reproduce_on_dev_site.mp4', controls: true, muted: true, playsinline: true, preload: 'metadata', 'aria-label': 'Recording of the three steps on the builder’s own dev site' }),
+      h('video', { src: './recording/reproduce_on_dev_site.mp4', controls: true, muted: true, playsinline: true, preload: 'metadata', 'aria-label': 'Recording of the page flipping after a rule fires, on the builder’s own dev site' }),
       h('figcaption', null, 'Recorded on the builder’s own dev site (one-atlas-tgca), 29 Nov 2026, build 0.6.0-d6: a comment fires a rule whose Actor is the builder, and the page flips by itself. Not data from this site.')) : null,
     h('p', { class: 'note', role: 'status' }, watching ? 'Watching for new approvals on this page… ' : '', 'Delete the rule afterwards. Ghost Approval never creates rules and never approves anything.'));
 }
@@ -66,13 +68,13 @@ function row(r, open) {
     : [h('span', { class: 'pill', title: voteLabel(r.recordedVote).title }, voteLabel(r.recordedVote).short),
       voteLabel(r.recordedVote).src ? h('small', { class: 'src' }, voteLabel(r.recordedVote).src) : null]),
   h('span', { class: 'v' }, tag(r.verdict)),
-  (g || gap || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'NOT_MEASURED') ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
+  (g || gap || EXCEPTIONS.includes(r.verdict) || OPEN_QUESTIONS.includes(r.verdict)) ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
   r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null);
 }
 
 // Default view (Hana, D4): exceptions first, in severity order; every other verdict is ONE collapsed summary row, so a
 // ghost is never one line in a wall of 584 "no approval record" rows. Filters (chips) still show any verdict in full.
-export const EXCEPTIONS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'CANNOT_DETERMINE', 'NOT_MEASURED'];
+export { EXCEPTIONS };
 const GROUP_TEXT = {
   NO_APPROVAL_RECORD: (n) => `${n} with no approval step, or not a service request: context, not exceptions`,
   PERSON: (n) => `${n} with the credited person's own approved vote recorded (an agent acting on that person's account would look the same)`,
@@ -120,11 +122,15 @@ export function listView(d, st, act) {
 
 function exceptionsList(d, st, act) {
   const exc = EXCEPTIONS.flatMap((v) => d.rows.filter((r) => r.verdict === v));
-  const rest = ORDER.filter((v) => !EXCEPTIONS.includes(v)).map((v) => [v, d.rows.filter((r) => r.verdict === v)]).filter(([, rs]) => rs.length);
-  return h('div', { class: 'list', role: 'region', 'aria-label': `Exceptions: ${exc.length}; other verdicts summarised` },
+  const open = OPEN_QUESTIONS.flatMap((v) => d.rows.filter((r) => r.verdict === v));
+  const rest = ORDER.filter((v) => !EXCEPTIONS.includes(v) && !OPEN_QUESTIONS.includes(v)).map((v) => [v, d.rows.filter((r) => r.verdict === v)]).filter(([, rs]) => rs.length);
+  return h('div', { class: 'list', role: 'region', 'aria-label': `Exceptions: ${exc.length}; open questions: ${open.length}; other verdicts summarised` },
     h('div', { class: 'lh', 'aria-hidden': 'true' }, h('span', null, 'Key'), h('span', null, 'Request type'), h('span', { class: 'c' }, 'Jira credits'), h('span'), h('span', { class: 'r' }, 'Vote recorded'), h('span', null, 'Verdict')),
     exc.map((r) => row(r, act.open)),
-    exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: every approved change credits a person whose own approved vote is recorded, or an app.') : null,
+    exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: no ghost, no change that went ahead without approval, no self-approval.') : null,
+    // D8 (P0 8, seat 02): a pending step is not an exception; it is listed here, under its own heading, and not counted.
+    open.length ? h('div', { class: 'subh' }, `Open questions, not counted as exceptions: ${open.length}`) : null,
+    open.map((r) => row(r, act.open)),
     rest.map(([v, rs]) => summaryRow(v, rs, st, act)));
 }
 

@@ -47,6 +47,9 @@ export interface CopyVars {
   requestType: string;
   required: string;
   approved: string;
+  /** D8: approval step name and the change's current status, for the "went ahead" row. */
+  step: string;
+  status: string;
 }
 
 type Template = (v: CopyVars) => string;
@@ -62,7 +65,7 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   ghost_vote_pending: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is still pending.`, action: ASK },
   ghost_vote_declined: { sentence: (v) => `Jira credits ${v.name} with the approval. ${v.name}'s own vote is recorded as declined.`, action: ASK },
   ghost_vote_absent: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded.`, action: ASK },
-  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until ${v.name} confirms.`, action: ASK },
+  ghost_no_snapshot: { sentence: (v) => `Jira credits ${v.name} with the approval. No vote from ${v.name} is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost. A later "Yes" from ${v.name} is self-attested, not approval evidence.`, action: ASK },
   not_service_request: { sentence: () => 'Not a service request: no approval record exists.', action: () => 'If this change needs approval, raise it through a request type that has an approval step.' },
   no_approval_step: { sentence: () => 'No approval step on this request.', action: () => 'If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change.' },
   standard_change: { sentence: (v) => `Standard change: "${v.requestType}" is on your pre-approved list, so no approval step is expected.`, action: () => 'Confirm once a quarter that the standard-change list is still current.' },
@@ -78,6 +81,11 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   // History for an undecided step, so it tells the auditor what to check instead of "nothing to do".
   step_pending: { sentence: () => 'The approval step is still pending, so there is no approval to attribute yet.', action: () => 'If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again.' },
   step_declined: { sentence: () => 'The approval step was declined, so there is no approval to attribute.', action: () => 'If the change went ahead anyway (its History shows a move out of the approval status), test it as a change-approval exception. Otherwise no action is needed.' },
+  // D8 (P0 5, seats 05/13/08): the two gap rows the deepest twin has, from data the scan already reads (status and
+  // reporter come with the population search). No rule engine beyond these two.
+  proceeded_while_pending: { sentence: (v) => `The "${v.step}" approval step is still pending, but the change is already in "${v.status}": it went ahead without an approval.`, action: () => 'Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when.' },
+  proceeded_while_declined: { sentence: (v) => `The "${v.step}" approval step was declined, but the change is in "${v.status}": it went ahead anyway.`, action: () => 'Test it as a change-approval exception: open its History to see who moved it on after the decline, and when.' },
+  self_approved: { sentence: (v) => `Jira credits ${v.name} with the approval and ${v.name}'s own approved vote is recorded, but ${v.name} also reported this change: the person who raised it approved it.`, action: () => 'If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception.' },
   approvals_not_read: { sentence: () => 'The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.', action: RECHECK },
   changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },

@@ -43,7 +43,9 @@ export function populationNotes(d) {
   const p = d.period;
   return [
     d.periodError ? h('div', { class: 'msg warn', role: 'status' }, d.periodError, ' Showing all dates.') : null,
-    d.truncated ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, `Truncated at ${d.truncated.at} changes. `), 'The scan stopped there, so this population is incomplete. A Jira admin can narrow the request types or the scan period in Settings.') : null,
+    // D8 (P0 8): the scan keeps the most recently updated changes when it hits its cap; say whether THIS period is complete.
+    d.truncated ? h('div', { class: d.truncated.complete ? 'msg' : 'msg warn', role: 'status' }, h('b', null, `Truncated at ${d.truncated.at} changes. `), d.truncated.sentence || 'The scan stopped there, so this population may be incomplete.', d.truncated.complete ? '' : ' A Jira admin can narrow the request types in Settings.') : null,
+    !d.truncated && d.coverage && !d.coverage.complete ? h('div', { class: 'msg warn', role: 'status' }, d.coverage.sentence) : null,
     h('p', { class: 'meta pop' }, h('b', null, 'Population: '), d.population || '',
       p ? ` ${p.basis}${p.byCreated ? ` ${plural(p.byCreated, 'change')} here ${p.byCreated === 1 ? 'is' : 'are'} placed by created date.` : ''}${p.undated ? ` ${plural(p.undated, 'change')} of the scan ${p.undated === 1 ? 'has' : 'have'} no date and ${p.undated === 1 ? 'is' : 'are'} outside every period.` : ''}` : ''),
   ];
@@ -64,10 +66,11 @@ export function freezeBox(d, st, act) {
     h('div', { class: 'fhead' },
       h('h2', { id: 'fboxh', class: 'fh' }, 'Auditor population'),
       h('button', { class: 'btn pri', onclick: act.freeze, disabled: !!st.freezing || total === 0 }, st.freezing ? 'Freezing…' : `Freeze this population (${periodLabel(d)}, ${plural(total, 'change')})`)),
-    h('p', { class: 'fp' }, 'A freeze keeps these rows exactly as they are now, with the JQL, the request types, the count, the scan time and a SHA-256 fingerprint. Later scans never change it. Only a frozen population can be downloaded.'),
+    // D8 (P0 6): true as written: frozen populations are never rewritten or deleted automatically; the 21st is refused.
+    h('p', { class: 'fp' }, `A freeze keeps these rows exactly as they are now, with a JQL you can re-run, the request types, the count, the scan time and a SHA-256 fingerprint of all of it. Later scans never change a freeze, and none is ever deleted automatically: a site keeps up to ${fz.max || 20} (${fz.kept || 0} kept now), then a new freeze is refused. Only a frozen population can be downloaded.`),
     L ? h('div', { class: 'flast' },
       h('span', null, h('b', null, `Frozen: ${L.period ? L.period.label : 'all dates'} · ${plural(L.count, 'change')}`), ` · ${dateTimeLocal(L.frozenAt)} · SHA-256 `, h('code', { class: 'mono' }, short(L.fingerprint)), ' · ',
-        h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed))),
+        h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed)), L.complete === false ? [' · ', h('b', { class: 'chg' }, 'incomplete')] : null),
       L.changed ? h('ul', { class: 'diff' }, L.items.map((it) => h('li', null, diffText(it))), L.changed > L.items.length ? h('li', null, `… ${L.changed - L.items.length} more in the frozen view`) : null) : null,
       h('div', { class: 'acts' },
         h('button', { class: 'btn', onclick: () => act.openFreeze(L.id) }, 'Open frozen view'),
@@ -79,7 +82,7 @@ export function freezeBox(d, st, act) {
         h('button', { class: 'linkbtn', onclick: () => act.openFreeze(m.id) }, 'open'), ' ',
         h('button', { class: 'linkbtn', onclick: () => act.exportFz(m.id, 'csv') }, 'CSV')))) : null,
     st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
-    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The CSV is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the CSV instead')) : null);
+    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The file is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the file instead')) : null);
 }
 
 export function diffText(it) {
@@ -99,14 +102,23 @@ export function frozenView(r, st, act) {
       h('button', { class: 'btn pri', onclick: () => act.exportFz(m.id, 'csv') }, 'Download CSV'),
       h('button', { class: 'btn', onclick: () => act.exportFz(m.id, 'json') }, 'Download JSON')),
     st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
+    // D8 (hound C, main.js:56): the "copy the CSV" fallback the note points to exists here too.
+    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The file is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the file instead')) : null,
+    m.fpVersion && m.complete === false ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, 'Incomplete. '), m.coverage || '') : null,
     h('dl', { class: 'facts' },
       fact('Fingerprint (SHA-256)', h('code', { class: 'mono fpfull' }, m.fingerprint)),
       fact('How to recompute', m.method),
+      m.headerLine ? fact('Header line (line 1)', h('code', { class: 'mono example' }, m.headerLine)) : null,
+      m.fpVersion ? fact('Worked example', h('span', { class: 'example' }, r.example || '')) : null,
       fact('Period', m.period ? `${m.period.label}: ${m.period.from} to ${m.period.to}, inclusive, UTC` : 'all dates'),
       fact('Period basis', m.basis),
       fact('Population', m.population),
+      m.requestTypeIds ? fact('Request type ids', m.requestTypeIds.length ? m.requestTypeIds.join(', ') : 'none (issue types only)') : null,
       fact('JQL', h('code', { class: 'mono' }, m.jql)),
-      fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
+      m.fpVersion ? fact('About the JQL', r.jqlNote || '') : null,
+      m.scanJql ? fact('Scan JQL', h('code', { class: 'mono' }, m.scanJql)) : null,
+      fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'}${m.fpVersion ? ` · ${m.complete ? 'complete' : 'incomplete'}` : ''} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
+      m.coverage ? fact('Completeness', m.coverage) : null,
       fact('Scan', `${m.scanId} · finished ${dateTimeLocal(m.scanFinishedAt)}`),
       fact('Frozen', `${dateTimeLocal(m.frozenAt)} by account ${m.frozenBy} · build ${m.build}`)),
     h('h2', { class: 'fh2' }, r.sinceFreeze.changed ? `Changed since freeze: ${plural(r.sinceFreeze.changed, 'row')}` : 'Unchanged on the latest scan'),

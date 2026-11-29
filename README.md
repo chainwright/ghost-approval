@@ -14,13 +14,15 @@ The core takes the Jira records of one change and says who really approved it. I
 
 | Verdict | When |
 |---|---|
-| PERSON | The credited person's own approved vote is recorded. An agent acting on that person's account would look the same; agent approvals were not tested |
+| PERSON | The credited person's own approved vote is recorded. An agent acting on that person's account would look the same: 3 approvals through the Atlassian Rovo MCP tool `decideJsmRequestApproval` on a person's account (our own script as the MCP client, not an LLM) matched 4 hand approvals in the changelog, approvals record, trigger payload and portal (`../d6_agent/AGENT_SPIKE_2026-11-29.md`) |
+| SELF_APPROVED | D8. The credited person's own approved vote is recorded, and that person is the change's reporter (approver = reporter). Only replaces PERSON; a ghost stays a ghost. Needs the reporter, which the population search already reads; unknown → never flagged |
+| PROCEEDED_UNAPPROVED | D8. No approval step is approved (pending or declined), yet the change's current status reads like implementation (name contains implement, deploy, releas or complet, and is not the approval step's own status). A name rule, said as such; Jira has no "implementation" flag on a status. Unknown status → stays CANNOT_DETERMINE |
 | AUTOMATION_APP | The transition author has `accountType: app`, e.g. Automation for Jira with its default actor. Never a ghost |
 | GHOST | Step approved, credited person is a person, their own vote is `pending`, `declined` or missing from a full list. On screen: "Approval not attributable (ghost)" |
 | GHOST_NO_SNAPSHOT | Same, seen only on an `asApp` re-read of a group step with the trigger snapshot lost. Copy: "No vote from Lee is recorded on this read", with the 2-of-2 measurement it rests on |
 | NO_APPROVAL_RECORD | `404 vpOriginMissing` (not a service request) or `200, size 0` (no approval step) |
 | STANDARD | No approval step, and the request type is on the admin's standard-change list |
-| CANNOT_DETERMINE | Records disagree, fewer votes than required, condition unknown, author type unknown, transition not found, or a filtered read on an unknown step type |
+| CANNOT_DETERMINE | Records disagree, fewer votes than required, condition unknown, author type unknown, transition not found, a filtered read on an unknown step type, or a step still pending while the change waits in the approval status. An open question, not an exception |
 | NOT_MEASURED | Approvals or History not read, or the read failed (401/403/404/429/5xx). Never PERSON |
 
 Wording follows PLAN §9.2. "Lee's own vote is still pending" appears when the record read shows `pending` (a full list, or a filtered read that still lists the pending vote). `declined` reads "recorded as declined". An absent vote reads "No vote from Lee is recorded". All sentences and actions are in `src/errors.ts` (the §7/§9.6 error table plus copy for every reason code). No raw `err.message` reaches a row.
@@ -43,15 +45,54 @@ Wording follows PLAN §9.2. "Lee's own vote is still pending" appears when the r
 - It does not guess step type from the project. It uses the caller's value, or falls back to which approver field (`Approver groups` / `Approvers`) was set in History.
 - It treats `accountType: customer` as a person. No fixture has a customer approver.
 
-## Auditor population (Forge layer, D7)
+## Auditor population (Forge layer, D7–D8)
 
 The core stays per change. The Forge page adds what an auditor keeps:
 
+- **Exceptions.** Ghost, ghost (no snapshot), went ahead without approval, and self-approved. The Exceptions chip counts exactly these rows. Cannot determine and Not measured are listed under them as open questions and are not counted.
 - **Period.** A calendar quarter or a custom range, in whole UTC days, on the date the approval step was decided (JSM `completedDate`). A change with no decided step is placed by its created date; one with neither date is outside every period and counted. The headline names the period.
-- **Freeze.** "Freeze this population" stores the rows of the last scan in that period: JQL, the request types in plain words (and how many other request types' changes were left out), count, scan time, "truncated at N" if the scan hit its cap, and a SHA-256 fingerprint over the sorted (key, verdict, credited, recorded vote, approval completed) rows. The frozen view is read-only. Later scans show "changed since freeze: N rows" with the list.
-- **Export.** CSV (fingerprint and method in the header) or JSON of a frozen population, one click, for admins and the viewer list (an auditor as a Guest). Only frozen data, only projects on the app's allow-list. Live rows are never exported.
+- **Population and the cap (D8).** The scan searches `issuetype in (…) ORDER BY updated DESC, key DESC` and stops at 2,000 changes, so a cap drops the changes untouched the longest, never the current quarter. The admin's scan window is on the updated date. When the cap is hit, the scan records the updated time of the last change it kept. A period is **complete** when every change updated since the period's first day was read, since a change approved (or created) in the period was updated in it too. The page, the freeze and the CSV say complete or incomplete for the chosen period.
+- **Freeze.** "Freeze this population" stores the rows of the last scan in that period, with a JQL you can re-run, the request types in plain words and by id, count, scan time, completeness and the fingerprint. The frozen view is read-only; later scans show "changed since freeze: N rows" with the list. **No freeze is ever deleted automatically (D8):** a site keeps up to 20, and a 21st freeze is refused with a sentence.
+- **Reproducible JQL (D8).** For example `issuetype in (10009) AND (cf[10010] in ("Request a change", …) OR cf[10010] is EMPTY) AND updated >= "2026-09-30" AND created < "2027-01-02" ORDER BY key ASC`. Jira's JQL does not match request types by id (`cf[10010] in (108)` returns nothing, measured), so they are matched by name and the ids are printed beside the JQL. The dates are one day wider than the period on each side, because JQL reads dates in the time zone of whoever runs it. The result is a superset of the frozen rows; on our prod Q4 freeze it returned the same 6 keys.
+- **Export.** CSV (fingerprint, method, header line, worked example and a 9-line Python recompute in the header) or JSON of a frozen population, one click, for admins and the viewer list. Only frozen data, only projects on the app's allow-list. Live rows are never exported. If projects leave the allow-list after a freeze, their rows are withheld from the file and the header says the fingerprint will not match until they are back.
 - Freezing populations per period is not new: NexusGRC Compliance for Jira 2.0.0 freezes JQL keys, count and a fingerprint. What is new here is the per-row ghost verdict inside the frozen population.
-- Not built: an "implemented while approval pending" rule. A pending or declined step now says what to check in History (copy only; a rule engine is out of scope).
+
+### Fingerprint method (D8, freezes made by build 0.8.0-d8 and later)
+
+SHA-256, hex, of the UTF-8 bytes of N + 1 lines joined by LF (`\n`), no final newline.
+
+1. Line 1, the header: `["ghost-approval-freeze-v2", period_from, period_to, jql, request_type_ids, count, truncated, complete]`. The CSV prints it as `# fingerprint_header_line:`, and each value also has its own header line, so editing the period, JQL, ids, count or flags breaks the hash.
+2. Then one line per row, sorted by key (project in code-point order, then the number): `[key, verdict, credited, recorded_vote, approval_completed]`, from those CSV columns.
+3. Every line is compact JSON: no space after `,` or `:`; non-ASCII characters (for example `—`, `ü`) written as themselves, not as `\u` escapes; every value a string; an empty cell is `""`, never `null`.
+4. Undo the spreadsheet guard first: a cell that starts with `= + - @`, tab, CR or `'` got one extra leading `'`; remove that one character.
+
+In Python: `json.dumps(cells, separators=(",", ":"), ensure_ascii=False)` per line. Python's defaults (`", "` separators, `\u2014` escapes) give a different hash.
+
+**Worked example.** Header `["ghost-approval-freeze-v2","2026-10-01","2026-12-31","issuetype in (10009) ORDER BY key ASC","108","2","false","true"]` and two rows give these 3 lines (CHG-9 sorts before CHG-10):
+
+```
+["ghost-approval-freeze-v2","2026-10-01","2026-12-31","issuetype in (10009) ORDER BY key ASC","108","2","false","true"]
+["CHG-9","NO_APPROVAL_RECORD","—","—",""]
+["CHG-10","GHOST","Lee Müller","pending (approval-time snapshot)","2026-11-03T09:15:00.000Z"]
+```
+
+SHA-256: `17c3361ae15923fedc281808c12f57277a9754223791cc1c31d9b06f6cc4c362` (a forge test recomputes it; so does plain Python with the line above). Freezes made by build 0.7.0-d7 hash the rows only, with the same line format; their stored method says so.
+
+Recompute from a CSV alone (the same lines are printed in the file, prefixed `# py| `):
+
+```python
+import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>
+text = open(sys.argv[1], encoding='utf-8', newline='').read()
+head = [l for l in text.split('\r\n') if l.startswith('# ')]
+line1 = next(l for l in head if l.startswith('# fingerprint_header_line: ')).split(': ', 1)[1]
+body = '\r\n'.join(l for l in text.split('\r\n') if not l.startswith('#'))
+rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file
+u = lambda c: c[1:] if c.startswith("'") else c  # undo the spreadsheet guard
+lines = [line1] + [json.dumps([u(c) for c in r[:5]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]
+print(hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest())
+```
+
+On the dev and prod Q4 freezes of 29 Nov (build 0.8.0-d8, 6 rows each) this printed the stored fingerprint (`d9/export/`). The fingerprint is an unkeyed hash kept next to the data: it shows a change, not who made it. Keep your own copy of it at freeze time.
 
 ## Result on the 45 real records
 
@@ -132,7 +173,7 @@ Per record (`npm run report`):
 ```
 cd core
 npm install          # typescript 5.6.3, @types/node 22.10.2 (exact pins)
-npm test             # node --test, Node 24 type stripping, no network
+npm test             # 28 tests (claims, properties, d8); node --test, Node 24 type stripping, no network
 npx tsc --noEmit -p .
 npm run report       # the per-record table above
 ```
@@ -156,9 +197,13 @@ npm run report       # the per-record table above
 
 | Property | Cases |
 |---|---|
-| A hand approval is never GHOST | 1,104 |
+| A hand approval is never GHOST | 1,104 (22 fixtures × 2 views, 3 where an asApp view was measured, × 3 step types × snapshot on/off × 4 required-vote settings; asserted) |
 | An app author is never GHOST, whatever the votes say | 168 |
 | Missing approvals is never PERSON or a pass | 540 |
-| GHOST_NO_SNAPSHOT on a group step if and only if the credited is a person, `finalDecision` is approved and no vote of theirs shows | 135 synthetic inputs, exactly 4 hits |
+| GHOST_NO_SNAPSHOT on a group step if and only if the credited is a person, `finalDecision` is approved and no vote of theirs shows | 135 synthetic inputs (asserted), exactly 4 hits |
 | The standard-change list changes only "no approval step" rows | 45 |
 | The approval transition is found on 40/40 approved records, never the Review → Authorize entry | 40 |
+
+`test/d8.test.ts` (core, D8) derives every case from the real records: approver = reporter on the 22 hand records → SELF_APPROVED, another reporter → PERSON; ghosts and app authors never relabelled; every step of the 40 approved records set back to pending (or declined) with the change's own last status (Awaiting implementation) → PROCEEDED_UNAPPROVED, and no flag in the approval status, Declined, Canceled or an unknown status; with real statuses and an unrelated reporter the 45 verdicts are unchanged; the GHOST_NO_SNAPSHOT sentence never says a later answer clears it.
+
+Forge (`app/forge`, `npm test`): 64 tests at build 0.8.0-d8. `test/d8.test.ts` adds the worked example, header tampering, an auditor's own recompute of a real export (undated rows, `—`, a guarded `'` and `=`), the reproducible JQL, no eviction (the 21st freeze refused, nothing deleted), the newest-first cap with per-period completeness, and Exceptions = ghost + went ahead + self-approved end to end. The UI check (`app/forge/ui`, `npm run check`) also asserts the reveal budget (a line ≤ ~400 ms, ≠ and headline at 810 ms, done 1,010 ms), no looping animation, no side stripe, no overshoot easing, and the banned copy.

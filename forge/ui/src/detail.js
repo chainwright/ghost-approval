@@ -1,8 +1,10 @@
 // B: ghost detail. Two split-flap boards announce the same change; each line flips, settles and lights MATCH; the last
-// line lands the credited name against the recorded vote and NO MATCH ignites. ≤ 2.5 s; prefers-reduced-motion (or
-// ?still=1) shows the final frame at once. Non-ghost rows get the calm card (direction 1), NOT MEASURED its own card.
+// line lands the credited name against the recorded vote and NO MATCH lights. D8 (P0 12, ADS 150–400 ms): each line
+// settles within ~400 ms of its start and the whole board (headline included) within ~1.1 s, once per change per
+// session; later opens show the final frame at once ("↻ replay" plays it again). prefers-reduced-motion (or ?still=1)
+// always shows the final frame. Non-ghost rows get the calm card (direction 1), NOT MEASURED its own card.
 import { h, timeLocal, dateTimeLocal, copyText } from './dom.js';
-import { flap, fit, spin, still, later, cancelAll } from './flap.js';
+import { flap, fit, spin, still, later, cancelAll, seenOnce } from './flap.js';
 import { meta, isGhost, tag, answerLine, headline, voteKind } from './verdict.js';
 import { openIssue } from './api.js';
 
@@ -41,9 +43,9 @@ function board(row, det) {
     h('span', { class: 'mid', 'aria-hidden': 'true' }, h('span', { class: 'bulb' }, l.ghost ? '≠' : same ? '=' : '≈'), h('span', null, word)),
     flap(b, { cls: 'fb' + (l.ghost ? ' red' : ''), n, blank: !still() }),
     h('span', { class: 'cap', 'aria-hidden': 'true' }, l.ca), h('span', { class: 'cap r', 'aria-hidden': 'true' }, l.cb));
-    const s0 = 200 + i * Math.round(840 / Math.max(1, lines.length - 1));
+    const s0 = REVEAL.start + i * REVEAL.step;
     li.dataset.s = String(s0);
-    li.style.setProperty('--d', `${s0 - 80}ms`);
+    li.style.setProperty('--d', `${Math.max(0, s0 - 60)}ms`);
     if (l.ghost) li.dataset.long = '1';
     return li;
   });
@@ -51,6 +53,11 @@ function board(row, det) {
   cmp.appendChild(h('li', { class: 'ghostglow', 'aria-hidden': 'true' }));
   return cmp;
 }
+
+/** D8 (P0 12): reveal timings in ms. A line's tiles start `start + i·step`, stagger `tile` ms each and spin `spin`
+ *  (ghost line: `ghostL` / `ghostR`, the right board `side` ms later); the line lights `lit` / `ghostLit` after its
+ *  start. With 3 lines and 12 tiles the ≠ and the headline land at ≈ 80 + 2·150 + 430 = 810 ms, the rest by ≈ 1,010. */
+export const REVEAL = { start: 80, step: 150, tile: 7, spin: 220, ghostL: 240, ghostR: 300, side: 30, lit: 320, ghostLit: 430, after: 200 };
 
 // D6 (P0 8, ADV-12-1 / ADV-WOW-2): the verdict headline (cmp.head) appears in the same tick as the ≠ lights, never
 // before; reduced motion (or instant) shows everything at once.
@@ -72,8 +79,8 @@ export function play(cmp, after, instant = false) {
   void cmp.offsetWidth; cmp.classList.add('go');
   rows.forEach((r) => {
     const s0 = +r.dataset.s, long = r.dataset.long;
-    r.querySelectorAll('.flap').forEach((f, side) => f.querySelectorAll('.t').forEach((t, i) => spin(t, s0 + i * 26 + (side ? 40 : 0), long ? (side ? 700 : 380) : 300)));
-    later(() => { r.classList.add('lit'); if (long) { cmp.classList.add('final'); heads.forEach((x) => x.classList.add('go')); later(() => after && after.classList.add('go'), 350); } }, s0 + (long ? 1010 : 520));
+    r.querySelectorAll('.flap').forEach((f, side) => f.querySelectorAll('.t').forEach((t, i) => spin(t, s0 + i * REVEAL.tile + (side ? REVEAL.side : 0), long ? (side ? REVEAL.ghostR : REVEAL.ghostL) : REVEAL.spin)));
+    later(() => { r.classList.add('lit'); if (long) { cmp.classList.add('final'); heads.forEach((x) => x.classList.add('go')); later(() => after && after.classList.add('go'), REVEAL.after); } }, s0 + (long ? REVEAL.ghostLit : REVEAL.lit));
   });
 }
 
@@ -82,8 +89,13 @@ export function matchLine(n) {
   return n === 1 ? 'One line matches.' : `${['No', 'One', 'Two', 'Three', 'Four'][n] ?? n} lines match.`;
 }
 
+/** D8: play the full board once per change per browser session; afterwards the final frame shows at once. */
+export const firstOpen = (key) => !seenOnce('board:' + key);
+
 function askText(row) {
-  return `Hi ${row.credited}, Jira credits you with approving ${row.key}, but your own vote isn't recorded. Could you open ${row.key} and answer "Was this you?" in the Approval record check panel? It takes ten seconds.`;
+  const k = voteKind(row.recordedVote);
+  const own = k === 'pending' ? 'your own vote is still pending' : k === 'declined' ? 'your own vote is recorded as declined' : "no vote from you is recorded";
+  return `Hi ${row.credited}, Jira credits you with approving ${row.key}, but ${own}. Could you open ${row.key} and answer "Was this you?" in the Approval record check panel? It takes ten seconds.`;
 }
 
 function ghostDetail(row, det, st, act) {
@@ -106,7 +118,7 @@ function ghostDetail(row, det, st, act) {
     h('ol', { class: 'chain', 'aria-label': 'Delegation chain' },
       h('li', null, `Jira credits: ${name}, a person`), h('li', { class: 'arr', 'aria-hidden': 'true' }, '→'),
       h('li', { class: 'b' }, `What acted: not ${name}'s vote`), h('li', { class: 'arr', 'aria-hidden': 'true' }, '→'),
-      h('li', { class: 'b' }, `Vote recorded: ${voteKind(row.recordedVote) === 'pending' ? name + ', pending' : 'none'}`)),
+      h('li', { class: 'b' }, `Vote recorded: ${voteKind(row.recordedVote) === 'pending' ? name + ', pending' : voteKind(row.recordedVote) === 'declined' ? name + ', declined' : 'none'}`)),
     h('div', { class: 'snap' }, snapLine),
     ans ? h('div', { class: 'msg' + (ans.status === 'disputed' ? ' warn' : ' ok'), role: 'status' }, h('b', null, answerLine(ans) + '. '),
       ans.note ? `Note: “${ans.note}” ` : '',

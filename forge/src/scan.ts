@@ -9,7 +9,7 @@ import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { effectiveChangeTypes, loadCatalog } from './settings.ts';
 import {
-  classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL,
+  classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
   type ChangelogEntry, type Row, type StepType, type VerdictClass,
 } from './core-adapter.ts';
 
@@ -32,8 +32,9 @@ export interface ScanConfig {
 }
 export const DEFAULT_CONFIG: ScanConfig = { periodDays: null, maxIssues: 2000 };
 
-/** [key, requestTypeId, requestTypeName, stepType g|u|'', requestType present 1|0, created (ISO, D7; absent on old queues)] */
-export type QueueEntry = [string, string, string, '' | 'g' | 'u', 0 | 1, string?];
+/** [key, requestTypeId, requestTypeName, stepType g|u|'', requestType present 1|0, created (ISO, D7), current status name (D8),
+ *  reporter accountId (D8), updated (ISO, D8)]. The tail is absent on queues written by older builds. */
+export type QueueEntry = [string, string, string, '' | 'g' | 'u', 0 | 1, string?, string?, string?, string?];
 
 export interface ScanState {
   id: string;
@@ -51,6 +52,11 @@ export interface ScanState {
   /** Plain sentence when the population itself could not be read. */
   failure?: string;
   truncated?: boolean;
+  /** D8 (P0 8): when the cap was hit, the "updated" time of the last change kept. The search runs newest-updated first,
+   *  so every change updated at or after this time was read; older ones may be missing. */
+  readFrom?: string;
+  /** D8: the admin's scan window (days, on the updated date) when this scan started; null = all time. */
+  windowDays?: number | null;
   /** D7: changes on the population issue types left out because their request type is not a Change type. */
   excludedOtherType?: number;
 }
@@ -67,25 +73,33 @@ export interface StoredRow extends Row {
   createdAt?: string;
 }
 
-export interface Counts { total: number; ghost: number; noRecord: number; byVerdict: Partial<Record<VerdictClass, number>> }
+/** exceptions (D8, P0 8): ghosts + went ahead without approval + self-approved, the same set the page's Exceptions
+ *  chip shows. Cannot determine and Not measured are open questions, not exceptions. */
+export interface Counts { total: number; ghost: number; exceptions: number; noRecord: number; byVerdict: Partial<Record<VerdictClass, number>> }
 
 export interface Health {
   build: string;
   mode: string;
-  lastScan?: { id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean; maxIssues?: number; excludedOtherType?: number; requestTypeIds?: string[] };
+  lastScan?: {
+    id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean; maxIssues?: number; excludedOtherType?: number; requestTypeIds?: string[];
+    /** D8 (P0 8): coverage facts; a period is complete when every change updated since its start was read. */
+    readFrom?: string; windowDays?: number | null; issueTypeIds?: string[]; order?: 'updated-desc';
+  };
   trigger?: TriggerHealth;
 }
 
-const SEARCH_FIELDS = (f: FieldIds) => ['summary', 'created', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
+// D8: status, reporter and updated come with the same search (P0 5 rows, P0 8 coverage); no extra call per change.
+const SEARCH_FIELDS = (f: FieldIds) => ['summary', 'created', 'updated', 'status', 'reporter', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
 const LEASE_MS = 60_000;
 const RESCAN_AFTER_MS = 55 * 60_000;
 const CONCURRENCY = 5;
 
 export function countRows(rows: Pick<StoredRow, 'verdict'>[]): Counts {
-  const c: Counts = { total: rows.length, ghost: 0, noRecord: 0, byVerdict: {} };
+  const c: Counts = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
   for (const r of rows) {
     c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
     if (r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT') c.ghost += 1;
+    if (EXCEPTION_VERDICTS.includes(r.verdict)) c.exceptions += 1;
     if (r.verdict === 'NO_APPROVAL_RECORD') c.noRecord += 1;
   }
   return c;
@@ -115,9 +129,11 @@ export async function populationIssueTypes(deps: Deps, cfg: ScanConfig): Promise
   return { ids, requestTypeIds: eff.map((r) => r.id) };
 }
 
+/** D8 (P0 8): newest-updated first, so a cap drops the changes untouched the longest, never the current quarter. The
+ *  admin's scan window is on the updated date: a change approved inside the window was updated inside it too. */
 export function buildJql(ids: string[], periodDays: number | null): string {
   const base = `issuetype in (${ids.join(', ')})`;
-  return `${base}${periodDays ? ` AND created >= -${Math.floor(periodDays)}d` : ''} ORDER BY key ASC`;
+  return `${base}${periodDays ? ` AND updated >= -${Math.floor(periodDays)}d` : ''} ORDER BY updated DESC, key DESC`;
 }
 
 export function entryFrom(issue: any, f: FieldIds): QueueEntry {
@@ -130,7 +146,11 @@ export function entryFrom(issue: any, f: FieldIds): QueueEntry {
   const step: QueueEntry[3] = Array.isArray(groups) && groups.length ? 'g' : Array.isArray(users) && users.length ? 'u' : '';
   const e: QueueEntry = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
   const created = isoTime(fields.created);
-  if (created) e[5] = created;
+  e[5] = created ?? '';
+  e[6] = typeof fields.status?.name === 'string' ? fields.status.name : '';
+  e[7] = typeof fields.reporter?.accountId === 'string' ? fields.reporter.accountId : '';
+  e[8] = isoTime(fields.updated) ?? '';
+  while (e.length > 5 && !e[e.length - 1]) e.pop();
   return e;
 }
 
@@ -166,7 +186,7 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
     const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(',')}`);
     e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, '', '', '', 0];
   } else e = entry;
-  const [key, rtId, rtName, step, rtPresent, created] = e;
+  const [key, rtId, rtName, step, rtPresent, created, status, reporter] = e;
 
   const a = await call(deps, 'GET', `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
   const approvals = toApprovalsRead(a.status, a.body, 'asApp');
@@ -179,6 +199,7 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
     key, approvals, changelog, snapshot, stepType,
     requestType: { present: rtPresent === 1 || approvals.kind === 'ok', ...(rtId ? { id: rtId } : {}), ...(rtName ? { name: rtName } : {}) },
     standardChangeRequestTypes: cfg.standardRequestTypes,
+    ...(status ? { currentStatus: status } : {}), ...(reporter ? { reporter } : {}),
   });
   if (approvals.kind === 'error') deps.log('scan: approvals read not ok', { key, status: approvals.status, reason: row.reason });
   const stored: StoredRow = {
@@ -227,10 +248,7 @@ export async function classifyLive(deps: Deps, key: string): Promise<{ row?: Sto
   if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ''))) return { admitted: false, reason: 'not_a_change_type' };
   const e = entryFrom({ ...r.body, key }, f);
   if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: 'other_request_type' };
-  if (cfg.periodDays) {
-    const c = Date.parse(String(fields.created ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
-    if (Number.isFinite(c) && c < deps.now() - cfg.periodDays * 86_400_000) return { admitted: false, reason: 'outside_period' };
-  }
+  // D8: the scan window is on the updated date, and this change was just updated, so it is always inside it.
   const row = await classifyKey(deps, e, cfg, state.id);
   const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
   let admitted = !!ledger && ledger.keys.includes(key);
@@ -272,7 +290,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   if (stale) {
     const f = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg);
-    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || pop.ids.length === 0 || !f.approvals) {
       s.phase = 'failed';
@@ -302,13 +320,23 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
       break;
     }
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
+    // D8: an issue updated during the scan moves to the front of an updated-DESC search, so a later page can repeat a key.
+    const seen = new Set(s.queue.map((q) => q[0]));
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
+      if (seen.has(e[0])) continue;
       if (keep && e[1] && !keep.has(e[1])) { s.excludedOtherType = (s.excludedOtherType ?? 0) + 1; continue; } // another request type on the same issue type (e.g. laptop ops)
+      seen.add(e[0]);
       s.queue.push(e);
     }
-    if (s.queue.length >= cfg.maxIssues) { s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true; }
-    if (!r.body?.nextPageToken || r.body?.isLast === true || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
+    const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
+    if (s.queue.length > cfg.maxIssues || (s.queue.length === cfg.maxIssues && more)) {
+      s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true;
+      // The last kept change is the oldest-updated one read: everything updated at or after it is in the population.
+      const last = s.queue[s.queue.length - 1];
+      if (last && last[8]) s.readFrom = last[8];
+    }
+    if (!more || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
     else s.nextPageToken = String(r.body.nextPageToken);
     await lease();
   }
@@ -341,6 +369,7 @@ async function finish(deps: Deps, s: ScanState): Promise<void> {
     lastScan: {
       id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated,
       maxIssues: (await getConfig(deps)).maxIssues, excludedOtherType: s.excludedOtherType ?? 0, ...(s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}),
+      ...(s.readFrom ? { readFrom: s.readFrom } : {}), windowDays: s.windowDays ?? null, issueTypeIds: s.issueTypeIds, order: 'updated-desc',
     },
   };
   await deps.store.set(K.health, health);

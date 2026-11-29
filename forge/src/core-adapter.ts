@@ -96,6 +96,9 @@ export interface ClassifyArgs {
   stepType: StepType | undefined;
   requestType: { present: boolean; id?: string; name?: string } | undefined;
   standardChangeRequestTypes: string[] | undefined;
+  /** D8 (P0 5): current status name and reporter, from the population read (no extra call). */
+  currentStatus?: string;
+  reporter?: string;
 }
 
 export function classifyChange(a: ClassifyArgs): Row {
@@ -106,15 +109,22 @@ export function classifyChange(a: ClassifyArgs): Row {
   if (a.stepType) raw.stepType = a.stepType;
   if (a.requestType) raw.requestType = a.requestType;
   if (a.standardChangeRequestTypes && a.standardChangeRequestTypes.length) raw.standardChangeRequestTypes = a.standardChangeRequestTypes;
+  if (a.currentStatus) raw.currentStatus = a.currentStatus;
+  if (a.reporter) raw.reporter = { accountId: a.reporter };
   return classifyRecords(raw);
 }
 
 /** Display order: red rows on top. Mirrors the core's severity. */
 export const SEVERITY: Record<VerdictClass, number> = {
-  GHOST: 7, GHOST_NO_SNAPSHOT: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
+  GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
 };
+
+/** D8 (P0 8, seat 02): what counts as an exception, everywhere (page chip, hero, freeze header). A pending step
+ *  (Cannot determine) or an unread record (Not measured) is an open question, not an exception. */
+export const EXCEPTION_VERDICTS: readonly VerdictClass[] = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
 
 export const VERDICT_LABEL: Record<VerdictClass, string> = {
   GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
   AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person',
+  PROCEEDED_UNAPPROVED: 'Went ahead without approval', SELF_APPROVED: 'Self-approved (approver is the reporter)',
 };

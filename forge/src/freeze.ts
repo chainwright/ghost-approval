@@ -1,7 +1,8 @@
 // D7 (build-r1 P0 4): "Freeze this population", the read-only frozen view and its export. Who may do it: the same people
 // who may open the page (a Jira admin, or an account on the viewer list, e.g. the auditor as a Guest). A freeze copies the
 // rows of the last scan that fall in the chosen period and belong to a project on the app's allow-list, with the JQL,
-// the request types in plain words, the count, the scan time and the fingerprint. It is never changed afterwards.
+// the request types in plain words, the count, the scan time and the fingerprint. It is never changed afterwards, and
+// never deleted automatically (D8, P0 6): when a site holds MAX_FREEZES, the next freeze is refused with a sentence.
 // Export is of a frozen population only, never of the live rows.
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
@@ -11,10 +12,11 @@ import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts
 import { answersFor, type PublicAnswer } from './loop.ts';
 import type { Catalog } from './settings.ts';
 import {
-  CHUNK, KEEP_FREEZES, FINGERPRINT_METHOD, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, diffRows, filterPeriod, fingerprint,
-  listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, toCsv,
+  CHUNK, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
+  fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
+import { discoverFields } from './fields.ts';
 
 const ANSWER_WORDS: Record<PublicAnswer['status'], string> = { ratified: 'confirmed (self-attested)', disputed: 'disputed', rule: 'rule' };
 
@@ -49,7 +51,19 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   const last = health?.lastScan;
   const cur = await currentPopulation(deps, pp.period);
   if (!cur.ledger || !last) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
+  const existing = await listFreezes(deps);
+  if (existing.length >= MAX_FREEZES) {
+    return { ok: false, sentence: `Not frozen: this site already keeps ${MAX_FREEZES} frozen populations, the most it holds. Frozen populations are never deleted automatically, so none was removed to make room.`, action: 'Open or download the frozen population you need from the list; each one stays exactly as it was frozen.' };
+  }
   const catalog = await deps.store.get<Catalog>(K.catalog);
+  // D8 (P0 7/8): the request types by id and name, a JQL an auditor can re-run, and whether this period is complete.
+  const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
+  // The ids the scan actually filtered on (none when an old issue-type override was used).
+  const rtIds = last.requestTypeIds ?? [];
+  const rtNames = rtIds.map((id) => names.get(id)).filter((x): x is string => !!x);
+  const issueTypeIds = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const fields = await discoverFields(deps);
+  const cov = coverage(last, pp.period);
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
   const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
@@ -57,19 +71,23 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     id, frozenAt: at, frozenBy: v.accountId ?? 'unknown', build: APP_BUILD,
     period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
     basis: PERIOD_BASIS_WORDS,
-    jql: last.jql, population: populationWords(cur.cfg, catalog, last),
+    jql: reproducibleJql({ issueTypeIds, requestTypeNames: rtIds.length && rtNames.length === rtIds.length ? rtNames : [], ...(fields.requestType ? { requestTypeField: fields.requestType } : {}), period: pp.period }),
+    population: populationWords(cur.cfg, catalog, last),
     scanId: last.id, scanStartedAt: last.startedAt, scanFinishedAt: last.finishedAt,
     count: cur.rows.length, truncated: !!last.truncated, maxIssues: last.maxIssues ?? cur.cfg.maxIssues,
     outsidePeriod: cur.outsidePeriod, undated: cur.undated, withheldProjects: cur.withheldProjects,
     projects: [...new Set(cur.rows.map((r) => projectOf(r.key)))].sort(),
-    fingerprint: fingerprint(cur.rows), method: FINGERPRINT_METHOD, chunks,
+    fingerprint: '', method: FINGERPRINT_METHOD, chunks,
+    fpVersion: FP_VERSION, scanJql: last.jql, requestTypeIds: rtIds, requestTypeNames: rtNames,
+    complete: cov.complete, coverage: cov.sentence, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
   };
+  meta.headerLine = headerLine(fpHeaderOf(meta));
+  meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
   for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
-  const list = [meta, ...(await listFreezes(deps))];
-  for (const old of list.slice(KEEP_FREEZES)) for (let i = 0; i < old.chunks; i++) await deps.store.del(K.freezeChunk(old.id, i));
-  await deps.store.set(K.freezeIndex, { freezes: list.slice(0, KEEP_FREEZES) });
+  // D8 (P0 6): nothing is evicted; the cap is enforced above by refusing.
+  await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
   deps.log('freeze: stored', { id, count: meta.count, period: meta.period?.label ?? 'all' });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}. Fingerprint ${meta.fingerprint.slice(0, 12)}…` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. Fingerprint ${meta.fingerprint.slice(0, 12)}…` };
 }
 
 function periodFromMeta(m: FreezeMeta): Period | null {
@@ -86,18 +104,19 @@ export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
   const diff = diffRows(rows, cur.rows);
-  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff } };
+  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
+    ...(meta.fpVersion === FP_VERSION ? { example: WORKED_EXAMPLE_TEXT(), jqlNote: JQL_NOTE } : {}) };
 }
 
 /** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */
 export async function latestFreezeSummary(deps: Deps) {
   const metas = await listFreezes(deps);
   const m = metas[0];
-  if (!m) return { freezes: [], latest: null };
+  if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
   const diff = diffRows(rows, cur.rows, 20);
-  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, ...diff } };
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 
 /** CSV or JSON of a frozen population. Only frozen data; only projects still on the allow-list. */

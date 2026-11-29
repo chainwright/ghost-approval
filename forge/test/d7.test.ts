@@ -8,7 +8,7 @@ import { runScan, getConfig, isoTime } from '../src/scan.ts';
 import { setViewers } from '../src/page.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from '../src/freeze.ts';
 import {
-  canonical, csvCell, dayMs, fingerprint, inPeriod, parsePeriod, quarterPeriod, toCsv, filterPeriod, compareKeys,
+  canonical, csvCell, dayMs, fingerprint, fingerprintOf, inPeriod, parsePeriod, quarterPeriod, toCsv, filterPeriod, compareKeys,
   type FpRow, type FrozenRow, type FreezeMeta,
 } from '../src/period.ts';
 import { classifyChange, toApprovalsRead } from '../src/core-adapter.ts';
@@ -102,6 +102,7 @@ test('CSV escaping: commas, quotes, line breaks and formula-like cells survive; 
   assert.equal(csvCell('-1'), "'-1");
   assert.equal(csvCell('@x'), "'@x");
   assert.equal(csvCell('—'), '—');
+  assert.equal(csvCell("'quoted"), "''quoted", 'D8: a leading apostrophe is guarded too, so removing one always restores the value');
   assert.equal(csvCell(null), '');
   const row: FrozenRow = { ...R({ credited: 'O\'Neil, "Pat"' }), requestType: 'Request a change', created: '', periodBasis: 'approval', sentence: 'Line one.\nLine two, with a comma.', answer: '', exceptionKey: '' };
   const meta = { id: 'f1', frozenAt: 'T', frozenBy: 'me', build: 'b', period: { from: '2026-10-01', to: '2026-12-31', label: 'Q4 2026' }, basis: 'basis', jql: 'issuetype in (10009)\nORDER BY key', population: 'p', scanId: 's', scanStartedAt: 'a', scanFinishedAt: 'b', count: 1, truncated: true, maxIssues: 2000, outsidePeriod: 0, undated: 0, withheldProjects: 0, projects: ['ENGS'], fingerprint: 'ab'.repeat(32), method: 'm', chunks: 1 } satisfies FreezeMeta;
@@ -153,20 +154,20 @@ test('freeze: a Guest on the viewer list can freeze and download; the frozen vie
   const m = fr.freeze;
   assert.equal(m.count, 40);
   assert.equal(m.frozenBy, AUDITOR);
-  assert.match(m.jql, /^issuetype in \(/);
+  assert.match(m.jql, /^issuetype in \(10009\) AND \(cf\[10010\] in \("Request a change"\) OR cf\[10010\] is EMPTY\) AND updated >= "2026-09-30" AND created < "2027-01-02" ORDER BY key ASC$/);
   assert.match(m.population, /Request a change/);
   assert.equal(m.truncated, false);
   assert.equal(m.undated, 5);
   // the stored fingerprint is the fingerprint of the stored rows
   const g1: any = await getFreeze(d, guest, m.id);
   assert.equal(g1.rows.length, 40);
-  assert.equal(fingerprint(g1.rows), m.fingerprint);
+  assert.equal(fingerprintOf(m, g1.rows), m.fingerprint);
   assert.equal(g1.sinceFreeze.changed, 0);
   // a later scan sees ENGS-40 differently (its vote got recorded): the freeze keeps its rows, the page counts the change
   const r40: any = await d.store.get(K.row('ENGS-40'));
   await d.store.set(K.row('ENGS-40'), { ...r40, verdict: 'PERSON', recordedVote: 'approved', voteSource: 'asApp' });
   const g2: any = await getFreeze(d, guest, m.id);
-  assert.equal(fingerprint(g2.rows), m.fingerprint, 'frozen rows are not rewritten by later scans');
+  assert.equal(fingerprintOf(m, g2.rows), m.fingerprint, 'frozen rows are not rewritten by later scans');
   assert.equal(g2.rows.find((r: any) => r.key === 'ENGS-40').verdict, 'GHOST');
   assert.equal(g2.sinceFreeze.changed, 1);
   assert.deepEqual(g2.sinceFreeze.items[0].key, 'ENGS-40');
@@ -189,7 +190,7 @@ test('freeze: a Guest on the viewer list can freeze and download; the frozen vie
   const json: any = await exportFreeze(d, guest, { id: m.id, format: 'json' });
   const parsed = JSON.parse(json.content);
   assert.equal(parsed.freeze.fingerprint, m.fingerprint);
-  assert.equal(fingerprint(parsed.rows), m.fingerprint, 'recomputable from the JSON alone');
+  assert.equal(fingerprintOf(parsed.freeze, parsed.rows), m.fingerprint, 'recomputable from the JSON alone');
   // a viewer removed from the list loses access to frozen data too
   await setViewers(d, admin, []);
   assert.equal(((await exportFreeze(d, guest, { id: m.id })) as any).allowed, false);
@@ -218,7 +219,8 @@ test('freeze and export cover only projects on the allow-list', async () => {
 test('truncated scans say so on the page, in the freeze and in the CSV', async () => {
   const d = await ready({ maxIssues: 10 });
   const pg: any = await pageWithFreeze(d, admin, {});
-  assert.deepEqual(pg.truncated, { at: 10 });
+  assert.equal(pg.truncated.at, 10);
+  assert.equal(pg.truncated.complete, false, 'all dates on a cut scan is never complete');
   const fr: any = await freezePopulation(d, admin, {});
   assert.equal(fr.freeze.truncated, true);
   assert.equal(fr.freeze.maxIssues, 10);

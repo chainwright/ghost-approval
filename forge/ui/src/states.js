@@ -1,11 +1,11 @@
 // D: every non-happy state is one sentence + one action (PLAN craft 2). No raw error text.
 import { h, copyText } from './dom.js';
-import { flap, flipIn } from './flap.js';
+import { flap, flipOnce } from './flap.js';
 import { reproduceCard } from './list.js';
 
 function eboard(lines) {
   const b = h('div', { class: 'eboard', 'aria-hidden': 'true' }, lines.map((l) => flap(l, { cls: 'sm dim', n: 18 })));
-  flipIn(b, 150);
+  flipOnce(b, 'eboard:' + lines.join('|'), 120);
   return b;
 }
 
@@ -35,7 +35,7 @@ export function failure(d, reload) {
 /** No scan yet, or the population is empty. */
 export function empty(d, { scan, settings, ...rest }) {
   const never = !d.health || !d.health.lastScan;
-  const head = never ? 'No departures yet.' : 'No changes found.';
+  const head = never ? 'Not scanned yet.' : 'No changes found.';
   const text = never
     ? 'The app has not scanned this site yet, so there are no two records to compare.'
     : 'No Change request was found in the scan period, so there are no two records to compare.';

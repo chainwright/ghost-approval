@@ -10,7 +10,7 @@ const FX = loadFixtures();
 const STEP_TYPES: StepType[] = ['user', 'group', 'unknown'];
 const VARIANTS = ['app-realistic', 'admin', 'asApp-only'] as const;
 
-test('a hand approval is never GHOST (22 fixtures × 3 views × 3 step types × snapshot on/off × 4 required-vote settings)', () => {
+test('a hand approval is never GHOST (22 fixtures × 2 views, 3 where an asApp view was measured × 3 step types × snapshot on/off × 4 required-vote settings = 1,104)', () => {
   let n = 0;
   for (const fx of FX.filter((f) => f.expectedClass === 'hand')) for (const v of VARIANTS) for (const st of STEP_TYPES) for (const snap of [true, false]) for (const req of [undefined, 1, 2, 'unknown-condition'] as const) {
     if (v === 'asApp-only' && !fx.asAppView) continue;
@@ -24,7 +24,7 @@ test('a hand approval is never GHOST (22 fixtures × 3 views × 3 step types × 
     n++;
   }
   console.log(`hand never ghost: ${n} cases`);
-  assert.ok(n >= 22 * 2 * 3 * 2 * 4);
+  assert.equal(n, (20 * 2 + 2 * 3) * 3 * 2 * 4);
 });
 
 test('an app author is never GHOST, whatever the votes say (7 fixtures × 3 step types × 4 vote mutations × 2 views)', () => {
@@ -80,7 +80,7 @@ test('group step, asApp only: GHOST_NO_SNAPSHOT if and only if the credited is a
     const r = classify(input);
     const expectGhost = st === 'group' && (accountType === 'atlassian' || accountType === 'customer') && finalDecision === 'approved' && list.name !== 'credited approved';
     assert.equal(r.verdict === 'GHOST_NO_SNAPSHOT', expectGhost, `${accountType} ${finalDecision} ${list.name} ${st} → ${r.verdict}`);
-    if (expectGhost) { hits++; assert.equal(r.sentence, 'Jira credits Lee with the approval. No vote from Lee is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost until Lee confirms.'); }
+    if (expectGhost) { hits++; assert.equal(r.sentence, 'Jira credits Lee with the approval. No vote from Lee is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost. A later "Yes" from Lee is self-attested, not approval evidence.'); }
     // the asApp read never produces a plain "still pending" claim when nothing pending is visible
     if (list.rows.every((x) => x.approverDecision !== 'pending')) assert.doesNotMatch(r.sentence, /own vote is still pending/);
     n++;

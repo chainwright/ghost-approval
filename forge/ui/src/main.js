@@ -5,7 +5,7 @@ import { h, mount } from './dom.js';
 import { api, call, optional, context, enableTheme } from './api.js';
 import { cancelAll, still } from './flap.js';
 import { listView } from './list.js';
-import { detailView, play } from './detail.js';
+import { detailView, play, firstOpen } from './detail.js';
 import { panelApp } from './panel.js';
 import { settingsView } from './settings.js';
 import { blocked, failure, empty } from './states.js';
@@ -53,7 +53,7 @@ async function pageApp(ctx, live) {
     const r = await call('exportFreeze', { id, format });
     if (r.error || r.allowed === false || !r.ok) { setNote(r.sentence || 'The file was not made.', true); render(false); return; }
     const ok = download(r.filename, r.mime, r.content);
-    setNote(ok ? `Download started: ${r.filename}${r.withheld ? ` (${r.withheld} rows withheld: project no longer on the allow-list)` : ''}. If no file appears, copy the CSV below.` : 'This browser blocked the download. Copy the CSV below instead.', !ok);
+    setNote(ok ? `Download started: ${r.filename}${r.withheld ? ` (${r.withheld} rows withheld: project no longer on the allow-list)` : ''}. If no file appears, use “Copy the file instead”.` : 'This browser blocked the download. Use “Copy the file instead”.', !ok);
     st.fcopy = r.content;
     render(false);
   };
@@ -153,8 +153,9 @@ async function pageApp(ctx, live) {
       mount(root, bar(), h('main', { class: 'pad' }, v.el));
       if (v.cmp) {
         const auto = live || q.get('manual') !== '1';
-        if (!animate || still()) play(v.cmp, v.after, true);
-        else if (auto) document.fonts.ready.then(() => setTimeout(() => play(v.cmp, v.after), live ? 150 : +(q.get('delay') || 250)));
+        // D8 (P0 12): the full reveal plays once per change per session; a re-render or a second open shows the result.
+        if (!animate || still() || !firstOpen(row.key)) play(v.cmp, v.after, true);
+        else if (auto) document.fonts.ready.then(() => setTimeout(() => play(v.cmp, v.after), live ? 60 : +(q.get('delay') || 60)));
       }
       return;
     }

@@ -68,7 +68,14 @@ export interface FakeJira {
   call: (method: 'GET' | 'POST', path: string, body?: any) => Promise<HttpResult>;
 }
 
-export function fakeJira(fxs: Fx[], pageSize = 20): FakeJira {
+/** D8: options for the population search. updated = newest first in key order (the search is updated DESC); status = the
+ *  fixture's own last status in History; reporter = none unless given (fixtures carry no reporter). */
+export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string> }
+export const lastStatusOf = (fx: Fx): string | undefined => [...(fx.changelog?.values ?? [])].reverse().flatMap((e: any) => e.items ?? []).find((i: any) => i.field === 'status')?.toString ?? undefined;
+export const FAKE_UPDATED_BASE = Date.parse('2026-11-29T11:00:00Z');
+export const fakeUpdated = (i: number) => new Date(FAKE_UPDATED_BASE - i * 86_400_000).toISOString();
+
+export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJira {
   const by = new Map(fxs.map((f) => [f.key, f]));
   const keys = fxs.map((f) => f.key).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const fj: FakeJira = {
@@ -113,10 +120,16 @@ export function fakeJira(fxs: Fx[], pageSize = 20): FakeJira {
         const start = body?.nextPageToken ? Number(body.nextPageToken) : 0;
         const page = keys.slice(start, start + pageSize);
         const next = start + pageSize < keys.length ? String(start + pageSize) : undefined;
-        return { status: 200, body: { issues: page.map((k) => ({ key: k, fields: { customfield_10010: by.get(k)!.expectedClass === 'no-record' && by.get(k)!.approvals.status === 404 ? null : { requestType: { id: '108', name: 'Request a change' } } } })), ...(next ? { nextPageToken: next } : { isLast: true }) } };
+        return { status: 200, body: { issues: page.map((k, j) => {
+          const fx = by.get(k)!; const st = opts.status?.[k] ?? lastStatusOf(fx); const rep = opts.reporter?.(k);
+          return { key: k, fields: {
+            customfield_10010: fx.expectedClass === 'no-record' && fx.approvals.status === 404 ? null : { requestType: { id: '108', name: 'Request a change' } },
+            updated: fakeUpdated(start + j), ...(st ? { status: { name: st } } : {}), ...(rep ? { reporter: { accountId: rep } } : {}),
+          } };
+        }), ...(next ? { nextPageToken: next } : { isLast: true }) } };
       }
       let m = /^\/rest\/servicedeskapi\/request\/([^/]+)\/approval/.exec(path);
-      if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? asAppBody(f) : { status: 404, body: { errorMessage: 'Issue does not exist' } }; }
+      if (m) { const k = decodeURIComponent(m[1]!); if (opts.approvals?.[k]) return opts.approvals[k]!; const f = by.get(k); return f ? asAppBody(f) : { status: 404, body: { errorMessage: 'Issue does not exist' } }; }
       m = /^\/rest\/api\/3\/issue\/([^/]+)\/changelog/.exec(path);
       if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { values: f.changelog.values, isLast: true } } : { status: 404, body: null }; }
       m = /^\/rest\/api\/3\/issue\/([^/?]+)\?/.exec(path);
