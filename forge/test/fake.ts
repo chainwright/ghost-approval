@@ -54,8 +54,15 @@ export const FIELDS = [
   { id: 'summary', name: 'Summary', schema: { type: 'string', system: 'summary' } },
 ];
 
+export interface FakeWrites {
+  comments: Map<string, { id: string; body: any; properties?: any[] }[]>;
+  issues: { key: string; fields: any }[];
+  links: { type: any; inwardIssue: { key: string }; outwardIssue: { key: string } }[];
+}
+
 export interface FakeJira {
-  calls: { method: string; path: string }[];
+  calls: { method: string; path: string; body?: any }[];
+  writes: FakeWrites;
   /** path substring → status to return once (or always with `sticky`). */
   faults: { match: string; status: number; body?: any; once?: boolean }[];
   call: (method: 'GET' | 'POST', path: string, body?: any) => Promise<HttpResult>;
@@ -65,15 +72,43 @@ export function fakeJira(fxs: Fx[], pageSize = 20): FakeJira {
   const by = new Map(fxs.map((f) => [f.key, f]));
   const keys = fxs.map((f) => f.key).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const fj: FakeJira = {
-    calls: [], faults: [],
+    calls: [], faults: [], writes: { comments: new Map(), issues: [], links: [] },
     async call(method, path, body) {
-      fj.calls.push({ method, path });
+      fj.calls.push({ method, path, ...(body !== undefined ? { body } : {}) });
       const fi = fj.faults.findIndex((f) => path.includes(f.match));
       if (fi >= 0) { const f = fj.faults[fi]!; if (f.once !== false) fj.faults.splice(fi, 1); return { status: f.status, body: f.body ?? null, ...(f.status === 429 ? { retryAfter: 1 } : {}) }; }
+      let m0: RegExpExecArray | null;
       if (path === '/rest/api/3/field') return { status: 200, body: FIELDS };
-      if (path.startsWith('/rest/servicedeskapi/servicedesk?')) return { status: 200, body: { values: [{ id: '1' }], isLastPage: true } };
-      if (path.startsWith('/rest/servicedeskapi/servicedesk/1/requesttype')) return { status: 200, body: { values: [{ issueTypeId: '10009' }, { issueTypeId: '10007' }], isLastPage: true } };
-      if (path === '/rest/api/3/issuetype') return { status: 200, body: [{ id: '10009', name: '[System] Change' }, { id: '10007', name: '[System] Service request' }, { id: '10012', name: 'Change request' }] };
+      if (path.startsWith('/rest/servicedeskapi/servicedesk?')) return { status: 200, body: { values: [{ id: '1', projectKey: 'ENGS' }, { id: '4', projectKey: 'HR' }], isLastPage: true } };
+      if (path.startsWith('/rest/servicedeskapi/servicedesk/1/requesttype')) return { status: 200, body: { values: [{ id: '108', name: 'Request a change', issueTypeId: '10009' }, { id: '72', name: 'Decommission laptop', issueTypeId: '10009' }, { id: '102', name: 'Get support', issueTypeId: '10007' }], isLastPage: true } };
+      if (path.startsWith('/rest/servicedeskapi/servicedesk/4/requesttype')) return { status: 200, body: { values: [{ id: '41', name: 'Change request', issueTypeId: '10012' }], isLastPage: true } };
+      if (path === '/rest/api/3/issuetype') return { status: 200, body: [{ id: '10009', name: '[System] Change', untranslatedName: '[System] Change' }, { id: '10007', name: '[System] Service request' }, { id: '10012', name: 'Change request' }, { id: '10002', name: 'Task' }] };
+      m0 = /^\/rest\/api\/3\/issue\/createmeta\/([^/]+)\/issuetypes/.exec(path);
+      if (m0) return m0[1] === 'EXC' || m0[1] === 'ENGS' ? { status: 200, body: { issueTypes: [{ id: '10002', name: 'Task', subtask: false }, { id: '10003', name: 'Sub-task', subtask: true }, { id: '10005', name: 'Bug', subtask: false }] } } : { status: 404, body: null };
+      if (path === '/rest/api/3/search/jql' && method === 'POST' && String(body?.jql ?? '').includes('ghost-approval-exception')) {
+        const pk = /project = "([^"]+)"/.exec(String(body.jql))?.[1];
+        return { status: 200, body: { issues: fj.writes.issues.filter((i) => i.fields.project.key === pk && (i.fields.labels ?? []).includes('ghost-approval-exception')).map((i) => ({ key: i.key, fields: { summary: i.fields.summary } })), isLast: true } };
+      }
+      if (path === '/rest/api/3/issue' && method === 'POST') {
+        const key = `${body.fields.project.key}-${900 + fj.writes.issues.length + 1}`;
+        fj.writes.issues.push({ key, fields: body.fields });
+        return { status: 201, body: { id: String(20000 + fj.writes.issues.length), key } };
+      }
+      if (path === '/rest/api/3/issueLink' && method === 'POST') { fj.writes.links.push(body); return { status: 201, body: null }; }
+      m0 = /^\/rest\/api\/3\/issue\/([^/?]+)\/comment/.exec(path);
+      if (m0) {
+        const k = decodeURIComponent(m0[1]!);
+        const list = fj.writes.comments.get(k) ?? [];
+        if (method === 'GET') return { status: 200, body: { comments: list, total: list.length } };
+        const c = { id: String(30000 + list.length + 1), body: body.body, properties: body.properties };
+        fj.writes.comments.set(k, [...list, c]);
+        return { status: 201, body: { id: c.id } };
+      }
+      m0 = /^\/rest\/api\/3\/issue\/([^/?]+)\?fields=issuelinks/.exec(path);
+      if (m0) {
+        const k = decodeURIComponent(m0[1]!);
+        return { status: 200, body: { key: k, fields: { issuelinks: fj.writes.links.filter((l) => l.outwardIssue.key === k || l.inwardIssue.key === k).map((l) => (l.outwardIssue.key === k ? { inwardIssue: l.inwardIssue } : { outwardIssue: l.outwardIssue })) } } };
+      }
       if (path === '/rest/api/3/search/jql' && method === 'POST') {
         const start = body?.nextPageToken ? Number(body.nextPageToken) : 0;
         const page = keys.slice(start, start + pageSize);

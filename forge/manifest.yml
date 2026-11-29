@@ -3,25 +3,26 @@
 #                             mypermissions (is the viewer a Jira admin)
 #   read:servicedesk-request  GET /rest/servicedeskapi/request/{key}/approval (the recorded votes), service spaces and
 #                             request types (which issue types are Change types)
-#   storage:app               Forge KVS: snapshots, rows, scan ledger, allow-list, About/health
-# Not requested (until a module needs it): write:jira-work ("Was this you?" write-back and exception item, D4),
-# read:jira-user (display names already come with changelog authors).
+#   storage:app               Forge KVS: snapshots, rows, scan ledger, allow-list, answers, About/health
+#   write:jira-work           "Was this you?" loop only (D4): the internal comment that writes the credited person's answer
+#                             back to the change, the exception work item opened on "No", and the "Relates" link between
+#                             them. All asApp, all triggered by that person's click; the scan and the page never write.
+# Not requested: read:jira-user (display names already come with changelog authors), write:servicedesk-request (the
+# internal comment goes through the Jira comment API with sd.public.comment internal=true).
 modules:
   jira:globalPage:
     - key: ghost-approval-page
-      resource: page
+      resource: ui
       resolver:
         function: page-resolver
-      render: native
       title: Ghost Approval
       unlicensedAccess:
         - unlicensed
   jira:issuePanel:
     - key: ghost-approval-panel
-      resource: panel
+      resource: ui
       resolver:
         function: panel-resolver
-      render: native
       title: Approval record check
       icon: resource:assets;icon.svg
   trigger:
@@ -68,10 +69,12 @@ modules:
     - key: mcp-classify
       handler: gen/backend.mcpClassify
 resources:
-  - key: page
-    path: src/frontend/page.jsx
-  - key: panel
-    path: src/frontend/panel.jsx
+  # Custom UI "Departures" (ui/, Vite build → ui/dist), one bundle for both modules. The D4 UI Kit versions
+  # (src/frontend/page.jsx, panel.jsx) are kept in the repo for a rollback, not deployed.
+  - key: ui
+    path: ui/dist
+    tunnel:
+      port: 5199
   - key: assets
     path: static
 permissions:
@@ -79,6 +82,7 @@ permissions:
     - read:jira-work
     - read:servicedesk-request
     - storage:app
+    - write:jira-work
 app:
   runtime:
     name: nodejs24.x

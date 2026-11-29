@@ -123,7 +123,17 @@ var K = {
   // Health record (About block)
   trigger: "health:trigger",
   // trigger counters
+  schedule: "health:schedule",
+  // scheduled-trigger runs (proof the hourly re-check fires)
+  mcpLog: "health:mcp",
+  // last rovo:mcp calls: time, caller (shortened), key, outcome
+  catalog: "cfg:catalog",
+  // request-type catalogue, cached 1 h (Settings + population)
   snap: (key) => `snap:${key}`,
+  answer: (key) => `ans:${key}`,
+  // "Was this you?" answer + write-back progress
+  answerLock: (key) => `ans-lock:${key}`,
+  answerPrefix: "ans:",
   row: (key) => `row:${key}`,
   rowPrefix: "row:"
 };
@@ -595,7 +605,194 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.3.0-d3";
+var APP_BUILD = "0.4.0-d4";
+
+// src/ids.ts
+var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
+
+// src/settings.ts
+var HOUR = 36e5;
+var SYSTEM_CHANGE = "[System] Change";
+var CHANGE_LIKE = /\b(change|changes|deploy\w*|release\w*)\b/i;
+var isDefaultChange = (r) => r.systemChange && (typeof r.changeLike === "boolean" ? r.changeLike : CHANGE_LIKE.test(r.name));
+var PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
+var NOTE_MAX = 1e3;
+async function call(deps, path) {
+  let r = await deps.jira("GET", path);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
+    r = await deps.jira("GET", path);
+  }
+  return r;
+}
+async function loadCatalog(deps, force = false) {
+  const cached = await deps.store.get(K.catalog);
+  if (!force && cached && !cached.failure && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean")) return cached;
+  const it = await call(deps, "/rest/api/3/issuetype");
+  if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
+  const types = /* @__PURE__ */ new Map();
+  for (const t of it.body) types.set(String(t?.id), { name: String(t?.name ?? ""), untranslated: String(t?.untranslatedName ?? t?.name ?? "") });
+  const out = [];
+  for (let start = 0, pages = 0; pages < 20; pages++) {
+    const r = await call(deps, `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`);
+    if (r.status !== 200) return { at: deps.now(), requestTypes: [], failure: "The app can't list the service spaces, so the population of changes is unknown." };
+    for (const sd of r.body?.values ?? []) {
+      for (let s2 = 0, p2 = 0; p2 < 20; p2++) {
+        const t = await call(deps, `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(sd.id))}/requesttype?start=${s2}&limit=100`);
+        if (t.status !== 200) break;
+        for (const rt of t.body?.values ?? []) {
+          if (!rt?.id || !rt?.issueTypeId) continue;
+          const ty = types.get(String(rt.issueTypeId));
+          out.push({
+            id: String(rt.id),
+            name: String(rt.name ?? ""),
+            projectKey: String(sd.projectKey ?? ""),
+            serviceDeskId: String(sd.id),
+            issueTypeId: String(rt.issueTypeId),
+            issueTypeName: ty?.name ?? "",
+            systemChange: ty?.untranslated === SYSTEM_CHANGE,
+            changeLike: CHANGE_LIKE.test(String(rt.name ?? ""))
+          });
+        }
+        if (t.body?.isLastPage !== false) break;
+        s2 += 100;
+      }
+    }
+    if (r.body?.isLastPage !== false) break;
+    start += 50;
+  }
+  const cat = { at: deps.now(), requestTypes: out };
+  await deps.store.set(K.catalog, cat);
+  return cat;
+}
+function effectiveChangeTypes(cfg, catalog) {
+  const chosen = cfg.changeRequestTypes ?? [];
+  return chosen.length ? catalog.filter((r) => chosen.includes(r.id)) : catalog.filter(isDefaultChange);
+}
+var strList = (v) => v === void 0 || v === null ? [] : Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : null;
+function validateSettings(input, catalog, exceptionTypes) {
+  const errors = [];
+  let periodDays = null;
+  const p = input.periodDays;
+  if (!(p === void 0 || p === null || p === "")) {
+    const n = typeof p === "number" ? p : /^\s*\d+\s*$/.test(String(p)) ? Number(p) : NaN;
+    if (!Number.isInteger(n) || n < 1 || n > 3650) errors.push({ field: "periodDays", sentence: "The period must be a whole number of days between 1 and 3650, or empty for all time." });
+    else periodDays = n;
+  }
+  const ids = new Set(catalog.map((r) => r.id));
+  const chosen = strList(input.changeRequestTypes);
+  let changeRequestTypes = [];
+  if (chosen === null) errors.push({ field: "changeRequestTypes", sentence: "Choose Change request types from the list." });
+  else {
+    const bad = chosen.filter((x) => !ids.has(x));
+    if (bad.length) errors.push({ field: "changeRequestTypes", sentence: `${bad.length} chosen request type${bad.length === 1 ? " is" : "s are"} no longer on this site. Reload Settings and choose again.` });
+    changeRequestTypes = [...new Set(chosen.filter((x) => ids.has(x)))].slice(0, 500);
+  }
+  const effective = effectiveChangeTypes({ changeRequestTypes }, catalog);
+  if (errors.every((e) => e.field !== "changeRequestTypes") && effective.length === 0) {
+    errors.push({ field: "changeRequestTypes", sentence: 'No request type on this site reads like a change on the "[System] Change" issue type. Choose the request types that are changes.' });
+  }
+  const std = strList(input.standardRequestTypes);
+  let standardRequestTypes = [];
+  if (std === null) errors.push({ field: "standardRequestTypes", sentence: "Choose standard-change request types from the list." });
+  else {
+    const effIds = new Set(effective.map((r) => r.id));
+    const effNames = new Set(effective.map((r) => r.name));
+    const off = std.filter((x) => !(effIds.has(x) || effNames.has(x)));
+    if (off.length) {
+      const named = off.map((x) => catalog.find((r) => r.id === x)?.name ?? x).slice(0, 3).join('", "');
+      errors.push({ field: "standardRequestTypes", sentence: `"${named}" ${off.length === 1 ? "is" : "are"} not among the Change request types, so marking ${off.length === 1 ? "it" : "them"} standard would have no effect.` });
+    }
+    if (std.some((x) => x.length > 255)) errors.push({ field: "standardRequestTypes", sentence: "A request type name is longer than 255 characters." });
+    standardRequestTypes = [...new Set(std)].slice(0, 200);
+  }
+  let exception = null;
+  const pk = String(input.exceptionProjectKey ?? "").trim().toUpperCase();
+  if (pk) {
+    if (!PROJECT_KEY.test(pk)) errors.push({ field: "exceptionProjectKey", sentence: "A project key is 2\u201310 capital letters or digits and starts with a letter, for example EXC." });
+    else if (exceptionTypes === null || exceptionTypes === void 0) errors.push({ field: "exceptionProjectKey", sentence: `Project ${pk} was not found, or the app can't create work items in it.` });
+    else {
+      const creatable = exceptionTypes.filter((t) => !t.subtask);
+      const want = String(input.exceptionIssueTypeId ?? "").trim();
+      const pick = want ? creatable.find((t) => t.id === want) : creatable.find((t) => t.name === "Task") ?? creatable[0];
+      if (!pick) errors.push({ field: "exceptionIssueTypeId", sentence: want ? `That work type can't be created in ${pk}. Choose another one.` : `The app can't create any work type in ${pk}.` });
+      else exception = { projectKey: pk, issueTypeId: pick.id, issueTypeName: pick.name };
+    }
+  }
+  const v = strList(input.viewers);
+  let viewers = [];
+  if (v === null) errors.push({ field: "viewers", sentence: "The viewer list must be a list of Atlassian account ids." });
+  else {
+    const bad = v.filter((x) => !ACCOUNT_ID.test(x));
+    if (bad.length) errors.push({ field: "viewers", sentence: `${bad.length} entr${bad.length === 1 ? "y is" : "ies are"} not an Atlassian account id. An id looks like 712020:0e31ef96-\u2026; copy it from the person's profile URL.` });
+    viewers = [...new Set(v.filter((x) => ACCOUNT_ID.test(x)))];
+    if (viewers.length > 200) errors.push({ field: "viewers", sentence: "The viewer list holds at most 200 accounts." });
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, value: { periodDays, changeRequestTypes, standardRequestTypes, exception, viewers } };
+}
+async function exceptionTypesFor(deps, projectKey) {
+  if (!PROJECT_KEY.test(projectKey)) return null;
+  const r = await call(deps, `/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?maxResults=100`);
+  if (r.status === 200) {
+    const list = Array.isArray(r.body?.issueTypes) ? r.body.issueTypes : Array.isArray(r.body?.values) ? r.body.values : [];
+    return list.map((t) => ({ id: String(t.id), name: String(t.name ?? ""), subtask: t.subtask === true }));
+  }
+  if (r.status === 400 || r.status === 403 || r.status === 404) return null;
+  return "error";
+}
+var ADMIN_ONLY = { ok: false, sentence: "Only a Jira admin can open Settings.", action: "Ask a Jira admin to change these settings." };
+async function getSettings(deps, v) {
+  if (!await v.isAdmin().catch(() => false)) return ADMIN_ONLY;
+  const cfg = await getConfig(deps);
+  const cat = await loadCatalog(deps);
+  const viewers = (await deps.store.get(K.viewers))?.accountIds ?? [];
+  const effective = new Set(effectiveChangeTypes(cfg, cat.requestTypes).map((r) => r.id));
+  let exceptionTypes = [];
+  if (cfg.exception?.projectKey) {
+    const t = await exceptionTypesFor(deps, cfg.exception.projectKey);
+    if (Array.isArray(t)) exceptionTypes = t.filter((x) => !x.subtask);
+  }
+  return {
+    ok: true,
+    failure: cat.failure ?? null,
+    periodDays: cfg.periodDays,
+    usingDefault: !(cfg.changeRequestTypes && cfg.changeRequestTypes.length),
+    requestTypes: cat.requestTypes.map((r) => ({ ...r, change: effective.has(r.id), standard: (cfg.standardRequestTypes ?? []).includes(r.id) || (cfg.standardRequestTypes ?? []).includes(r.name) })),
+    changeRequestTypes: cfg.changeRequestTypes ?? [],
+    standardRequestTypes: cfg.standardRequestTypes ?? [],
+    exception: cfg.exception ?? null,
+    exceptionTypes,
+    viewers
+  };
+}
+async function saveSettings(deps, v, input) {
+  if (!await v.isAdmin().catch(() => false)) return ADMIN_ONLY;
+  const cat = await loadCatalog(deps, true);
+  if (cat.failure) return { ok: false, sentence: cat.failure, action: "Nothing was saved. Try again in a minute.", errors: [] };
+  const pk = String(input.exceptionProjectKey ?? "").trim().toUpperCase();
+  let types;
+  if (pk && PROJECT_KEY.test(pk)) {
+    const t = await exceptionTypesFor(deps, pk);
+    if (t === "error") return { ok: false, sentence: `Jira did not answer when the app checked project ${pk}.`, action: "Nothing was saved. Try again in a minute.", errors: [] };
+    types = t;
+  }
+  const res = validateSettings(input, cat.requestTypes, types);
+  if (!res.ok) return { ok: false, sentence: "Nothing was saved: fix the fields below.", action: "", errors: res.errors };
+  const cfg = await getConfig(deps);
+  const next = { ...cfg, periodDays: res.value.periodDays, changeRequestTypes: res.value.changeRequestTypes, standardRequestTypes: res.value.standardRequestTypes };
+  if (res.value.exception) next.exception = res.value.exception;
+  else delete next.exception;
+  delete next.issueTypeIds;
+  await deps.store.set(K.config, next);
+  await deps.store.set(K.viewers, { accountIds: res.value.viewers });
+  const n = effectiveChangeTypes(next, cat.requestTypes).length;
+  return {
+    ok: true,
+    sentence: `Settings saved. ${n} request type${n === 1 ? " counts" : "s count"} as changes${next.changeRequestTypes?.length ? "" : ' (default: change-like request types on "[System] Change")'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : "no exception project is set"}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? "" : "s"}. The next scan uses them.`,
+    action: "",
+    errors: []
+  };
+}
 
 // src/scan.ts
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
@@ -615,7 +812,7 @@ function countRows(rows) {
 function countsLine(c) {
   return `${c.total} change${c.total === 1 ? "" : "s"} \xB7 ${c.ghost} ghost \xB7 ${c.noRecord} no approval record`;
 }
-async function call(deps, method, path, body) {
+async function call2(deps, method, path, body) {
   let r = await deps.jira(method, path, body);
   if (r.status === 429) {
     await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
@@ -624,27 +821,12 @@ async function call(deps, method, path, body) {
   return r;
 }
 async function populationIssueTypes(deps, cfg) {
-  if (cfg.issueTypeIds && cfg.issueTypeIds.length) return { ids: cfg.issueTypeIds };
-  const typeIds = /* @__PURE__ */ new Set();
-  for (let start = 0, pages = 0; pages < 20; pages++) {
-    const r = await call(deps, "GET", `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`);
-    if (r.status !== 200) return { ids: [], failure: "The app can't list the service spaces, so the population of changes is unknown." };
-    for (const sd of r.body?.values ?? []) {
-      for (let s2 = 0, p2 = 0; p2 < 20; p2++) {
-        const t = await call(deps, "GET", `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(sd.id))}/requesttype?start=${s2}&limit=100`);
-        if (t.status !== 200) break;
-        for (const rt of t.body?.values ?? []) if (rt?.issueTypeId) typeIds.add(String(rt.issueTypeId));
-        if (t.body?.isLastPage !== false) break;
-        s2 += 100;
-      }
-    }
-    if (r.body?.isLastPage !== false) break;
-    start += 50;
-  }
-  const it = await call(deps, "GET", "/rest/api/3/issuetype");
-  if (it.status !== 200 || !Array.isArray(it.body)) return { ids: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
-  const ids = it.body.filter((t) => typeIds.has(String(t.id)) && /\bchange\b/i.test(String(t.untranslatedName ?? t.name ?? ""))).map((t) => String(t.id)).sort();
-  return { ids };
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
+  const cat = await loadCatalog(deps);
+  if (cat.failure) return { ids: [], failure: cat.failure };
+  const eff = effectiveChangeTypes(cfg, cat.requestTypes);
+  const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
+  return { ids, requestTypeIds: eff.map((r) => r.id) };
 }
 function buildJql(ids, periodDays) {
   const base = `issuetype in (${ids.join(", ")})`;
@@ -663,7 +845,7 @@ function entryFrom(issue, f) {
 async function readChangelog(deps, key) {
   const all = [];
   for (let startAt = 0, pages = 0; pages < 20; pages++) {
-    const r = await call(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
+    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
     if (r.status !== 200 || !Array.isArray(r.body?.values)) return void 0;
     all.push(...r.body.values);
     if (r.body.isLast !== false || r.body.values.length === 0) break;
@@ -675,11 +857,11 @@ async function classifyKey(deps, entry, cfg, scanId) {
   let e;
   if (typeof entry === "string") {
     const f = await discoverFields(deps);
-    const r = await call(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
+    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
     e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
   } else e = entry;
   const [key, rtId, rtName, step, rtPresent] = e;
-  const a = await call(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
+  const a = await call2(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
   const approvals = toApprovalsRead(a.status, a.body, "asApp");
   const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
   const changelog = needsChangelog ? await readChangelog(deps, key) : [];
@@ -725,9 +907,10 @@ async function runScan(deps, opts) {
     const f2 = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || pop.ids.length === 0 || !f2.approvals) {
       s.phase = "failed";
-      s.failure = pop.failure ?? (!f2.approvals ? "This site has no Approvals field, so there is no approval record to read." : "No request type on this site uses a Change issue type.");
+      s.failure = pop.failure ?? (!f2.approvals ? "This site has no Approvals field, so there is no approval record to read." : 'No request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.');
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
       return progressOf(s);
@@ -745,7 +928,7 @@ async function runScan(deps, opts) {
   while (s.phase === "search" && left() > 3e3) {
     const body = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
     if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
-    const r = await call(deps, "POST", "/rest/api/3/search/jql", body);
+    const r = await call2(deps, "POST", "/rest/api/3/search/jql", body);
     if (r.status !== 200) {
       s.phase = "failed";
       s.failure = r.status === 400 ? "The population search was rejected by Jira, so the population of changes is unknown." : "Not measured this time: Jira did not return the population. The schedule retries.";
@@ -753,7 +936,12 @@ async function runScan(deps, opts) {
       deps.log("scan: search failed", { status: r.status });
       break;
     }
-    for (const issue of r.body?.issues ?? []) s.queue.push(entryFrom(issue, f));
+    const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
+    for (const issue of r.body?.issues ?? []) {
+      const e = entryFrom(issue, f);
+      if (keep && e[1] && !keep.has(e[1])) continue;
+      s.queue.push(e);
+    }
     if (s.queue.length >= cfg.maxIssues) {
       s.queue = s.queue.slice(0, cfg.maxIssues);
       s.truncated = true;
@@ -802,8 +990,191 @@ async function loadRows(deps, keys) {
   return rows.filter((r) => want.has(r.key));
 }
 
+// src/loop.ts
+var ANSWERS = {
+  yes: { label: "Yes, this was me", said: "Yes, this was me", status: "ratified" },
+  no: { label: "No, this was not me", said: "No, this was not me", status: "disputed" },
+  rule: { label: "I set up this rule", said: "I set up the rule that approved it", status: "rule" }
+};
+var EXCEPTION_LABEL = "ghost-approval-exception";
+function toPublic(a) {
+  return {
+    answer: a.answer,
+    status: ANSWERS[a.answer].status,
+    by: a.by.displayName || "the credited person",
+    at: a.at,
+    note: a.note,
+    exceptionKey: a.exception.key ?? null,
+    commentWritten: a.comment.step === "done",
+    complete: isComplete(a)
+  };
+}
+var isComplete = (a) => a.comment.step === "done" && (a.answer !== "no" || a.exception.step === "done" && a.exception.linked === true);
+function checkAnswer(row, viewer2, answer, note) {
+  if (!row) return { ok: false, sentence: "This change has not been scanned yet, so there is no question to answer.", action: "Wait for the hourly re-check, then reload." };
+  if (row.verdict !== "GHOST" && row.verdict !== "GHOST_NO_SNAPSHOT") return { ok: false, sentence: "The records for this change agree, so there is nothing to confirm.", action: "No action needed." };
+  if (!viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) {
+    return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
+  }
+  if (answer !== "yes" && answer !== "no" && answer !== "rule") return { ok: false, sentence: "Choose one of the three answers.", action: 'Pick Yes, No, or "I set up this rule".' };
+  const n = note === void 0 || note === null ? "" : String(note);
+  const clean = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (clean.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
+  return { ok: true, answer, note: clean };
+}
+var marker = (a) => `ghost-approval:${a.key}:${a.transitionId}`;
+function adf(paragraphs) {
+  return { type: "doc", version: 1, content: paragraphs.filter(Boolean).map((t) => ({ type: "paragraph", content: [{ type: "text", text: t }] })) };
+}
+function utc(iso) {
+  return iso.replace("T", " ").replace(/:\d\d\.\d+Z$|:\d\dZ$/, " UTC");
+}
+function commentText(a) {
+  const who = a.by.displayName || "The credited person";
+  return [
+    `Ghost Approval: Jira credits ${who} with the approval of this change, but ${who}'s own vote was not recorded as approved. ${who} was asked "Was this you?".`,
+    `Answer: "${ANSWERS[a.answer].said}", ${utc(a.at)}.`,
+    a.note ? `Note from ${who}: "${a.note}"` : "",
+    a.answer === "no" ? a.exception.key ? `Exception work item: ${a.exception.key}.` : a.exception.step === "not_configured" ? "No exception project is set, so no exception item was opened. A Jira admin can choose one in Ghost Approval Settings." : "The exception item could not be opened yet; Ghost Approval retries when the answer is sent again." : "",
+    `Approval transition ${a.transitionId}. [${marker(a)}]`
+  ];
+}
+async function call3(deps, method, path, body) {
+  let r = await deps.jira(method, path, body);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
+    r = await deps.jira(method, path, body);
+  }
+  return r;
+}
+async function writeComment(deps, a) {
+  const m = marker(a);
+  const existing = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment?orderBy=-created&maxResults=100`);
+  if (existing.status === 200) {
+    const found = (existing.body?.comments ?? []).find((c) => JSON.stringify(c?.body ?? "").includes(m));
+    if (found) {
+      a.comment = { step: "done", id: String(found.id) };
+      return;
+    }
+  }
+  const r = await call3(deps, "POST", `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment`, {
+    body: adf(commentText(a)),
+    properties: [{ key: "sd.public.comment", value: { internal: true } }]
+  });
+  if (r.status === 201 || r.status === 200) a.comment = { step: "done", id: String(r.body?.id ?? "") };
+  else {
+    a.comment = { step: "failed" };
+    deps.log("loop: comment not written", { key: a.key, status: r.status });
+  }
+}
+function exceptionSummary(a) {
+  return `Approval exception: ${a.key} credited to ${a.by.displayName || "a person"}, who says it was not them`;
+}
+async function openException(deps, a, cfg) {
+  if (!cfg.exception) {
+    a.exception = { step: "not_configured" };
+    return;
+  }
+  const summary = exceptionSummary(a);
+  if (!a.exception.key) {
+    const jql = `project = "${cfg.exception.projectKey}" AND labels = "${EXCEPTION_LABEL}" ORDER BY created DESC`;
+    const s = await call3(deps, "POST", "/rest/api/3/search/jql", { jql, fields: ["summary"], maxResults: 100 });
+    const hit = s.status === 200 ? (s.body?.issues ?? []).find((i) => i?.fields?.summary === summary) : void 0;
+    if (hit) a.exception = { step: "done", key: String(hit.key), linked: false };
+    else {
+      const labels = [EXCEPTION_LABEL, ...cfg.exceptionLabels ?? []];
+      const r = await call3(deps, "POST", "/rest/api/3/issue", {
+        fields: {
+          project: { key: cfg.exception.projectKey },
+          issuetype: { id: cfg.exception.issueTypeId },
+          summary,
+          labels: [...new Set(labels)],
+          description: adf([
+            `Jira credits ${a.by.displayName || "a person"} with approving ${a.key} (approval transition ${a.transitionId}), but their own vote is not recorded as approved.`,
+            `Asked "Was this you?", they answered "${ANSWERS.no.said}" at ${utc(a.at)}.`,
+            a.note ? `Their note: "${a.note}"` : "",
+            "Opened by Ghost Approval. Record this as a change-approval exception, or document the control that approved it."
+          ])
+        }
+      });
+      if (r.status === 201 && r.body?.key) a.exception = { step: "done", key: String(r.body.key), linked: false };
+      else {
+        a.exception = { step: "failed" };
+        deps.log("loop: exception not created", { key: a.key, status: r.status });
+        return;
+      }
+    }
+  }
+  if (a.exception.key && !a.exception.linked) {
+    const got = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(a.key)}?fields=issuelinks`);
+    const linked = got.status === 200 && (got.body?.fields?.issuelinks ?? []).some((l) => l?.inwardIssue?.key === a.exception.key || l?.outwardIssue?.key === a.exception.key);
+    if (linked) {
+      a.exception.linked = true;
+      return;
+    }
+    const r = await call3(deps, "POST", "/rest/api/3/issueLink", { type: { name: "Relates" }, inwardIssue: { key: a.exception.key }, outwardIssue: { key: a.key } });
+    if (r.status === 201 || r.status === 200) a.exception.linked = true;
+    else deps.log("loop: link not created", { key: a.key, status: r.status });
+  }
+}
+var LOCK_MS = 3e4;
+async function answerGhost(deps, viewer2, issueKey, answer, note) {
+  const key = String(issueKey ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
+  const row = await deps.store.get(K.row(key));
+  const chk = checkAnswer(row, viewer2, answer, note);
+  if (!chk.ok) return chk;
+  const transitionId = row.evidence.approvalTransitionId ?? "unknown";
+  const lock = await deps.store.get(K.answerLock(key));
+  if (lock && lock.until > deps.now()) return { ok: false, sentence: "Your answer is being saved.", action: "Wait a few seconds, then reload." };
+  await deps.store.set(K.answerLock(key), { until: deps.now() + LOCK_MS });
+  try {
+    let a = await deps.store.get(K.answer(key));
+    if (a && a.transitionId === transitionId && a.answer !== chk.answer) {
+      return { ok: false, sentence: `You already answered "${ANSWERS[a.answer].said}" on ${utc(a.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
+    }
+    if (!a || a.transitionId !== transitionId) {
+      const at = new Date(deps.now()).toISOString();
+      a = {
+        key,
+        answer: chk.answer,
+        note: chk.note,
+        by: { accountId: viewer2.accountId, ...row.credited?.displayName ? { displayName: row.credited.displayName } : {} },
+        at,
+        transitionId,
+        verdict: row.verdict,
+        comment: { step: "failed" },
+        exception: { step: chk.answer === "no" ? "failed" : "not_needed" },
+        updatedAt: at
+      };
+      await deps.store.set(K.answer(key), a);
+    }
+    const cfg = await getConfig(deps);
+    if (a.answer === "no" && !(a.exception.step === "done" && a.exception.linked)) await openException(deps, a, cfg);
+    if (a.comment.step !== "done") await writeComment(deps, a);
+    a.updatedAt = new Date(deps.now()).toISOString();
+    await deps.store.set(K.answer(key), a);
+    const pub = toPublic(a);
+    if (isComplete(a)) {
+      return { ok: true, answer: pub, sentence: a.answer === "no" ? `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.` : "Recorded. An internal comment on this change records your answer and its time.", action: "" };
+    }
+    if (a.answer === "no" && a.exception.step === "not_configured") {
+      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception project is set, so no exception item was opened.`, action: "Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again." };
+    }
+    return { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept every write-back yet.", action: "Send the same answer again in a minute; finished steps are not repeated." };
+  } finally {
+    await deps.store.del(K.answerLock(key));
+  }
+}
+async function answersFor(deps, rows) {
+  const all = await deps.store.list(K.answerPrefix);
+  const tr = new Map(rows.map((r) => [r.key, r.evidence.approvalTransitionId ?? "unknown"]));
+  const m = /* @__PURE__ */ new Map();
+  for (const { value } of all) if (value && tr.get(value.key) === value.transitionId) m.set(value.key, toPublic(value));
+  return m;
+}
+
 // src/page.ts
-var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
 async function getViewers(deps) {
   return (await deps.store.get(K.viewers))?.accountIds ?? [];
 }
@@ -817,7 +1188,7 @@ var NOT_ALLOWED = {
   sentence: "You're not on this app's viewer list.",
   action: "Ask a Jira admin to add your account on the Ghost Approval page."
 };
-function toPageRow(r) {
+function toPageRow(r, answer = null) {
   const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === "app" ? "an app account" : "a person")) + (r.credited.accountType === "app" ? " (app)" : "") : "\u2014";
   const vote = r.recordedVote === null ? "\u2014" : r.recordedVote === "absent" ? "no vote recorded" : r.recordedVote === "not-visible" ? "not visible on this read" : `${r.recordedVote}${r.voteSource === "snapshot" ? " (approval-time snapshot)" : ""}`;
   return {
@@ -830,7 +1201,8 @@ function toPageRow(r) {
     sentence: r.sentence,
     action: r.action,
     requestType: r.requestTypeName ?? r.evidence.requestType ?? "\u2014",
-    scannedAt: r.scannedAt
+    scannedAt: r.scannedAt,
+    answer
   };
 }
 function sortRows(rows) {
@@ -843,17 +1215,22 @@ async function pageData(deps, v) {
   const state = await deps.store.get(K.scanState);
   const rows = await loadRows(deps, ledger?.keys);
   const counts = countRows(rows);
+  const answers = await answersFor(deps, rows);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
   health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
+  const schedule = await deps.store.get(K.schedule) ?? null;
   const cfg = await getConfig(deps);
   return {
     allowed: true,
     admin: acc.admin,
     countsLine: ledger ? countsLine(counts) : "No scan yet.",
     counts,
-    rows: sortRows(rows.map(toPageRow)),
+    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null))),
+    answered: { ratified: [...answers.values()].filter((a) => a.status === "ratified").length, disputed: [...answers.values()].filter((a) => a.status === "disputed").length, rule: [...answers.values()].filter((a) => a.status === "rule").length },
     health,
     scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
+    schedule,
+    mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],
     config: { periodDays: cfg.periodDays },
     viewers: acc.admin ? await getViewers(deps) : []
   };
@@ -887,27 +1264,87 @@ async function panelData(deps, v, issueKey) {
   const isCredited = !!row?.credited && !!v.accountId && row.credited.accountId === v.accountId;
   if (!acc.allowed && !isCredited) return { show: false, sentence: "Ghost Approval results are shown to the people on its viewer list." };
   if (!row) return { show: true, sentence: "Not scanned yet. The hourly re-check will classify this change if it is in the population." };
-  const pr = toPageRow(row);
+  const stored = await deps.store.get(K.answer(issueKey));
+  const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
+  const pr = toPageRow(row, answer);
   const askYou = isCredited && pr.red;
   return {
     show: true,
     row: pr,
-    wasThisYou: askYou ? { question: "Jira credits you with this approval. Was this you?", note: "Answering here is coming next; for now, tell your change manager." } : null
+    wasThisYou: askYou ? {
+      question: "Jira credits you with this approval, but your own vote is not recorded as approved. Was this you?",
+      options: Object.keys(ANSWERS).map((k) => ({ value: k, label: ANSWERS[k].label })),
+      answered: answer
+    } : null
+  };
+}
+function isoOf(d) {
+  if (!d) return null;
+  if (Number.isFinite(d.epochMillis)) return new Date(d.epochMillis).toISOString();
+  const t = Date.parse(String(d.iso8601 ?? ""));
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+async function rowDetail(deps, v, key) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const k = String(key ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(k)) return { ok: false, sentence: "That is not a work item key.", action: "Open a change from the list." };
+  const row = await deps.store.get(K.row(k));
+  if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
+  const stored = await deps.store.get(K.answer(k));
+  const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
+  const snap = (await snapshotsFor(deps, k)).find((s) => s.changelogId === row.evidence.approvalTransitionId) ?? null;
+  const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
+  return {
+    ok: true,
+    row: toPageRow(row, answer),
+    detail: {
+      transitionId: row.evidence.approvalTransitionId ?? null,
+      // Event time of the approval transition (≈ History created, measured 0.8–2.7 s later in spike 1).
+      transitionAt: snap?.at ?? null,
+      statusFrom: snap?.statusFrom ?? null,
+      statusTo: snap?.statusTo ?? null,
+      stepName: step?.name ?? null,
+      finalDecision: step?.finalDecision ?? null,
+      stepCompletedAt: isoOf(step?.completedDate),
+      approverCount: step ? step.approvers.length : null,
+      votedCount: step ? step.approvers.filter((a) => a.approverDecision !== "pending").length : null,
+      snapshotAt: snap?.storedAt ?? null,
+      voteSource: row.voteSource,
+      notes: row.evidence.notes,
+      raw: row
+    }
   };
 }
 
 // src/mcp.ts
-async function classifyApproval(deps, payload, context) {
+async function logCall(deps, e) {
   try {
-    const caller = context?.principal?.accountId ?? payload?.context?.principal?.accountId;
-    const key = String(payload?.issueKey ?? "").trim().toUpperCase();
+    const cur = await deps.store.get(K.mcpLog) ?? { calls: [] };
+    cur.calls = [e, ...cur.calls].slice(0, 20);
+    await deps.store.set(K.mcpLog, cur);
+  } catch {
+    deps.log("mcp: log not written");
+  }
+}
+async function classifyApproval(deps, payload, context) {
+  const caller = context?.principal?.accountId ?? payload?.context?.principal?.accountId;
+  const key = String(payload?.issueKey ?? "").trim().toUpperCase();
+  const at = new Date(deps.now()).toISOString();
+  const short = typeof caller === "string" ? caller.slice(0, 12) : "none";
+  try {
     const cfg = await getConfig(deps);
     const ledger = await deps.store.get(K.ledger);
     const projects = cfg.mcpProjects ?? [...new Set((ledger?.keys ?? []).map((k) => k.split("-")[0]))];
     const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers: await getViewers(deps) });
-    if (!g.ok) return `Refused: ${g.sentence} ${g.action}`;
+    if (!g.ok) {
+      await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
+      return `Refused: ${g.sentence} ${g.action}`;
+    }
     const row = await deps.store.get(K.row(key)) ?? await classifyKey(deps, key, cfg);
-    const p = toPageRow(row);
+    const ans = (await answersFor(deps, [row])).get(key) ?? null;
+    const p = toPageRow(row, ans);
+    await logCall(deps, { at, caller: short, key, outcome: `answered:${p.verdict}` });
     return JSON.stringify({
       key: p.key,
       verdict: p.verdict,
@@ -918,10 +1355,12 @@ async function classifyApproval(deps, payload, context) {
       action: p.action,
       requestType: p.requestType,
       scannedAt: p.scannedAt,
+      wasThisYou: ans ? { status: ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
       evidence: row.evidence
     });
   } catch {
     deps.log("mcp: unmapped failure");
+    await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: "not_measured" });
     return "Not measured: the tool could not read this change right now. Ask again in a minute.";
   }
 }
@@ -945,9 +1384,13 @@ page.define("getPage", (req) => safe("getPage", () => pageData(forgeDeps, viewer
 page.define("scanNow", (req) => safe("scanNow", () => scanNow(forgeDeps, viewer(req.context), req.payload?.force === true)));
 page.define("setViewers", (req) => safe("setViewers", () => setViewers(forgeDeps, viewer(req.context), req.payload?.accountIds)));
 page.define("setPeriod", (req) => safe("setPeriod", () => setPeriod(forgeDeps, viewer(req.context), req.payload?.periodDays)));
+page.define("getSettings", (req) => safe("getSettings", () => getSettings(forgeDeps, viewer(req.context))));
+page.define("saveSettings", (req) => safe("saveSettings", () => saveSettings(forgeDeps, viewer(req.context), req.payload ?? {})));
+page.define("getRow", (req) => safe("getRow", () => rowDetail(forgeDeps, viewer(req.context), req.payload?.key)));
 var pageResolver = page.getDefinitions();
 var panel = new Resolver();
 panel.define("getPanel", (req) => safe("getPanel", () => panelData(forgeDeps, viewer(req.context), req.context?.extension?.issue?.key)));
+panel.define("answer", (req) => safe("answer", () => answerGhost(forgeDeps, { accountId: req.context?.accountId }, req.context?.extension?.issue?.key, req.payload?.answer, req.payload?.note)));
 var panelResolver = panel.getDefinitions();
 async function onIssueUpdated(event) {
   const r = await handleUpdated(event, forgeDeps);
@@ -956,9 +1399,19 @@ async function onIssueUpdated(event) {
   }
 }
 async function onSchedule() {
+  const start = new Date(forgeDeps.now()).toISOString();
   await safe("schedule", async () => {
-    let p = await runScan(forgeDeps, { budgetMs: 8e5, force: false });
-    forgeDeps.log("schedule: scan", p);
+    const h = await forgeDeps.store.get(K.schedule) ?? { runs: 0 };
+    h.runs += 1;
+    h.lastStartAt = start;
+    h.firstRunAt = h.firstRunAt ?? start;
+    h.recent = [start, ...h.recent ?? []].slice(0, 24);
+    await forgeDeps.store.set(K.schedule, h);
+    const p = await runScan(forgeDeps, { budgetMs: 8e5, force: false });
+    h.lastEndAt = new Date(forgeDeps.now()).toISOString();
+    h.last = { phase: p.phase, done: p.done, total: p.total };
+    await forgeDeps.store.set(K.schedule, h);
+    forgeDeps.log("schedule: run", { run: h.runs, start, end: h.lastEndAt, phase: p.phase, done: p.done, total: p.total });
     return p;
   });
 }

@@ -259,3 +259,10 @@ textarea{resize:vertical;min-height:64px}
  .set .row2{grid-template-columns:1fr}
 }
 .pad-panel{padding:8px 4px}
+
+/* ---------- D4: collapsed summary rows under the exceptions (one per other verdict) ---------- */
+button.lr.sum{display:flex;gap:14px;align-items:center;width:100%;text-align:left;font:inherit;color:var(--ink);border:0;border-top:1px solid var(--rule);background:var(--page)}
+button.lr.sum .sent{margin:0;flex:1;min-width:0;font-size:13.5px;color:var(--ink2)}
+button.lr.sum b{font:500 12.5px/1 "Plex Mono",monospace;color:var(--mut);white-space:nowrap}
+button.lr.sum:hover b{color:var(--ink)}
+.grp .lr:not(.sum){padding-left:28px}

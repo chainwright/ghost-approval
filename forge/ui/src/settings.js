@@ -21,7 +21,7 @@ export async function settingsView(root, onSaved) {
   let msg = null, saving = false;
   const errs = (f) => (msg && msg.errors ? msg.errors.filter((e) => e.field === f) : []).map((e) => h('p', { class: 'err', role: 'alert' }, e.sentence));
   const toggle = (list, id, on) => { const i = list.indexOf(id); if (on && i < 0) list.push(id); if (!on && i >= 0) list.splice(i, 1); };
-  const isChange = (r) => (form.changeRequestTypes.length ? form.changeRequestTypes.includes(r.id) : r.systemChange);
+  const isChange = (r) => (form.changeRequestTypes.length ? form.changeRequestTypes.includes(r.id) : (r.systemChange && r.changeLike));
 
   function render() {
     const rt = s.requestTypes || [];
@@ -42,10 +42,10 @@ export async function settingsView(root, onSaved) {
       h('input', { id: 'periodDays', type: 'text', inputmode: 'numeric', value: form.periodDays, oninput: (e) => { form.periodDays = e.target.value; } }),
       errs('periodDays')),
     h('fieldset', null, h('legend', null, 'Request types that are changes'),
-      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: every request type on the "[System] Change" issue type. Tick types to choose your own list; an HR "Change request" type counts only if you tick it.' : 'Only the ticked request types are scanned.'),
+      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: request types on the "[System] Change" issue type whose name reads like a change (change, deploy, release). Laptop operations or an HR "Change request" type count only if you tick them.' : 'Only the ticked request types are scanned.'),
       h('div', { class: 'checks' }, rt.map((r) => h('label', null,
         h('input', { type: 'checkbox', checked: isChange(r), onchange: (e) => {
-          if (!form.changeRequestTypes.length) form.changeRequestTypes = rt.filter((x) => x.systemChange).map((x) => x.id);
+          if (!form.changeRequestTypes.length) form.changeRequestTypes = rt.filter((x) => x.systemChange && x.changeLike).map((x) => x.id);
           toggle(form.changeRequestTypes, r.id, e.target.checked); render();
         } }),
         h('span', null, `${r.projectKey} · ${r.name} `, h('small', null, r.issueTypeName || `issue type ${r.issueTypeId}`))))),

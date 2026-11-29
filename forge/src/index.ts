@@ -5,7 +5,10 @@ const Resolver: typeof ResolverModule = (ResolverModule as any).default ?? Resol
 import { forgeDeps, viewerIsAdmin } from './forge.ts';
 import { handleUpdated } from './snapshot.ts';
 import { classifyKey, getConfig, runScan } from './scan.ts';
-import { pageData, panelData, scanNow, setPeriod, setViewers, type Viewer } from './page.ts';
+import { pageData, panelData, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
+import { getSettings, saveSettings } from './settings.ts';
+import { answerGhost } from './loop.ts';
+import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
 
 const GENERIC = { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
@@ -26,10 +29,14 @@ page.define('getPage', (req) => safe('getPage', () => pageData(forgeDeps, viewer
 page.define('scanNow', (req) => safe('scanNow', () => scanNow(forgeDeps, viewer(req.context), (req.payload as any)?.force === true)));
 page.define('setViewers', (req) => safe('setViewers', () => setViewers(forgeDeps, viewer(req.context), (req.payload as any)?.accountIds)));
 page.define('setPeriod', (req) => safe('setPeriod', () => setPeriod(forgeDeps, viewer(req.context), (req.payload as any)?.periodDays)));
+page.define('getSettings', (req) => safe('getSettings', () => getSettings(forgeDeps, viewer(req.context))));
+page.define('saveSettings', (req) => safe('saveSettings', () => saveSettings(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
+page.define('getRow', (req) => safe('getRow', () => rowDetail(forgeDeps, viewer(req.context), (req.payload as any)?.key)));
 export const pageResolver = page.getDefinitions();
 
 const panel = new Resolver();
 panel.define('getPanel', (req) => safe('getPanel', () => panelData(forgeDeps, viewer(req.context), (req.context as any)?.extension?.issue?.key)));
+panel.define('answer', (req) => safe('answer', () => answerGhost(forgeDeps, { accountId: (req.context as any)?.accountId }, (req.context as any)?.extension?.issue?.key, (req.payload as any)?.answer, (req.payload as any)?.note)));
 export const panelResolver = panel.getDefinitions();
 
 /** avi:jira:updated:issue → snapshot; on a stored snapshot, re-classify that change right away (fast path). */
@@ -40,11 +47,19 @@ export async function onIssueUpdated(event: any): Promise<void> {
   }
 }
 
-/** Hourly: re-check every row of the population (a lost trigger never leaves a green row). */
+/** Hourly: re-check every row of the population (a lost trigger never leaves a green row). Each run is recorded. */
 export async function onSchedule(): Promise<void> {
+  const start = new Date(forgeDeps.now()).toISOString();
   await safe('schedule', async () => {
-    let p = await runScan(forgeDeps, { budgetMs: 800_000, force: false });
-    forgeDeps.log('schedule: scan', p);
+    const h = (await forgeDeps.store.get<ScheduleHealth>(K.schedule)) ?? { runs: 0 };
+    h.runs += 1; h.lastStartAt = start; h.firstRunAt = h.firstRunAt ?? start;
+    h.recent = [start, ...(h.recent ?? [])].slice(0, 24);
+    await forgeDeps.store.set(K.schedule, h);
+    const p = await runScan(forgeDeps, { budgetMs: 800_000, force: false });
+    h.lastEndAt = new Date(forgeDeps.now()).toISOString();
+    h.last = { phase: p.phase, done: p.done, total: p.total };
+    await forgeDeps.store.set(K.schedule, h);
+    forgeDeps.log('schedule: run', { run: h.runs, start, end: h.lastEndAt, phase: p.phase, done: p.done, total: p.total });
     return p;
   });
 }

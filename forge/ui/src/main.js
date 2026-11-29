@@ -13,7 +13,7 @@ import { blocked, failure, empty } from './states.js';
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'ALL', limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '' };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '' };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
@@ -48,6 +48,8 @@ async function pageApp(ctx, live) {
     live, scan, open, settings: goSettings,
     filter: (v) => { st.filter = v; st.limit = 60; render(); },
     more: () => { st.limit += 120; render(); },
+    toggleGroup: (v) => { st.open[v] = !st.open[v]; render(false); },
+    moreGroup: (v) => { st.openLimit[v] = (st.openLimit[v] || 60) + 120; render(false); },
     toggleRaw: () => { st.raw = !st.raw; render(false); },
     toggleAsk: () => { st.ask = !st.ask; render(false); const t = root.querySelector('#asktext'); t && t.focus(); },
   };

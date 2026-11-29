@@ -7,6 +7,7 @@ import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
+import { effectiveChangeTypes, loadCatalog } from './settings.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL,
   type ChangelogEntry, type Row, type StepType, type VerdictClass,
@@ -15,10 +16,16 @@ import {
 export interface ScanConfig {
   /** null = all time. */
   periodDays: number | null;
-  /** Admin override of the population issue types; default = request-type issue types named like "Change". */
+  /** Legacy override of the population issue types (D3). Settings replaces it with changeRequestTypes. */
   issueTypeIds?: string[];
+  /** JSM request type ids the admin chose as Change types. Empty = every request type on "[System] Change". */
+  changeRequestTypes?: string[];
   /** Request type ids or names the admin marks as standard (pre-approved) changes. */
   standardRequestTypes?: string[];
+  /** Where "No, this was not me" opens an exception work item (asApp). Unset = no item, the answer is still stored. */
+  exception?: { projectKey: string; issueTypeId: string; issueTypeName?: string };
+  /** Extra labels on exception items (our site adds ghost-approval-demo). */
+  exceptionLabels?: string[];
   maxIssues: number;
   /** Projects the rovo:mcp tool may answer for; default = projects in the last scan. */
   mcpProjects?: string[];
@@ -34,6 +41,8 @@ export interface ScanState {
   phase: 'search' | 'classify' | 'done' | 'failed';
   jql: string;
   issueTypeIds: string[];
+  /** When the admin chose request types: only changes of these request types (or with no request type) are kept. */
+  requestTypeIds?: string[];
   nextPageToken?: string;
   queue: QueueEntry[];
   cursor: number;
@@ -89,31 +98,15 @@ async function call(deps: Deps, method: 'GET' | 'POST', path: string, body?: unk
   return r;
 }
 
-/** Issue types of all JSM request types, kept when the type is a Change type (D1 §9.5; HR "Change request" included). */
-export async function populationIssueTypes(deps: Deps, cfg: ScanConfig): Promise<{ ids: string[]; failure?: string }> {
-  if (cfg.issueTypeIds && cfg.issueTypeIds.length) return { ids: cfg.issueTypeIds };
-  const typeIds = new Set<string>();
-  for (let start = 0, pages = 0; pages < 20; pages++) {
-    const r = await call(deps, 'GET', `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`);
-    if (r.status !== 200) return { ids: [], failure: "The app can't list the service spaces, so the population of changes is unknown." };
-    for (const sd of r.body?.values ?? []) {
-      for (let s2 = 0, p2 = 0; p2 < 20; p2++) {
-        const t = await call(deps, 'GET', `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(sd.id))}/requesttype?start=${s2}&limit=100`);
-        if (t.status !== 200) break;
-        for (const rt of t.body?.values ?? []) if (rt?.issueTypeId) typeIds.add(String(rt.issueTypeId));
-        if (t.body?.isLastPage !== false) break;
-        s2 += 100;
-      }
-    }
-    if (r.body?.isLastPage !== false) break;
-    start += 50;
-  }
-  const it = await call(deps, 'GET', '/rest/api/3/issuetype');
-  if (it.status !== 200 || !Array.isArray(it.body)) return { ids: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
-  const ids = it.body
-    .filter((t: any) => typeIds.has(String(t.id)) && /\bchange\b/i.test(String(t.untranslatedName ?? t.name ?? '')))
-    .map((t: any) => String(t.id)).sort();
-  return { ids };
+/** Population from the request-type choice (Settings), else change-like request types on "[System] Change" (D4). */
+export async function populationIssueTypes(deps: Deps, cfg: ScanConfig): Promise<{ ids: string[]; requestTypeIds?: string[]; failure?: string }> {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
+  const cat = await loadCatalog(deps);
+  if (cat.failure) return { ids: [], failure: cat.failure };
+  const eff = effectiveChangeTypes(cfg, cat.requestTypes);
+  const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
+  // Both the admin's choice and the default filter by request type (changes with no request type are always kept).
+  return { ids, requestTypeIds: eff.map((r) => r.id) };
 }
 
 export function buildJql(ids: string[], periodDays: number | null): string {
@@ -204,9 +197,10 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     const f = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0 };
+    if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || pop.ids.length === 0 || !f.approvals) {
       s.phase = 'failed';
-      s.failure = pop.failure ?? (!f.approvals ? 'This site has no Approvals field, so there is no approval record to read.' : 'No request type on this site uses a Change issue type.');
+      s.failure = pop.failure ?? (!f.approvals ? 'This site has no Approvals field, so there is no approval record to read.' : 'No request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.');
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
       return progressOf(s);
@@ -231,7 +225,12 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
       deps.log('scan: search failed', { status: r.status });
       break;
     }
-    for (const issue of r.body?.issues ?? []) s.queue.push(entryFrom(issue, f));
+    const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
+    for (const issue of r.body?.issues ?? []) {
+      const e = entryFrom(issue, f);
+      if (keep && e[1] && !keep.has(e[1])) continue; // another request type on the same issue type (e.g. laptop ops)
+      s.queue.push(e);
+    }
     if (s.queue.length >= cfg.maxIssues) { s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true; }
     if (!r.body?.nextPageToken || r.body?.isLast === true || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
     else s.nextPageToken = String(r.body.nextPageToken);

@@ -1,6 +1,6 @@
 {
   "name": "ghost-approval-forge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Forge shell for Ghost Approval: trigger snapshot, scheduled re-check, population scan, global page, issue panel, rovo:mcp tool. Classification is done by ../core (pure).",
   "type": "module",
