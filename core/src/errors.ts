@@ -74,8 +74,10 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   approver_list_filtered: { sentence: (v) => `This read shows only the approvers who decided, and it is not known whether the step uses approver groups, so ${v.name}'s vote can't be confirmed.`, action: () => 'Set the step type for this request type, or wait for the next approval-time snapshot.' },
   transition_not_found: { sentence: () => 'The approval step is approved, but no status change in History lines up with the approval time.', action: () => 'Open the change History and check who moved it out of the approval status.' },
   step_not_in_reread: { sentence: () => 'The approval step from the approval-time snapshot is missing from the current approvals record.', action: () => 'Review this change by hand; the approvals record may have been reset.' },
-  step_pending: { sentence: () => 'The approval step is still pending, so there is no approval to attribute yet.', action: RECHECK },
-  step_declined: { sentence: () => 'The approval step was declined, so there is no approval to attribute.', action: () => 'No action needed unless the change went ahead anyway.' },
+  // D7 (build-r1 P0 10, seat 13 hidden target): copy only, no new rule (seat 17 F7: scope creep). The app does not read
+  // History for an undecided step, so it tells the auditor what to check instead of "nothing to do".
+  step_pending: { sentence: () => 'The approval step is still pending, so there is no approval to attribute yet.', action: () => 'If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again.' },
+  step_declined: { sentence: () => 'The approval step was declined, so there is no approval to attribute.', action: () => 'If the change went ahead anyway (its History shows a move out of the approval status), test it as a change-approval exception. Otherwise no action is needed.' },
   approvals_not_read: { sentence: () => 'The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.', action: RECHECK },
   changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },

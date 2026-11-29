@@ -17,4 +17,6 @@ export const K = {
   answerPrefix: 'ans:',
   row: (key: string) => `row:${key}`,
   rowPrefix: 'row:',
+  freezeIndex: 'frz-index',      // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
+  freezeChunk: (id: string, i: number) => `frz:${id}:${i}`, // D7: frozen rows, 400 per value (KVS value limit)
 } as const;

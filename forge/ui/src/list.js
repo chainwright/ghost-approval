@@ -3,6 +3,7 @@ import { h, timeLocal, plural } from './dom.js';
 import { flap, flipIn } from './flap.js';
 import { ORDER, meta, isGhost, tag, answerLine, voteLabel } from './verdict.js';
 import { banner } from './states.js';
+import { periodBar, populationNotes, freezeBox, periodLabel } from './audit.js';
 
 const PAGE = 60;
 
@@ -133,16 +134,19 @@ function page(d, st, act, c, listEl) {
   const chip = (v, n, text, dot) => h('button', { class: 'chip', 'aria-pressed': String(st.filter === v), onclick: () => act.filter(v) },
     dot !== undefined ? h('i', { class: dot, 'aria-hidden': 'true' }) : null, text, ' ', h('b', null, String(n)));
   return h('div', null,
-    h('div', { class: 'over' }, `Change approvals · ${d.config && d.config.periodDays ? 'last ' + d.config.periodDays + ' days' : 'all time'} · ${plural(c.total, 'change')} checked`),
+    h('div', { class: 'over' }, `Change approvals · ${d.period ? `${d.period.label} (${d.period.from} – ${d.period.to}, by approval date)` : periodLabel(d)} · ${plural(c.total, 'change')}`),
+    periodBar(d, st, act),
     hero(d),
     // D6 (hound B1): the old lede claimed the vote never existed; the rows show it as pending. Said as the records say it.
     h('p', { class: 'lede' }, 'A ghost: Jira credits a person with the approval, but that person’s own vote is not recorded as approved. In audit terms, the approval is not attributable to the approver of record.'),
     h('div', { class: 'meta' }, [last ? `last checked ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} confirmed (self-attested) · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
+    populationNotes(d),
     act.liveNote ? h('div', { class: 'msg ok', role: 'status' }, act.liveNote) : null,
     act.busy ? h('div', { class: 'msg', role: 'status' }, act.busy) : null,
     act.note ? h('div', { class: 'msg warn', role: 'status' }, act.note) : null,
     banner(d, act),
-    c.ghost === 0 && c.total > 0 ? reproduceCard(d, act) : null,
+    c.ghost === 0 && c.total > 0 && !d.period ? reproduceCard(d, act) : null,
+    freezeBox(d, st, act),
     h('div', { class: 'filters', role: 'group', 'aria-label': 'Filter by verdict' },
       chip('EXCEPTIONS', EXCEPTIONS.reduce((n, v) => n + ((c.byVerdict && c.byVerdict[v]) || 0), 0), 'Exceptions'),
       chip('ALL', c.total, 'All'),

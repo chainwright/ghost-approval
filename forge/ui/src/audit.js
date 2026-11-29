@@ -1,0 +1,137 @@
+// D7 (build-r1 P0 4): the auditor's population. A period picker on the approval-completed date, "Freeze this population"
+// (JQL, request types in plain words, count, scan time, SHA-256 fingerprint), a read-only frozen view with what changed
+// since, and a one-click CSV / JSON download of the frozen rows. Shown to everyone who may open the page (admins and the
+// viewer list, e.g. an auditor as a Jira Guest). No live export: only a frozen population leaves the page.
+import { h, dateTimeLocal, plural, copyText } from './dom.js';
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** Quarter choices: this quarter and the five before it, from the viewer's clock. */
+export function quarterOptions(now = new Date()) {
+  let y = now.getUTCFullYear(), q = Math.floor(now.getUTCMonth() / 3) + 1;
+  const out = [];
+  for (let i = 0; i < 6; i++) {
+    out.push({ value: `${y}-Q${q}`, text: `Q${q} ${y}${i === 0 ? ' (this quarter)' : i === 1 ? ' (last quarter)' : ''}` });
+    q -= 1; if (q === 0) { q = 4; y -= 1; }
+  }
+  return out;
+}
+
+export function periodLabel(d) {
+  return d.period ? d.period.label : 'all dates';
+}
+
+export function periodBar(d, st, act) {
+  const sel = st.periodSel || '';
+  const select = h('select', { id: 'per', class: 'sel', 'aria-label': 'Period', onchange: (e) => act.pickPeriod(e.target.value) },
+    h('option', { value: '' }, 'All dates'),
+    quarterOptions().map((o) => h('option', { value: o.value }, o.text)),
+    h('option', { value: 'custom' }, 'Custom range…'));
+  select.value = sel;
+  const from = h('input', { type: 'date', id: 'pfrom', class: 'date', 'aria-label': 'First day', value: st.customFrom || '' });
+  const to = h('input', { type: 'date', id: 'pto', class: 'date', 'aria-label': 'Last day', value: st.customTo || '' });
+  return h('div', { class: 'period', role: 'group', 'aria-label': 'Period' },
+    h('label', { for: 'per', class: 'plab' }, 'Period'),
+    select,
+    sel === 'custom' ? [from, h('span', { class: 'plab' }, 'to'), to,
+      h('button', { class: 'btn sm', onclick: () => act.customPeriod(from.value, to.value) }, 'Apply')] : null,
+    h('span', { class: 'pnote' }, 'by the date the approval step was decided (UTC)'));
+}
+
+/** Plain-words lines under the hero: period basis, request-type filter, truncation. */
+export function populationNotes(d) {
+  const p = d.period;
+  return [
+    d.periodError ? h('div', { class: 'msg warn', role: 'status' }, d.periodError, ' Showing all dates.') : null,
+    d.truncated ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, `Truncated at ${d.truncated.at} changes. `), 'The scan stopped there, so this population is incomplete. A Jira admin can narrow the request types or the scan period in Settings.') : null,
+    h('p', { class: 'meta pop' }, h('b', null, 'Population: '), d.population || '',
+      p ? ` ${p.basis}${p.byCreated ? ` ${plural(p.byCreated, 'change')} here ${p.byCreated === 1 ? 'is' : 'are'} placed by created date.` : ''}${p.undated ? ` ${plural(p.undated, 'change')} of the scan ${p.undated === 1 ? 'has' : 'have'} no date and ${p.undated === 1 ? 'is' : 'are'} outside every period.` : ''}` : ''),
+  ];
+}
+
+const short = (fp) => (fp ? fp.slice(0, 12) + '…' : '');
+
+function changedLine(n) {
+  return n === 0 ? 'unchanged on the latest scan' : `changed since freeze: ${plural(n, 'row')}`;
+}
+
+/** The "Auditor population" box on the list page. */
+export function freezeBox(d, st, act) {
+  const fz = d.frozen || { freezes: [], latest: null };
+  const L = fz.latest;
+  const total = d.counts ? d.counts.total : 0;
+  return h('section', { class: 'fbox', 'aria-labelledby': 'fboxh' },
+    h('div', { class: 'fhead' },
+      h('h2', { id: 'fboxh', class: 'fh' }, 'Auditor population'),
+      h('button', { class: 'btn pri', onclick: act.freeze, disabled: !!st.freezing || total === 0 }, st.freezing ? 'Freezing…' : `Freeze this population (${periodLabel(d)}, ${plural(total, 'change')})`)),
+    h('p', { class: 'fp' }, 'A freeze keeps these rows exactly as they are now, with the JQL, the request types, the count, the scan time and a SHA-256 fingerprint. Later scans never change it. Only a frozen population can be downloaded.'),
+    L ? h('div', { class: 'flast' },
+      h('span', null, h('b', null, `Frozen: ${L.period ? L.period.label : 'all dates'} · ${plural(L.count, 'change')}`), ` · ${dateTimeLocal(L.frozenAt)} · SHA-256 `, h('code', { class: 'mono' }, short(L.fingerprint)), ' · ',
+        h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed))),
+      L.changed ? h('ul', { class: 'diff' }, L.items.map((it) => h('li', null, diffText(it))), L.changed > L.items.length ? h('li', null, `… ${L.changed - L.items.length} more in the frozen view`) : null) : null,
+      h('div', { class: 'acts' },
+        h('button', { class: 'btn', onclick: () => act.openFreeze(L.id) }, 'Open frozen view'),
+        h('button', { class: 'btn', onclick: () => act.exportFz(L.id, 'csv') }, 'Download CSV'),
+        h('button', { class: 'btn q', onclick: () => act.exportFz(L.id, 'json') }, 'JSON'))) : null,
+    fz.freezes.length > 1 ? h('details', { class: 'fold' }, h('summary', null, `Earlier freezes (${fz.freezes.length - 1})`),
+      fz.freezes.slice(1).map((m) => h('div', { class: 'fold-row' },
+        h('span', null, `${m.period ? m.period.label : 'all dates'} · ${plural(m.count, 'change')} · ${dateTimeLocal(m.frozenAt)} · `, h('code', { class: 'mono' }, short(m.fingerprint))),
+        h('button', { class: 'linkbtn', onclick: () => act.openFreeze(m.id) }, 'open'), ' ',
+        h('button', { class: 'linkbtn', onclick: () => act.exportFz(m.id, 'csv') }, 'CSV')))) : null,
+    st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
+    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The CSV is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the CSV instead')) : null);
+}
+
+export function diffText(it) {
+  if (it.kind === 'added') return `${it.key}: in the period now, not in the freeze`;
+  if (it.kind === 'removed') return `${it.key}: in the freeze, not on the latest scan for this period`;
+  return `${it.key}: ` + it.changes.map((c) => `${c.field} ${c.from || '—'} → ${c.to || '—'}`).join('; ');
+}
+
+/** Read-only frozen view: header facts, what changed since, the frozen rows. No scan, no ask, no links into live data. */
+export function frozenView(r, st, act) {
+  const m = r.freeze;
+  const fact = (k, v) => h('div', { class: 'fact' }, h('dt', null, k), h('dd', null, v));
+  return h('div', { class: 'frozen' },
+    h('div', { class: 'over' }, `Frozen population · read-only · ${m.period ? m.period.label : 'all dates'}`),
+    h('h1', { class: 'fzh disp' }, `${plural(m.count, 'change')} frozen`),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn pri', onclick: () => act.exportFz(m.id, 'csv') }, 'Download CSV'),
+      h('button', { class: 'btn', onclick: () => act.exportFz(m.id, 'json') }, 'Download JSON')),
+    st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
+    h('dl', { class: 'facts' },
+      fact('Fingerprint (SHA-256)', h('code', { class: 'mono fpfull' }, m.fingerprint)),
+      fact('How to recompute', m.method),
+      fact('Period', m.period ? `${m.period.label}: ${m.period.from} to ${m.period.to}, inclusive, UTC` : 'all dates'),
+      fact('Period basis', m.basis),
+      fact('Population', m.population),
+      fact('JQL', h('code', { class: 'mono' }, m.jql)),
+      fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
+      fact('Scan', `${m.scanId} · finished ${dateTimeLocal(m.scanFinishedAt)}`),
+      fact('Frozen', `${dateTimeLocal(m.frozenAt)} by account ${m.frozenBy} · build ${m.build}`)),
+    h('h2', { class: 'fh2' }, r.sinceFreeze.changed ? `Changed since freeze: ${plural(r.sinceFreeze.changed, 'row')}` : 'Unchanged on the latest scan'),
+    r.sinceFreeze.changed ? h('ul', { class: 'diff' }, r.sinceFreeze.items.map((it) => h('li', null, diffText(it))), r.sinceFreeze.changed > r.sinceFreeze.items.length ? h('li', null, `… ${r.sinceFreeze.changed - r.sinceFreeze.items.length} more`) : null)
+      : h('p', { class: 'fp' }, 'Every frozen row reads the same on the latest scan for this period.'),
+    h('div', { class: 'ft', role: 'table', 'aria-label': `Frozen rows: ${m.count}` },
+      h('div', { class: 'ftr fth', role: 'row' }, ['Key', 'Verdict', 'Jira credits', 'Vote recorded', 'Approval completed (UTC)', 'Answer (self-attested)'].map((t) => h('span', { role: 'columnheader' }, t))),
+      r.rows.slice(0, st.fzLimit || 200).map((x) => h('div', { class: 'ftr', role: 'row' },
+        h('span', { role: 'cell', class: 'mono' }, x.key), h('span', { role: 'cell' }, x.verdict), h('span', { role: 'cell' }, x.credited),
+        h('span', { role: 'cell' }, x.recordedVote), h('span', { role: 'cell', class: 'mono' }, x.completedDate ? x.completedDate.replace('T', ' ').slice(0, 19) : (x.created ? `— (created ${x.created.slice(0, 10)})` : '—')),
+        h('span', { role: 'cell' }, x.answer ? `${x.answer}${x.exceptionKey ? ' → ' + x.exceptionKey : ''}` : ''))),
+      r.rows.length > (st.fzLimit || 200) ? h('div', { class: 'more' }, h('button', { onclick: act.fzMore }, `Show more · ${r.rows.length - (st.fzLimit || 200)} not shown (all rows are in the CSV)`)) : null));
+}
+
+/** One click: the browser saves the file. Returns false if the iframe refused it. */
+export function download(filename, mime, content) {
+  try {
+    const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: filename, class: 'sr' }, filename);
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 2000);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}

@@ -11,6 +11,8 @@ import { SEVERITY, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
 import { ANSWERS, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
+import { filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS } from './period.ts';
+import type { Catalog } from './settings.ts';
 export { ACCOUNT_ID };
 
 export interface Viewer { accountId?: string; isAdmin: () => Promise<boolean> }
@@ -37,6 +39,8 @@ export interface PageRow {
   credited: string; recordedVote: string; sentence: string; action: string; requestType: string; scannedAt: string;
   /** "Was this you?" outcome, if the credited person answered: ratified / disputed (→ exception key) / rule. */
   answer: PublicAnswer | null;
+  /** D7: when the approval step was decided, and when the change was created (ISO, '' if unknown). */
+  completedAt: string; createdAt: string;
 }
 
 export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null): PageRow {
@@ -48,7 +52,7 @@ export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null): Pag
   return {
     key: r.key, verdict: r.verdict, label: r.label, red: r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT',
     credited, recordedVote: vote, sentence: r.sentence, action: r.action, requestType: r.requestTypeName ?? r.evidence.requestType ?? '—', scannedAt: r.scannedAt,
-    answer,
+    answer, completedAt: r.completedAt ?? '', createdAt: r.createdAt ?? '',
   };
 }
 
@@ -56,12 +60,17 @@ export function sortRows(rows: PageRow[]): PageRow[] {
   return [...rows].sort((a, b) => SEVERITY[b.verdict] - SEVERITY[a.verdict] || a.key.localeCompare(b.key, 'en', { numeric: true }));
 }
 
-export async function pageData(deps: Deps, v: Viewer) {
+export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unknown }) {
   const acc = await access(deps, v);
   if (!acc.allowed) return NOT_ALLOWED;
   const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
   const state = await deps.store.get<ScanState>(K.scanState);
-  const rows = await loadRows(deps, ledger?.keys);
+  // D7 (P0 4): the viewer's period, on the approval-completed date. A bad period falls back to all dates with a sentence.
+  const pp = parsePeriod(payload?.period ?? null);
+  const period = pp.ok ? pp.period : null;
+  const scanned = await loadRows(deps, ledger?.keys);
+  const fp = filterPeriod(scanned, period);
+  const rows = fp.rows;
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const health = (await deps.store.get<Health>(K.health)) ?? { build: APP_BUILD, mode: 'trigger snapshot + asApp re-read (scheduled hourly)' };
@@ -82,6 +91,10 @@ export async function pageData(deps: Deps, v: Viewer) {
     live: (await deps.store.get<LivePulse>(K.live)) ?? null,
     mcpCalls: acc.admin ? ((await deps.store.get<{ calls: unknown[] }>(K.mcpLog))?.calls ?? []) : [],
     config: { periodDays: cfg.periodDays },
+    period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,
+    periodError: pp.ok ? null : pp.sentence,
+    population: populationWords(cfg, await deps.store.get<Catalog>(K.catalog), health.lastScan),
+    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues } : null,
     viewers: acc.admin ? await getViewers(deps) : [],
   };
 }

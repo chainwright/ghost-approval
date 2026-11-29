@@ -1,0 +1,131 @@
+// D7 (build-r1 P0 4): "Freeze this population", the read-only frozen view and its export. Who may do it: the same people
+// who may open the page (a Jira admin, or an account on the viewer list, e.g. the auditor as a Guest). A freeze copies the
+// rows of the last scan that fall in the chosen period and belong to a project on the app's allow-list, with the JQL,
+// the request types in plain words, the count, the scan time and the fingerprint. It is never changed afterwards.
+// Export is of a frozen population only, never of the live rows.
+import type { Deps } from './ports.ts';
+import { APP_BUILD } from './ports.ts';
+import { K } from './keys.ts';
+import { getConfig, loadRows, type Health, type ScanConfig, type StoredRow } from './scan.ts';
+import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts';
+import { answersFor, type PublicAnswer } from './loop.ts';
+import type { Catalog } from './settings.ts';
+import {
+  CHUNK, KEEP_FREEZES, FINGERPRINT_METHOD, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, diffRows, filterPeriod, fingerprint,
+  listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, toCsv,
+  type FreezeMeta, type FrozenRow, type Period,
+} from './period.ts';
+
+const ANSWER_WORDS: Record<PublicAnswer['status'], string> = { ratified: 'confirmed (self-attested)', disputed: 'disputed', rule: 'rule' };
+
+export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null): FrozenRow {
+  const p = toPageRow(r, answer);
+  const pd = periodDateOf(r);
+  return {
+    key: r.key, verdict: r.verdict, credited: p.credited, recordedVote: p.recordedVote, completedDate: r.completedAt ?? '',
+    requestType: p.requestType, created: r.createdAt ?? '', periodBasis: pd.basis, sentence: r.sentence,
+    answer: answer ? ANSWER_WORDS[answer.status] : '', exceptionKey: answer?.exceptionKey ?? '',
+  };
+}
+
+async function currentPopulation(deps: Deps, p: Period | null) {
+  const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
+  const cfg = await getConfig(deps);
+  const all = await loadRows(deps, ledger?.keys);
+  const projects = allowedProjects(cfg, ledger?.keys ?? []);
+  const inPeriod = filterPeriod(all, p);
+  const allowed = inPeriod.rows.filter((r) => projects.includes(projectOf(r.key)));
+  const answers = await answersFor(deps, allowed);
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
+  return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod.rows.length, undated: inPeriod.undated, withheldProjects: inPeriod.rows.length - allowed.length };
+}
+
+export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const pp = parsePeriod((input as { period?: unknown } | null)?.period ?? null);
+  if (!pp.ok) return { ok: false, sentence: pp.sentence };
+  const health = await deps.store.get<Health>(K.health);
+  const last = health?.lastScan;
+  const cur = await currentPopulation(deps, pp.period);
+  if (!cur.ledger || !last) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
+  const catalog = await deps.store.get<Catalog>(K.catalog);
+  const at = new Date(deps.now()).toISOString();
+  const id = `f${deps.now()}`;
+  const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
+  const meta: FreezeMeta = {
+    id, frozenAt: at, frozenBy: v.accountId ?? 'unknown', build: APP_BUILD,
+    period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
+    basis: PERIOD_BASIS_WORDS,
+    jql: last.jql, population: populationWords(cur.cfg, catalog, last),
+    scanId: last.id, scanStartedAt: last.startedAt, scanFinishedAt: last.finishedAt,
+    count: cur.rows.length, truncated: !!last.truncated, maxIssues: last.maxIssues ?? cur.cfg.maxIssues,
+    outsidePeriod: cur.outsidePeriod, undated: cur.undated, withheldProjects: cur.withheldProjects,
+    projects: [...new Set(cur.rows.map((r) => projectOf(r.key)))].sort(),
+    fingerprint: fingerprint(cur.rows), method: FINGERPRINT_METHOD, chunks,
+  };
+  for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
+  const list = [meta, ...(await listFreezes(deps))];
+  for (const old of list.slice(KEEP_FREEZES)) for (let i = 0; i < old.chunks; i++) await deps.store.del(K.freezeChunk(old.id, i));
+  await deps.store.set(K.freezeIndex, { freezes: list.slice(0, KEEP_FREEZES) });
+  deps.log('freeze: stored', { id, count: meta.count, period: meta.period?.label ?? 'all' });
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}. Fingerprint ${meta.fingerprint.slice(0, 12)}…` };
+}
+
+function periodFromMeta(m: FreezeMeta): Period | null {
+  const r = m.period ? parsePeriod({ from: m.period.from, to: m.period.to }) : { ok: true as const, period: null };
+  return r.ok && r.period ? { ...r.period, label: m.period!.label } : null;
+}
+
+/** The frozen view: the stored rows (read-only), plus what changed since on the latest scan for the same period. */
+export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const meta = (await listFreezes(deps)).find((m) => m.id === String(id ?? ''));
+  if (!meta) return { ok: false, sentence: 'That frozen population was not found.', action: 'Open one from the list of frozen populations.' };
+  const rows = await loadFrozenRows(deps, meta);
+  const cur = await currentPopulation(deps, periodFromMeta(meta));
+  const diff = diffRows(rows, cur.rows);
+  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff } };
+}
+
+/** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */
+export async function latestFreezeSummary(deps: Deps) {
+  const metas = await listFreezes(deps);
+  const m = metas[0];
+  if (!m) return { freezes: [], latest: null };
+  const rows = await loadFrozenRows(deps, m);
+  const cur = await currentPopulation(deps, periodFromMeta(m));
+  const diff = diffRows(rows, cur.rows, 20);
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, ...diff } };
+}
+
+/** CSV or JSON of a frozen population. Only frozen data; only projects still on the allow-list. */
+export async function exportFreeze(deps: Deps, v: Viewer, input: unknown) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const o = (input ?? {}) as { id?: unknown; format?: unknown };
+  if (o.id === undefined || o.id === null || o.id === '') return { ok: false, sentence: 'Only a frozen population can be downloaded.', action: 'Press "Freeze this population" first, then download it.' };
+  const meta = (await listFreezes(deps)).find((m) => m.id === String(o.id));
+  if (!meta) return { ok: false, sentence: 'That frozen population was not found.', action: 'Open one from the list of frozen populations.' };
+  const cfg = await getConfig(deps);
+  const ledger = await deps.store.get<{ keys: string[] }>(K.ledger);
+  const projects = cfg.mcpProjects ?? (ledger ? allowedProjects(cfg, ledger.keys) : meta.projects);
+  const all = await loadFrozenRows(deps, meta);
+  const rows = all.filter((r) => projects.includes(projectOf(r.key)));
+  const withheld = all.length - rows.length;
+  const base = `ghost-approval_${meta.period ? meta.period.label.replace(/[^A-Za-z0-9]+/g, '-') : 'all-dates'}_${meta.fingerprint.slice(0, 12)}`;
+  deps.log('freeze: export', { id: meta.id, format: o.format === 'json' ? 'json' : 'csv', rows: rows.length, withheld });
+  if (o.format === 'json') {
+    return { ok: true, filename: `${base}.json`, mime: 'application/json', withheld,
+      content: JSON.stringify({ freeze: meta, withheld, rows }, null, 2) };
+  }
+  return { ok: true, filename: `${base}.csv`, mime: 'text/csv', withheld, content: toCsv(meta, rows, withheld) };
+}
+
+/** getPage: the page data plus the newest freeze and what changed since it (D7). */
+export async function pageWithFreeze(deps: Deps, v: Viewer, payload?: { period?: unknown }) {
+  const d = await pageData(deps, v, payload);
+  if (!('rows' in d)) return d;
+  return { ...d, frozen: await latestFreezeSummary(deps) };
+}

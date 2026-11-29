@@ -43,6 +43,16 @@ Wording follows PLAN §9.2. "Lee's own vote is still pending" appears when the r
 - It does not guess step type from the project. It uses the caller's value, or falls back to which approver field (`Approver groups` / `Approvers`) was set in History.
 - It treats `accountType: customer` as a person. No fixture has a customer approver.
 
+## Auditor population (Forge layer, D7)
+
+The core stays per change. The Forge page adds what an auditor keeps:
+
+- **Period.** A calendar quarter or a custom range, in whole UTC days, on the date the approval step was decided (JSM `completedDate`). A change with no decided step is placed by its created date; one with neither date is outside every period and counted. The headline names the period.
+- **Freeze.** "Freeze this population" stores the rows of the last scan in that period: JQL, the request types in plain words (and how many other request types' changes were left out), count, scan time, "truncated at N" if the scan hit its cap, and a SHA-256 fingerprint over the sorted (key, verdict, credited, recorded vote, approval completed) rows. The frozen view is read-only. Later scans show "changed since freeze: N rows" with the list.
+- **Export.** CSV (fingerprint and method in the header) or JSON of a frozen population, one click, for admins and the viewer list (an auditor as a Guest). Only frozen data, only projects on the app's allow-list. Live rows are never exported.
+- Freezing populations per period is not new: NexusGRC Compliance for Jira 2.0.0 freezes JQL keys, count and a fingerprint. What is new here is the per-row ghost verdict inside the frozen population.
+- Not built: an "implemented while approval pending" rule. A pending or declined step now says what to check in History (copy only; a rule engine is out of scope).
+
 ## Result on the 45 real records
 
 The records come from site one-atlas-tgca (dev): spike 4, spike 5, CDE test 2 and D1. They are redacted by `tools/build_fixtures.py`. Ground truth is how each approval was really made in the spike (the builder's own label), not a classifier output. Limits: one site, one human approver (the builder), and every ghost was made on purpose.

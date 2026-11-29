@@ -32,8 +32,8 @@ export interface ScanConfig {
 }
 export const DEFAULT_CONFIG: ScanConfig = { periodDays: null, maxIssues: 2000 };
 
-/** [key, requestTypeId, requestTypeName, stepType g|u|'', requestType present 1|0] */
-export type QueueEntry = [string, string, string, '' | 'g' | 'u', 0 | 1];
+/** [key, requestTypeId, requestTypeName, stepType g|u|'', requestType present 1|0, created (ISO, D7; absent on old queues)] */
+export type QueueEntry = [string, string, string, '' | 'g' | 'u', 0 | 1, string?];
 
 export interface ScanState {
   id: string;
@@ -51,6 +51,8 @@ export interface ScanState {
   /** Plain sentence when the population itself could not be read. */
   failure?: string;
   truncated?: boolean;
+  /** D7: changes on the population issue types left out because their request type is not a Change type. */
+  excludedOtherType?: number;
 }
 
 export interface StoredRow extends Row {
@@ -59,6 +61,10 @@ export interface StoredRow extends Row {
   scannedAt: string;
   scanId?: string;
   snapshotUsed: boolean;
+  /** D7: when the approval step was decided (JSM completedDate, ISO). The period picker filters on it. */
+  completedAt?: string;
+  /** D7: when the change was created (ISO). Used for the period only when no approval was decided. */
+  createdAt?: string;
 }
 
 export interface Counts { total: number; ghost: number; noRecord: number; byVerdict: Partial<Record<VerdictClass, number>> }
@@ -66,11 +72,11 @@ export interface Counts { total: number; ghost: number; noRecord: number; byVerd
 export interface Health {
   build: string;
   mode: string;
-  lastScan?: { id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean };
+  lastScan?: { id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean; maxIssues?: number; excludedOtherType?: number; requestTypeIds?: string[] };
   trigger?: TriggerHealth;
 }
 
-const SEARCH_FIELDS = (f: FieldIds) => ['summary', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
+const SEARCH_FIELDS = (f: FieldIds) => ['summary', 'created', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
 const LEASE_MS = 60_000;
 const RESCAN_AFTER_MS = 55 * 60_000;
 const CONCURRENCY = 5;
@@ -122,7 +128,22 @@ export function entryFrom(issue: any, f: FieldIds): QueueEntry {
   const groups = f.approverGroups ? fields[f.approverGroups] : undefined;
   const users = f.approvers ? fields[f.approvers] : undefined;
   const step: QueueEntry[3] = Array.isArray(groups) && groups.length ? 'g' : Array.isArray(users) && users.length ? 'u' : '';
-  return [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+  const e: QueueEntry = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+  const created = isoTime(fields.created);
+  if (created) e[5] = created;
+  return e;
+}
+
+/** Jira time ("2026-11-29T06:04:56.261-0500") or JiraDate {iso8601, epochMillis} → ISO UTC, or undefined. */
+export function isoTime(v: unknown): string | undefined {
+  if (v && typeof v === 'object') {
+    const d = v as { epochMillis?: unknown; iso8601?: unknown };
+    if (typeof d.epochMillis === 'number' && Number.isFinite(d.epochMillis)) return new Date(d.epochMillis).toISOString();
+    return isoTime(d.iso8601);
+  }
+  if (typeof v !== 'string' || !v) return undefined;
+  const t = Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
 }
 
 async function readChangelog(deps: Deps, key: string): Promise<ChangelogEntry[] | undefined> {
@@ -145,7 +166,7 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
     const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(',')}`);
     e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, '', '', '', 0];
   } else e = entry;
-  const [key, rtId, rtName, step, rtPresent] = e;
+  const [key, rtId, rtName, step, rtPresent, created] = e;
 
   const a = await call(deps, 'GET', `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
   const approvals = toApprovalsRead(a.status, a.body, 'asApp');
@@ -165,6 +186,14 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
   };
   if (rtName) stored.requestTypeName = rtName;
   if (scanId) stored.scanId = scanId;
+  // D7: the date the period picker uses. Only a decided step has a completedDate; the row's own step first.
+  if (approvals.kind === 'ok') {
+    const decided = approvals.steps.filter((x) => x.finalDecision !== 'pending' && x.completedDate);
+    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
+    const done = own ? isoTime(own.completedDate) : undefined;
+    if (done) stored.completedAt = done;
+  }
+  if (created) stored.createdAt = created;
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -275,7 +304,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
-      if (keep && e[1] && !keep.has(e[1])) continue; // another request type on the same issue type (e.g. laptop ops)
+      if (keep && e[1] && !keep.has(e[1])) { s.excludedOtherType = (s.excludedOtherType ?? 0) + 1; continue; } // another request type on the same issue type (e.g. laptop ops)
       s.queue.push(e);
     }
     if (s.queue.length >= cfg.maxIssues) { s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true; }
@@ -309,7 +338,10 @@ async function finish(deps: Deps, s: ScanState): Promise<void> {
   const health: Health = {
     build: APP_BUILD,
     mode: 'trigger snapshot + asApp re-read (scheduled hourly)',
-    lastScan: { id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated },
+    lastScan: {
+      id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated,
+      maxIssues: (await getConfig(deps)).maxIssues, excludedOtherType: s.excludedOtherType ?? 0, ...(s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}),
+    },
   };
   await deps.store.set(K.health, health);
 }

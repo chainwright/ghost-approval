@@ -5,11 +5,12 @@ const Resolver: typeof ResolverModule = (ResolverModule as any).default ?? Resol
 import { forgeDeps, viewerIsAdmin } from './forge.ts';
 import { handleUpdated } from './snapshot.ts';
 import { classifyLive, runScan, shouldClassifyLive, type ScanState } from './scan.ts';
-import { pageData, panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
+import { panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { answerGhost } from './loop.ts';
 import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
+import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from './freeze.ts';
 
 const GENERIC = { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
 
@@ -25,7 +26,10 @@ async function safe<T>(name: string, fn: () => Promise<T>): Promise<T | typeof G
 }
 
 const page = new Resolver();
-page.define('getPage', (req) => safe('getPage', () => pageData(forgeDeps, viewer(req.context))));
+page.define('getPage', (req) => safe('getPage', () => pageWithFreeze(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
+page.define('freeze', (req) => safe('freeze', () => freezePopulation(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
+page.define('getFreeze', (req) => safe('getFreeze', () => getFreeze(forgeDeps, viewer(req.context), (req.payload as any)?.id)));
+page.define('exportFreeze', (req) => safe('exportFreeze', () => exportFreeze(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
 page.define('scanNow', (req) => safe('scanNow', () => scanNow(forgeDeps, viewer(req.context), (req.payload as any)?.force === true)));
 page.define('setViewers', (req) => safe('setViewers', () => setViewers(forgeDeps, viewer(req.context), (req.payload as any)?.accountIds)));
 page.define('setPeriod', (req) => safe('setPeriod', () => setPeriod(forgeDeps, viewer(req.context), (req.payload as any)?.periodDays)));

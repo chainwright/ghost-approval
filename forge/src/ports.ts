@@ -28,4 +28,4 @@ export interface Deps {
   sleep: (ms: number) => Promise<void>;
 }
 
-export const APP_BUILD = '0.6.0-d6';
+export const APP_BUILD = '0.7.0-d7';

@@ -136,7 +136,11 @@ var K = {
   answerLock: (key) => `ans-lock:${key}`,
   answerPrefix: "ans:",
   row: (key) => `row:${key}`,
-  rowPrefix: "row:"
+  rowPrefix: "row:",
+  freezeIndex: "frz-index",
+  // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
+  freezeChunk: (id, i) => `frz:${id}:${i}`
+  // D7: frozen rows, 400 per value (KVS value limit)
 };
 
 // src/fields.ts
@@ -210,8 +214,10 @@ var REASON_COPY = {
   approver_list_filtered: { sentence: (v) => `This read shows only the approvers who decided, and it is not known whether the step uses approver groups, so ${v.name}'s vote can't be confirmed.`, action: () => "Set the step type for this request type, or wait for the next approval-time snapshot." },
   transition_not_found: { sentence: () => "The approval step is approved, but no status change in History lines up with the approval time.", action: () => "Open the change History and check who moved it out of the approval status." },
   step_not_in_reread: { sentence: () => "The approval step from the approval-time snapshot is missing from the current approvals record.", action: () => "Review this change by hand; the approvals record may have been reset." },
-  step_pending: { sentence: () => "The approval step is still pending, so there is no approval to attribute yet.", action: RECHECK },
-  step_declined: { sentence: () => "The approval step was declined, so there is no approval to attribute.", action: () => "No action needed unless the change went ahead anyway." },
+  // D7 (build-r1 P0 10, seat 13 hidden target): copy only, no new rule (seat 17 F7: scope creep). The app does not read
+  // History for an undecided step, so it tells the auditor what to check instead of "nothing to do".
+  step_pending: { sentence: () => "The approval step is still pending, so there is no approval to attribute yet.", action: () => "If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again." },
+  step_declined: { sentence: () => "The approval step was declined, so there is no approval to attribute.", action: () => "If the change went ahead anyway (its History shows a move out of the approval status), test it as a change-approval exception. Otherwise no action is needed." },
   approvals_not_read: { sentence: () => "The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.", action: RECHECK },
   changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
@@ -606,7 +612,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.6.0-d6";
+var APP_BUILD = "0.7.0-d7";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -797,7 +803,7 @@ async function saveSettings(deps, v, input) {
 
 // src/scan.ts
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
-var SEARCH_FIELDS = (f) => ["summary", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
+var SEARCH_FIELDS = (f) => ["summary", "created", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
 var LEASE_MS = 6e4;
 var RESCAN_AFTER_MS = 55 * 6e4;
 var CONCURRENCY = 5;
@@ -841,7 +847,20 @@ function entryFrom(issue, f) {
   const groups = f.approverGroups ? fields[f.approverGroups] : void 0;
   const users = f.approvers ? fields[f.approvers] : void 0;
   const step = Array.isArray(groups) && groups.length ? "g" : Array.isArray(users) && users.length ? "u" : "";
-  return [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+  const e = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+  const created = isoTime(fields.created);
+  if (created) e[5] = created;
+  return e;
+}
+function isoTime(v) {
+  if (v && typeof v === "object") {
+    const d = v;
+    if (typeof d.epochMillis === "number" && Number.isFinite(d.epochMillis)) return new Date(d.epochMillis).toISOString();
+    return isoTime(d.iso8601);
+  }
+  if (typeof v !== "string" || !v) return void 0;
+  const t = Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  return Number.isFinite(t) ? new Date(t).toISOString() : void 0;
 }
 async function readChangelog(deps, key) {
   const all = [];
@@ -861,7 +880,7 @@ async function classifyKey(deps, entry, cfg, scanId) {
     const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
     e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
   } else e = entry;
-  const [key, rtId, rtName, step, rtPresent] = e;
+  const [key, rtId, rtName, step, rtPresent, created] = e;
   const a = await call2(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
   const approvals = toApprovalsRead(a.status, a.body, "asApp");
   const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
@@ -887,6 +906,13 @@ async function classifyKey(deps, entry, cfg, scanId) {
   };
   if (rtName) stored.requestTypeName = rtName;
   if (scanId) stored.scanId = scanId;
+  if (approvals.kind === "ok") {
+    const decided = approvals.steps.filter((x) => x.finalDecision !== "pending" && x.completedDate);
+    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
+    const done = own ? isoTime(own.completedDate) : void 0;
+    if (done) stored.completedAt = done;
+  }
+  if (created) stored.createdAt = created;
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -975,7 +1001,10 @@ async function runScan(deps, opts) {
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
-      if (keep && e[1] && !keep.has(e[1])) continue;
+      if (keep && e[1] && !keep.has(e[1])) {
+        s.excludedOtherType = (s.excludedOtherType ?? 0) + 1;
+        continue;
+      }
       s.queue.push(e);
     }
     if (s.queue.length >= cfg.maxIssues) {
@@ -1014,7 +1043,18 @@ async function finish(deps, s) {
   const health = {
     build: APP_BUILD,
     mode: "trigger snapshot + asApp re-read (scheduled hourly)",
-    lastScan: { id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated }
+    lastScan: {
+      id: s.id,
+      startedAt: s.startedAt,
+      finishedAt: s.finishedAt,
+      total: keys.length,
+      counts: countRows(rows),
+      jql: s.jql,
+      truncated: !!s.truncated,
+      maxIssues: (await getConfig(deps)).maxIssues,
+      excludedOtherType: s.excludedOtherType ?? 0,
+      ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}
+    }
   };
   await deps.store.set(K.health, health);
 }
@@ -1210,6 +1250,159 @@ async function answersFor(deps, rows) {
   return m;
 }
 
+// src/period.ts
+var import_node_crypto = require("node:crypto");
+var DAY2 = 864e5;
+var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var PERIOD_BASIS_WORDS = "Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.";
+function dayMs(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s ?? ""));
+  if (!m) return void 0;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const t = Date.UTC(y, mo - 1, d);
+  const back = new Date(t);
+  return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d ? t : void 0;
+}
+var ymd = (t) => new Date(t).toISOString().slice(0, 10);
+var human = (t) => {
+  const d = new Date(t);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+};
+function quarterPeriod(year, q) {
+  const startMs = Date.UTC(year, (q - 1) * 3, 1);
+  const endMs = Date.UTC(year, q * 3, 1);
+  return { from: ymd(startMs), to: ymd(endMs - DAY2), label: `Q${q} ${year}`, startMs, endMs };
+}
+function rangePeriod(fromMs, toMs) {
+  return { from: ymd(fromMs), to: ymd(toMs), label: `${human(fromMs)} \u2013 ${human(toMs)}`, startMs: fromMs, endMs: toMs + DAY2 };
+}
+function parsePeriod(input) {
+  if (input === null || input === void 0 || input === "") return { ok: true, period: null };
+  if (typeof input !== "object") return { ok: false, sentence: "That period was not understood. Pick a quarter or two dates." };
+  const o = input;
+  if (o.kind === "all" || o.quarter === void 0 && o.from === void 0 && o.to === void 0) return { ok: true, period: null };
+  if (o.quarter !== void 0) {
+    const m = /^(\d{4})-Q([1-4])$/.exec(String(o.quarter));
+    if (!m || Number(m[1]) < 2e3 || Number(m[1]) > 2100) return { ok: false, sentence: "A quarter looks like 2026-Q4." };
+    return { ok: true, period: quarterPeriod(Number(m[1]), Number(m[2])) };
+  }
+  const f = dayMs(o.from), t = dayMs(o.to);
+  if (f === void 0 || t === void 0) return { ok: false, sentence: "Both dates are needed, as calendar dates (for example 2026-10-01 and 2026-12-31)." };
+  if (f > t) return { ok: false, sentence: "The first date is after the last date." };
+  if (t - f > 3660 * DAY2) return { ok: false, sentence: "A period can be at most ten years." };
+  return { ok: true, period: rangePeriod(f, t) };
+}
+function periodDateOf(r) {
+  if (r.completedAt) return { at: r.completedAt, basis: "approval" };
+  if (r.createdAt) return { at: r.createdAt, basis: "created" };
+  return { basis: "none" };
+}
+function inPeriod(r, p) {
+  if (!p) return true;
+  const at = periodDateOf(r).at;
+  const t = at ? Date.parse(at) : NaN;
+  return Number.isFinite(t) && t >= p.startMs && t < p.endMs;
+}
+function filterPeriod(rows, p) {
+  if (!p) return { rows, undated: 0, byCreated: 0 };
+  const out = rows.filter((r) => inPeriod(r, p));
+  return { rows: out, undated: rows.filter((r) => periodDateOf(r).basis === "none").length, byCreated: out.filter((r) => periodDateOf(r).basis === "created").length };
+}
+function allowedProjects(cfg, ledgerKeys) {
+  return cfg.mcpProjects ?? [...new Set(ledgerKeys.map((k) => k.split("-")[0]))];
+}
+var projectOf = (key) => key.split("-")[0];
+function compareKeys(a, b) {
+  const ma = /^(.*)-(\d+)$/.exec(a), mb = /^(.*)-(\d+)$/.exec(b);
+  const pa = ma ? ma[1] : a, pb = mb ? mb[1] : b;
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  const na = ma ? Number(ma[2]) : 0, nb = mb ? Number(mb[2]) : 0;
+  return na - nb || (a < b ? -1 : a > b ? 1 : 0);
+}
+var FINGERPRINT_METHOD = "SHA-256 (hex) of UTF-8 lines, one per row sorted by key (project, then number), each line the JSON array [key, verdict, credited, recorded_vote, approval_completed], lines joined by \\n with no final newline.";
+function canonical(rows) {
+  return [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate])).join("\n");
+}
+function fingerprint(rows) {
+  return (0, import_node_crypto.createHash)("sha256").update(canonical(rows), "utf8").digest("hex");
+}
+var CHUNK = 400;
+var KEEP_FREEZES = 20;
+async function listFreezes(deps) {
+  return (await deps.store.get(K.freezeIndex))?.freezes ?? [];
+}
+async function loadFrozenRows(deps, meta) {
+  const out = [];
+  for (let i = 0; i < meta.chunks; i++) out.push(...await deps.store.get(K.freezeChunk(meta.id, i)) ?? []);
+  return out;
+}
+var FIELDS = ["verdict", "credited", "recordedVote", "completedDate"];
+var FIELD_WORDS = { verdict: "verdict", credited: "Jira credits", recordedVote: "vote recorded", completedDate: "approval completed" };
+function diffRows(frozen, now, cap = 50) {
+  const a = new Map(frozen.map((r) => [r.key, r])), b = new Map(now.map((r) => [r.key, r]));
+  const items = [];
+  for (const [k, r] of a) {
+    const n = b.get(k);
+    if (!n) {
+      items.push({ key: k, kind: "removed", changes: [] });
+      continue;
+    }
+    const changes = FIELDS.filter((f) => r[f] !== n[f]).map((f) => ({ field: FIELD_WORDS[f], from: r[f], to: n[f] }));
+    if (changes.length) items.push({ key: k, kind: "changed", changes });
+  }
+  for (const k of b.keys()) if (!a.has(k)) items.push({ key: k, kind: "added", changes: [] });
+  items.sort((x, y) => compareKeys(x.key, y.key));
+  return { changed: items.length, items: items.slice(0, cap) };
+}
+function csvCell(v) {
+  let s = v === null || v === void 0 ? "" : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+var CSV_COLUMNS = [
+  { head: "key", get: (r) => r.key },
+  { head: "verdict", get: (r) => r.verdict },
+  { head: "credited", get: (r) => r.credited },
+  { head: "recorded_vote", get: (r) => r.recordedVote },
+  { head: "approval_completed", get: (r) => r.completedDate },
+  { head: "created", get: (r) => r.created },
+  { head: "period_basis", get: (r) => r.periodBasis },
+  { head: "request_type", get: (r) => r.requestType },
+  { head: "was_this_you", get: (r) => r.answer },
+  { head: "exception", get: (r) => r.exceptionKey },
+  { head: "sentence", get: (r) => r.sentence }
+];
+function toCsv(meta, rows, withheld) {
+  const head = [
+    `# Ghost Approval frozen population ${meta.id}`,
+    `# fingerprint_sha256: ${meta.fingerprint}`,
+    `# fingerprint_method: ${meta.method}`,
+    "# spreadsheet safety: a cell that starts with = + - @ carries a leading ' in this file; remove it before recomputing",
+    `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : "all dates"}`,
+    `# period_basis: ${meta.basis}`,
+    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}`,
+    `# population: ${meta.population}`,
+    `# jql: ${meta.jql}`,
+    `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} \xB7 frozen ${meta.frozenAt} by ${meta.frozenBy} \xB7 build ${meta.build}`,
+    ...withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population`] : []
+  ].map((l) => l.replace(/[\r\n]+/g, " "));
+  const lines = [CSV_COLUMNS.map((c) => c.head).join(","), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => CSV_COLUMNS.map((c) => csvCell(c.get(r))).join(","))];
+  return [...head, ...lines].join("\r\n") + "\r\n";
+}
+function populationWords(cfg, catalog, last) {
+  const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
+  const ids = last?.requestTypeIds ?? effectiveChangeTypes(cfg, catalog?.requestTypes ?? []).map((r) => r.id);
+  const listed = ids.map((id) => names.get(id) ?? `request type ${id}`);
+  const shown = listed.length > 6 ? `${listed.slice(0, 6).join(", ")} and ${listed.length - 6} more` : listed.join(", ");
+  const parts = [];
+  parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types on "[System] Change" whose name reads like a change (change, deploy, release): ${shown || "none found"}.`);
+  parts.push("Changes with no request type on those issue types are kept.");
+  if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? "" : "s"}' changes on the same issue types were left out.`);
+  if (cfg.periodDays) parts.push(`The scan reads only changes created in the last ${cfg.periodDays} days (admin setting).`);
+  if (cfg.standardRequestTypes && cfg.standardRequestTypes.length) parts.push(`Marked standard (pre-approved): ${cfg.standardRequestTypes.map((x) => names.get(x) ?? x).join(", ")}.`);
+  return parts.join(" ");
+}
+
 // src/page.ts
 async function getViewers(deps) {
   return (await deps.store.get(K.viewers))?.accountIds ?? [];
@@ -1238,18 +1431,24 @@ function toPageRow(r, answer = null) {
     action: r.action,
     requestType: r.requestTypeName ?? r.evidence.requestType ?? "\u2014",
     scannedAt: r.scannedAt,
-    answer
+    answer,
+    completedAt: r.completedAt ?? "",
+    createdAt: r.createdAt ?? ""
   };
 }
 function sortRows(rows) {
   return [...rows].sort((a, b) => SEVERITY2[b.verdict] - SEVERITY2[a.verdict] || a.key.localeCompare(b.key, "en", { numeric: true }));
 }
-async function pageData(deps, v) {
+async function pageData(deps, v, payload) {
   const acc = await access(deps, v);
   if (!acc.allowed) return NOT_ALLOWED;
   const ledger = await deps.store.get(K.ledger);
   const state = await deps.store.get(K.scanState);
-  const rows = await loadRows(deps, ledger?.keys);
+  const pp = parsePeriod(payload?.period ?? null);
+  const period = pp.ok ? pp.period : null;
+  const scanned = await loadRows(deps, ledger?.keys);
+  const fp = filterPeriod(scanned, period);
+  const rows = fp.rows;
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
@@ -1270,6 +1469,10 @@ async function pageData(deps, v) {
     live: await deps.store.get(K.live) ?? null,
     mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],
     config: { periodDays: cfg.periodDays },
+    period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,
+    periodError: pp.ok ? null : pp.sentence,
+    population: populationWords(cfg, await deps.store.get(K.catalog), health.lastScan),
+    truncated: health.lastScan?.truncated ? { at: health.lastScan.maxIssues ?? cfg.maxIssues } : null,
     viewers: acc.admin ? await getViewers(deps) : []
   };
 }
@@ -1411,6 +1614,134 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
   }
 }
 
+// src/freeze.ts
+var ANSWER_WORDS = { ratified: "confirmed (self-attested)", disputed: "disputed", rule: "rule" };
+function frozenRowOf(r, answer) {
+  const p = toPageRow(r, answer);
+  const pd = periodDateOf(r);
+  return {
+    key: r.key,
+    verdict: r.verdict,
+    credited: p.credited,
+    recordedVote: p.recordedVote,
+    completedDate: r.completedAt ?? "",
+    requestType: p.requestType,
+    created: r.createdAt ?? "",
+    periodBasis: pd.basis,
+    sentence: r.sentence,
+    answer: answer ? ANSWER_WORDS[answer.status] : "",
+    exceptionKey: answer?.exceptionKey ?? ""
+  };
+}
+async function currentPopulation(deps, p) {
+  const ledger = await deps.store.get(K.ledger);
+  const cfg = await getConfig(deps);
+  const all = await loadRows(deps, ledger?.keys);
+  const projects = allowedProjects(cfg, ledger?.keys ?? []);
+  const inPeriod2 = filterPeriod(all, p);
+  const allowed = inPeriod2.rows.filter((r) => projects.includes(projectOf(r.key)));
+  const answers = await answersFor(deps, allowed);
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
+  return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod2.rows.length, undated: inPeriod2.undated, withheldProjects: inPeriod2.rows.length - allowed.length };
+}
+async function freezePopulation(deps, v, input) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const pp = parsePeriod(input?.period ?? null);
+  if (!pp.ok) return { ok: false, sentence: pp.sentence };
+  const health = await deps.store.get(K.health);
+  const last = health?.lastScan;
+  const cur = await currentPopulation(deps, pp.period);
+  if (!cur.ledger || !last) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
+  const catalog = await deps.store.get(K.catalog);
+  const at = new Date(deps.now()).toISOString();
+  const id = `f${deps.now()}`;
+  const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
+  const meta = {
+    id,
+    frozenAt: at,
+    frozenBy: v.accountId ?? "unknown",
+    build: APP_BUILD,
+    period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
+    basis: PERIOD_BASIS_WORDS,
+    jql: last.jql,
+    population: populationWords(cur.cfg, catalog, last),
+    scanId: last.id,
+    scanStartedAt: last.startedAt,
+    scanFinishedAt: last.finishedAt,
+    count: cur.rows.length,
+    truncated: !!last.truncated,
+    maxIssues: last.maxIssues ?? cur.cfg.maxIssues,
+    outsidePeriod: cur.outsidePeriod,
+    undated: cur.undated,
+    withheldProjects: cur.withheldProjects,
+    projects: [...new Set(cur.rows.map((r) => projectOf(r.key)))].sort(),
+    fingerprint: fingerprint(cur.rows),
+    method: FINGERPRINT_METHOD,
+    chunks
+  };
+  for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
+  const list = [meta, ...await listFreezes(deps)];
+  for (const old of list.slice(KEEP_FREEZES)) for (let i = 0; i < old.chunks; i++) await deps.store.del(K.freezeChunk(old.id, i));
+  await deps.store.set(K.freezeIndex, { freezes: list.slice(0, KEEP_FREEZES) });
+  deps.log("freeze: stored", { id, count: meta.count, period: meta.period?.label ?? "all" });
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026` };
+}
+function periodFromMeta(m) {
+  const r = m.period ? parsePeriod({ from: m.period.from, to: m.period.to }) : { ok: true, period: null };
+  return r.ok && r.period ? { ...r.period, label: m.period.label } : null;
+}
+async function getFreeze(deps, v, id) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const meta = (await listFreezes(deps)).find((m) => m.id === String(id ?? ""));
+  if (!meta) return { ok: false, sentence: "That frozen population was not found.", action: "Open one from the list of frozen populations." };
+  const rows = await loadFrozenRows(deps, meta);
+  const cur = await currentPopulation(deps, periodFromMeta(meta));
+  const diff = diffRows(rows, cur.rows);
+  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff } };
+}
+async function latestFreezeSummary(deps) {
+  const metas = await listFreezes(deps);
+  const m = metas[0];
+  if (!m) return { freezes: [], latest: null };
+  const rows = await loadFrozenRows(deps, m);
+  const cur = await currentPopulation(deps, periodFromMeta(m));
+  const diff = diffRows(rows, cur.rows, 20);
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, ...diff } };
+}
+async function exportFreeze(deps, v, input) {
+  const acc = await access(deps, v);
+  if (!acc.allowed) return NOT_ALLOWED;
+  const o = input ?? {};
+  if (o.id === void 0 || o.id === null || o.id === "") return { ok: false, sentence: "Only a frozen population can be downloaded.", action: 'Press "Freeze this population" first, then download it.' };
+  const meta = (await listFreezes(deps)).find((m) => m.id === String(o.id));
+  if (!meta) return { ok: false, sentence: "That frozen population was not found.", action: "Open one from the list of frozen populations." };
+  const cfg = await getConfig(deps);
+  const ledger = await deps.store.get(K.ledger);
+  const projects = cfg.mcpProjects ?? (ledger ? allowedProjects(cfg, ledger.keys) : meta.projects);
+  const all = await loadFrozenRows(deps, meta);
+  const rows = all.filter((r) => projects.includes(projectOf(r.key)));
+  const withheld = all.length - rows.length;
+  const base = `ghost-approval_${meta.period ? meta.period.label.replace(/[^A-Za-z0-9]+/g, "-") : "all-dates"}_${meta.fingerprint.slice(0, 12)}`;
+  deps.log("freeze: export", { id: meta.id, format: o.format === "json" ? "json" : "csv", rows: rows.length, withheld });
+  if (o.format === "json") {
+    return {
+      ok: true,
+      filename: `${base}.json`,
+      mime: "application/json",
+      withheld,
+      content: JSON.stringify({ freeze: meta, withheld, rows }, null, 2)
+    };
+  }
+  return { ok: true, filename: `${base}.csv`, mime: "text/csv", withheld, content: toCsv(meta, rows, withheld) };
+}
+async function pageWithFreeze(deps, v, payload) {
+  const d = await pageData(deps, v, payload);
+  if (!("rows" in d)) return d;
+  return { ...d, frozen: await latestFreezeSummary(deps) };
+}
+
 // src/index.ts
 var Resolver = import_resolver.default.default ?? import_resolver.default;
 var GENERIC = { error: true, sentence: "Something went wrong on our side. Nothing was changed.", action: "Reload the page; if it repeats, the hourly re-check keeps the results current." };
@@ -1426,7 +1757,10 @@ async function safe(name, fn) {
   }
 }
 var page = new Resolver();
-page.define("getPage", (req) => safe("getPage", () => pageData(forgeDeps, viewer(req.context))));
+page.define("getPage", (req) => safe("getPage", () => pageWithFreeze(forgeDeps, viewer(req.context), req.payload ?? {})));
+page.define("freeze", (req) => safe("freeze", () => freezePopulation(forgeDeps, viewer(req.context), req.payload ?? {})));
+page.define("getFreeze", (req) => safe("getFreeze", () => getFreeze(forgeDeps, viewer(req.context), req.payload?.id)));
+page.define("exportFreeze", (req) => safe("exportFreeze", () => exportFreeze(forgeDeps, viewer(req.context), req.payload ?? {})));
 page.define("scanNow", (req) => safe("scanNow", () => scanNow(forgeDeps, viewer(req.context), req.payload?.force === true)));
 page.define("setViewers", (req) => safe("setViewers", () => setViewers(forgeDeps, viewer(req.context), req.payload?.accountIds)));
 page.define("setPeriod", (req) => safe("setPeriod", () => setPeriod(forgeDeps, viewer(req.context), req.payload?.periodDays)));

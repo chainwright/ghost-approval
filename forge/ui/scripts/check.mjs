@@ -59,5 +59,14 @@ const det = readFileSync(new URL('detail.js', src), 'utf8');
 if (/q: 'Which change\?'/.test(det)) bad('"Which change?" board line is back (pushes ≠ below the fold)');
 if (!/cmp\.heads/.test(det)) bad('headline is not gated on the ≠ (cmp.heads)');
 if (!/matchLine\(/.test(det) || /=== 3 \? 'Three' : 'Two'/.test(det)) bad('match count must follow the board lines');
+// D7 (P0 4): period picker on the list, freeze box, read-only frozen view, export of frozen data only.
+const lst = readFileSync(new URL('list.js', src), 'utf8');
+const aud = readFileSync(new URL('audit.js', src), 'utf8');
+const mn = readFileSync(new URL('main.js', src), 'utf8');
+if (!/periodBar\(d, st, act\)/.test(lst) || !/freezeBox\(d, st, act\)/.test(lst) || !/populationNotes\(d\)/.test(lst)) bad('list page lost the period picker, population notes or freeze box');
+if (!/call\('exportFreeze', \{ id, format \}\)/.test(mn)) bad('export must name a frozen population id');
+if (/Scan now|Ask |detail|openIssue/.test(aud.slice(aud.indexOf('export function frozenView'), aud.indexOf('export function download')))) bad('frozen view must stay read-only (no scan, ask or live links)');
+if (!/approval step was decided/.test(aud)) bad('period basis must be said in plain words');
+if (!/Truncated at \$\{d\.truncated\.at\}/.test(aud)) bad('truncation must be visible');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

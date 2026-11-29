@@ -9,16 +9,54 @@ import { detailView, play } from './detail.js';
 import { panelApp } from './panel.js';
 import { settingsView } from './settings.js';
 import { blocked, failure, empty } from './states.js';
+import { frozenView, download } from './audit.js';
 
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '' };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
 
-  const load = async () => { d = await call('getPage'); };
+  const load = async () => { d = await call('getPage', { period: st.period }); };
+  // D7 (P0 4): period, freeze, frozen view, export.
+  const setNote = (text, warn = false) => { st.fnote = text; st.fnoteWarn = warn; };
+  const pickPeriod = async (v) => {
+    st.periodSel = v; setNote(''); st.fcopy = '';
+    if (v === 'custom') { render(false); return; }
+    st.period = v ? { quarter: v } : null;
+    await load(); render(false);
+  };
+  const customPeriod = async (from, to) => {
+    st.customFrom = from; st.customTo = to; setNote(''); st.fcopy = '';
+    st.period = { from, to };
+    await load(); render(false);
+  };
+  const freeze = async () => {
+    if (st.freezing) return;
+    st.freezing = true; setNote(''); st.fcopy = ''; render(false);
+    const r = await call('freeze', { period: st.period });
+    st.freezing = false;
+    if (r.error || r.allowed === false || !r.ok) setNote(r.sentence || 'The population was not frozen.', true);
+    else setNote(r.sentence);
+    await load(); render(false);
+  };
+  const openFreeze = async (id) => {
+    setNote(''); st.fcopy = '';
+    const r = await call('getFreeze', { id });
+    if (r.error || r.allowed === false || !r.ok) { setNote(r.sentence || 'The frozen population did not load.', true); render(false); return; }
+    st.fz = r; st.fzLimit = 200; render(false); window.scrollTo(0, 0);
+  };
+  const exportFz = async (id, format) => {
+    setNote(''); st.fcopy = '';
+    const r = await call('exportFreeze', { id, format });
+    if (r.error || r.allowed === false || !r.ok) { setNote(r.sentence || 'The file was not made.', true); render(false); return; }
+    const ok = download(r.filename, r.mime, r.content);
+    setNote(ok ? `Download started: ${r.filename}${r.withheld ? ` (${r.withheld} rows withheld: project no longer on the allow-list)` : ''}. If no file appears, copy the CSV below.` : 'This browser blocked the download. Copy the CSV below instead.', !ok);
+    st.fcopy = r.content;
+    render(false);
+  };
   const scan = async (force) => {
     if (st.busy) return;
     st.busy = 'Scanning…'; st.note = ''; render();
@@ -42,10 +80,12 @@ async function pageApp(ctx, live) {
     render(true);
     window.scrollTo(0, 0);
   };
-  const back = () => { cancelAll(); st.key = null; render(); const el = root.querySelector('.lr'); el && el.focus({ preventScroll: true }); };
+  const back = () => { cancelAll(); st.key = null; st.fz = null; render(); const el = root.querySelector('.lr'); el && el.focus({ preventScroll: true }); };
   const goSettings = () => { st.tab = 'settings'; st.key = null; render(); };
   const act = {
-    live, scan, open, settings: goSettings,
+    live, scan, open, settings: goSettings, pickPeriod, customPeriod, freeze, openFreeze, exportFz,
+    note: (t) => { setNote(t); render(false); },
+    fzMore: () => { st.fzLimit += 400; render(false); },
     filter: (v) => { st.filter = v; st.limit = 60; render(); },
     more: () => { st.limit += 120; render(); },
     toggleGroup: (v) => { st.open[v] = !st.open[v]; render(false); },
@@ -83,11 +123,11 @@ async function pageApp(ctx, live) {
 
   function bar() {
     return h('nav', { class: 'bar', 'aria-label': 'Ghost Approval' },
-      st.key ? h('button', { class: 'back', onclick: back }, '← All changes') : h('span', { class: 'hidem' }, 'Jira / Apps /'),
-      st.key ? h('span', { class: 'crumbk' }, st.key) : h('span', { class: 'crumbk' }, 'Ghost Approval'),
+      st.key || st.fz ? h('button', { class: 'back', onclick: back }, '← All changes') : h('span', { class: 'hidem' }, 'Jira / Apps /'),
+      st.key ? h('span', { class: 'crumbk' }, st.key) : h('span', { class: 'crumbk' }, st.fz ? 'Frozen population' : 'Ghost Approval'),
       h('span', { class: 'sp' }),
       st.key && st.cmp ? h('button', { class: 'replay', onclick: () => play(st.cmp, st.after), 'aria-label': 'Replay the comparison' }, '↻ replay') : null,
-      !st.key && d && d.admin ? h('div', { class: 'tabs', role: 'tablist' },
+      !st.key && !st.fz && d && d.admin ? h('div', { class: 'tabs', role: 'tablist' },
         h('button', { class: 'tab', role: 'tab', 'aria-selected': String(st.tab === 'changes'), onclick: () => { st.tab = 'changes'; render(); } }, 'Changes'),
         h('button', { class: 'tab', role: 'tab', 'aria-selected': String(st.tab === 'settings'), onclick: goSettings }, 'Settings')) : null);
   }
@@ -104,6 +144,7 @@ async function pageApp(ctx, live) {
       settingsView(holder, async () => { await load(); });
       return;
     }
+    if (st.fz) { mount(root, bar(), h('main', { class: 'pad' }, frozenView(st.fz, st, act))); return; }
     if (st.key) {
       const row = d.rows.find((r) => r.key === st.key);
       if (!row) { st.key = null; return render(); }
@@ -118,7 +159,7 @@ async function pageApp(ctx, live) {
       return;
     }
     const total = d.counts ? d.counts.total : 0;
-    if (total === 0) { mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null)); return; }
+    if (total === 0 && !d.period) { mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null)); return; }
     mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching })));
   }
 
