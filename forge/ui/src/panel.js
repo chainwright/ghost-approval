@@ -1,0 +1,89 @@
+// C: issue panel. For the person Jira credits on a ghost row: "Was this you?" with Yes / No / "I set up this rule" + an
+// optional note (resolver `answer`, contract in app/forge/src/loop.ts). Answered states show the time, the internal
+// comment and the exception item. Everyone else on the viewer list sees the row, calm.
+import { h, mount, dateTimeLocal } from './dom.js';
+import { flap, flipIn } from './flap.js';
+import { call, openIssue } from './api.js';
+import { tag, isGhost, answerLine, voteKind } from './verdict.js';
+
+const KBD = { yes: 'Y', no: 'N', rule: 'R' };
+const NOTE_MAX = 1000;
+
+export async function panelApp(root) {
+  let d = null, res = null, busy = false, note = '';
+  const load = async () => { d = await call('getPanel'); render(); };
+  const send = async (answer) => {
+    if (busy) return;
+    busy = true; render();
+    res = await call('answer', { answer, note });
+    busy = false;
+    d = await call('getPanel');
+    render(true);
+  };
+  const onKey = (e) => {
+    if (e.target && /TEXTAREA|INPUT/.test(e.target.tagName)) return;
+    const w = d && d.wasThisYou;
+    if (!w || w.answered || busy || e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    const v = k === 'y' ? 'yes' : k === 'n' ? 'no' : k === 'r' ? 'rule' : null;
+    if (v && w.options.some((o) => o.value === v)) { e.preventDefault(); send(v); }
+  };
+  document.addEventListener('keydown', onKey);
+
+  function answered(a) {
+    const lamp = a.status === 'ratified' ? 'g' : a.status === 'disputed' ? 'r' : '';
+    const title = a.status === 'ratified' ? 'Answered: yes, this was me' : a.status === 'disputed' ? 'Answered: no, not me' : 'Answered: I set up this rule';
+    const color = a.status === 'ratified' ? 'var(--grn-text)' : a.status === 'disputed' ? 'var(--red-text)' : 'var(--ink2)';
+    return h('div', { class: 'done' },
+      h('span', { class: 'lampw', style: { color } }, h('span', { class: 'lamp ' + lamp, 'aria-hidden': 'true' }), title),
+      h('p', null, `Recorded ${dateTimeLocal(a.at)}. `, a.commentWritten ? 'Added to this change as an internal comment.' : 'The internal comment is not written yet.'),
+      a.note ? h('p', null, `Your note: “${a.note}”`) : null,
+      a.status === 'disputed' ? h('p', null, a.exceptionKey
+        ? ['Exception ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, a.exceptionKey), ' is open and linked for the change manager.']
+        : 'No exception item is open yet.') : null,
+      !a.complete ? h('div', { class: 'acts' }, h('button', { class: 'btn', disabled: busy, onclick: () => send(a.answer) }, busy ? 'Sending…' : 'Finish the write-back')) : null);
+  }
+
+  function render(focusResult = false) {
+    if (!d) { mount(root, h('p', { class: 'sub', role: 'status' }, 'Loading…')); return; }
+    if (d.error) { mount(root, h('div', { class: 'pcard' }, h('p', { class: 'sub' }, d.sentence), h('p', { class: 'fine' }, d.action), h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: load }, 'Try again')))); return; }
+    if (!d.row) { mount(root, h('div', { class: 'pcard' }, h('div', { class: 'hd' }, h('span', { class: 'over' }, 'Ghost Approval')), h('p', { class: 'sub' }, d.sentence))); return; }
+    const r = d.row, w = d.wasThisYou;
+    const a = (w && w.answered) || r.answer;
+    const g = isGhost(r.verdict);
+    const k = voteKind(r.recordedVote);
+    const card = h('section', { class: 'pcard', 'aria-label': 'Ghost Approval' },
+      h('div', { class: 'hd' }, h('span', { class: 'over' }, 'Ghost Approval'),
+        g ? h('span', { class: 'lampw', style: { color: 'var(--red-text)' } }, h('span', { class: 'lamp r' + (a ? '' : ' blink'), 'aria-hidden': 'true' }), r.label) : tag(r.verdict)));
+    if (w && !a) {
+      const mb = h('div', { class: 'minib', role: 'group', 'aria-label': `Jira History credits you. Approvals record: your vote ${k === 'pending' ? 'is pending' : 'is not recorded'}.` },
+        h('div', { class: 'mr' }, h('small', null, 'Jira History'), flap('CREDITS YOU', { cls: 'sm', n: 11 })),
+        h('div', { class: 'mr' }, h('small', null, 'Approvals record · your vote'), flap(k === 'pending' ? 'PENDING' : k === 'declined' ? 'DECLINED' : 'NONE', { cls: 'sm red', n: 11 })));
+      flipIn(mb, 150);
+      const ta = h('textarea', { id: 'note', maxlength: String(NOTE_MAX), 'aria-describedby': 'notecount', placeholder: 'For example: the CAB rule approves this request type under my name',
+        oninput: (e) => { note = e.target.value; cnt.textContent = `${note.length} / ${NOTE_MAX}`; } });
+      ta.value = note;
+      const cnt = h('div', { id: 'notecount', class: 'count' }, `${note.length} / ${NOTE_MAX}`);
+      card.append(mb,
+        h('h2', { class: 'ask disp', id: 'askq' }, 'Was this you?'),
+        h('p', { class: 'sub' }, w.question),
+        h('label', { class: 'lbl', for: 'note' }, 'Note (optional)'), ta, cnt,
+        h('div', { class: 'acts', role: 'group', 'aria-labelledby': 'askq' }, w.options.map((o) =>
+          h('button', { class: 'btn' + (o.value === 'yes' ? ' pri' : o.value === 'no' ? ' no' : ''), disabled: busy, 'aria-keyshortcuts': KBD[o.value], onclick: () => send(o.value) },
+            o.label, KBD[o.value] ? h('kbd', { 'aria-hidden': 'true' }, KBD[o.value]) : null))),
+        h('p', { class: 'fine' }, 'Often an automation rule runs under a person’s name. You haven’t done anything wrong. Your answer and its time are added to the change as an internal comment.'));
+    } else {
+      card.append(
+        h('p', { class: 'kv' }, h('b', null, 'Jira credits: '), r.credited, ' · ', h('b', null, 'Their recorded vote: '), r.recordedVote),
+        h('p', { class: 'kv' }, r.sentence),
+        a ? (w ? answered(a) : h('p', { class: 'kv' }, h('b', null, answerLine(a)), a.exceptionKey ? [' · ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, `Open ${a.exceptionKey}`)] : null))
+          : h('p', { class: 'fine' }, r.action));
+    }
+    const out = [card];
+    if (res) out.push(h('div', { class: 'msg ' + (res.ok ? 'ok' : 'warn'), role: 'status', tabindex: '-1', id: 'res' }, res.sentence, res.action ? ' ' + res.action : ''));
+    mount(root, ...out);
+    if (focusResult) { const el = root.querySelector('#res'); el && el.focus(); }
+  }
+  render();
+  await load();
+}

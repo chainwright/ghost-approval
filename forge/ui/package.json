@@ -1,0 +1,21 @@
+{
+  "name": "ghost-approval-ui",
+  "version": "0.5.0",
+  "private": true,
+  "description": "Ghost Approval Custom UI (design2 direction 3, Departures). One bundle serves the global page and the issue panel; it talks to the existing resolvers through @forge/bridge.",
+  "type": "module",
+  "scripts": {
+    "fonts": "node scripts/fonts.mjs",
+    "build": "vite build",
+    "dev": "vite --port 5199 --strictPort",
+    "check": "node scripts/contrast.mjs && node scripts/check.mjs"
+  },
+  "dependencies": {
+    "@forge/bridge": "7.4.0"
+  },
+  "devDependencies": {
+    "vite": "6.3.5",
+    "@fontsource-variable/archivo": "5.2.8",
+    "@fontsource/ibm-plex-mono": "5.2.7"
+  }
+}
