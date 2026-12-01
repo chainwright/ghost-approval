@@ -85,8 +85,53 @@ export function prepareInput(raw: RawChangeRecords): ClassifyInput {
     const map: Record<string, ApprovalTransition | null> = {};
     for (const s of steps) if (s.finalDecision === 'approved') map[s.id] = findApprovalTransition(raw.changelog, s);
     input.transitions = map;
+    input.firstImplementation = findFirstImplementation(raw.changelog, steps.map((s) => s.name));
   }
   return input;
+}
+
+/**
+ * D10 (P0 5): the earliest History entry that moved the change into a status whose name reads like implementation
+ * (the same name rule as "went ahead"), leaving out any status that is an approval step's own name. Pure.
+ */
+export function findFirstImplementation(changelog: readonly ChangelogEntry[], stepNames: readonly string[] = []): { at: string; status: string; changelogId: string } | null {
+  const own = new Set(stepNames.map((n) => n.trim().toLowerCase()));
+  let best: { at: string; status: string; changelogId: string; t: number } | null = null;
+  for (const e of changelog) {
+    const to = e.items.find((i) => i.field === 'status')?.toString;
+    if (!to || own.has(to.trim().toLowerCase()) || !IMPLEMENTATION_STATUS.test(to)) continue;
+    const t = parseJiraTime(e.created);
+    if (!Number.isFinite(t)) continue;
+    if (!best || t < best.t) best = { at: e.created, status: to.trim(), changelogId: e.id, t };
+  }
+  return best ? { at: best.at, status: best.status, changelogId: best.changelogId } : null;
+}
+
+/** "2026-11-03 09:15 UTC" from epoch ms. Pure: formats a time that came in with the records. */
+function utcMinute(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/**
+ * D10 (P0 5): was every approval decided only after the change had already moved into implementation? True when the
+ * first move into an implementation-like status is earlier than the earliest approved step's completedDate, by more
+ * than the transition window (so the approval's own transition into "Awaiting implementation" never counts). A change
+ * approved once before it started and re-approved later is not flagged: the earliest approval is the one compared.
+ */
+export function approvedAfterStart(input: ClassifyInput): { implMs: number; approvedMs: number; status: string } | null {
+  const fi = input.firstImplementation;
+  if (!fi || input.approvals?.kind !== 'ok') return null;
+  const implMs = parseJiraTime(fi.at);
+  if (!Number.isFinite(implMs)) return null;
+  let approvedMs: number | undefined;
+  for (const s of input.approvals.steps) {
+    if (s.finalDecision !== 'approved') continue;
+    const t = stepCompletedMs(s);
+    if (t === undefined) return null; // an approved step without a time: no time order can be stated
+    if (approvedMs === undefined || t < approvedMs) approvedMs = t;
+  }
+  if (approvedMs === undefined) return null;
+  return implMs < approvedMs - TRANSITION_WINDOW_MS.before ? { implMs, approvedMs, status: fi.status } : null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -103,7 +148,8 @@ interface StepOutcome {
 
 /** Higher = shown first. A row with several approved steps takes its most severe step. */
 const SEVERITY: Record<VerdictClass, number> = {
-  GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
+  GHOST: 11, GHOST_NO_SNAPSHOT: 10, PROCEEDED_UNAPPROVED: 9, APPROVED_AFTER_START: 8, SELF_APPROVED: 7, NO_APPROVAL_IMPLEMENTED: 6,
+  CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
 };
 
 /**
@@ -187,6 +233,7 @@ function classifyStep(input: ClassifyInput, step: ApprovalStep, view: ApprovalsV
 function render(input: ClassifyInput, o: {
   verdict: VerdictClass; reason: ReasonCode; noRecordKind?: NoRecordKind; credited?: ApprovalTransition['author'] | null;
   recordedVote?: RecordedVote | null; voteSource?: Row['voteSource']; transitionId?: string; stepId?: string; notes?: string[];
+  late?: { implMs: number; approvedMs: number; status: string } | null;
 }): Row {
   const credited = o.credited ?? null;
   const rt = input.requestType?.name ?? input.requestType?.id ?? '';
@@ -199,6 +246,9 @@ function render(input: ClassifyInput, o: {
     approved: String(approved),
     step: (input.approvals?.kind === 'ok' ? input.approvals.steps.find((s) => s.id === o.stepId)?.name : undefined) || 'approval',
     status: input.currentStatus || 'an implementation status',
+    implStatus: o.late?.status ?? '',
+    implAt: o.late ? utcMinute(o.late.implMs) : '',
+    approvedAt: o.late ? utcMinute(o.late.approvedMs) : '',
   };
   const copy = REASON_COPY[o.reason];
   const views: string[] = [];
@@ -242,6 +292,9 @@ export function classify(input: ClassifyInput): Row {
   }
   if (a.steps.length === 0) {
     if (isStandard(input)) return render(input, { verdict: 'STANDARD', reason: 'standard_change' });
+    // D10 (P0 5): no approval step, not a standard change, and the change already sits in an implementation-like
+    // status (the status came with the population search). An exception row, not context. Unknown status → unchanged.
+    if (proceededPastApproval(input.currentStatus, '')) return render(input, { verdict: 'NO_APPROVAL_IMPLEMENTED', reason: 'no_approval_step_implemented', noRecordKind: 'no_approval_step' });
     return render(input, { verdict: 'NO_APPROVAL_RECORD', reason: 'no_approval_step', noRecordKind: 'no_approval_step' });
   }
   const approvedSteps = a.steps.filter((s) => s.finalDecision === 'approved');
@@ -274,6 +327,17 @@ export function classify(input: ClassifyInput): Row {
     recordedVote: worst.recordedVote, voteSource: worst.voteSource, stepId: worst.stepId, notes: [...worst.notes, ...notes],
   };
   if (worst.transition) o.transitionId = worst.transition.changelogId;
+  // D10 (P0 5): time order. Only a row that would otherwise pass (or be self-approved) is relabelled; a ghost stays a
+  // ghost and an open question stays open, with a note.
+  const late = approvedAfterStart(input);
+  if (late) {
+    const said = `approved ${utcMinute(late.approvedMs)}, after the change first moved into "${late.status}" ${utcMinute(late.implMs)}`;
+    if (worst.verdict === 'PERSON' || worst.verdict === 'SELF_APPROVED' || worst.verdict === 'AUTOMATION_APP') {
+      if (worst.verdict === 'SELF_APPROVED') o.notes = [...(o.notes ?? []), 'also self-approved: the credited person reported this change'];
+      if (worst.verdict === 'AUTOMATION_APP') o.notes = [...(o.notes ?? []), 'the approval transition was made by an app account'];
+      o.verdict = 'APPROVED_AFTER_START'; o.reason = 'approved_after_start'; o.late = late;
+    } else o.notes = [...(o.notes ?? []), `also: ${said}`];
+  }
   return render(input, o);
 }
 

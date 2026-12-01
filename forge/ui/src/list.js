@@ -1,7 +1,7 @@
 // A: the global page. Split-flap count headline, then the calm list (direction 1), filters by verdict.
 import { h, timeLocal, plural } from './dom.js';
 import { flap, flipOnce } from './flap.js';
-import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, meta, isGhost, tag, answerLine, voteLabel, dispositionLine } from './verdict.js';
+import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, EXCEPTION_WORDS, GHOSTS_FILTER, meta, isGhost, tag, answerLine, voteLabel, dispositionLine } from './verdict.js';
 import { matchBoard } from './detail.js';
 import { openIssue } from './api.js';
 import { banner } from './states.js';
@@ -9,27 +9,84 @@ import { periodBar, populationNotes, freezeBox, periodLabel } from './audit.js';
 
 const PAGE = 60;
 
-// D6 (P0 9): the hero says what the count is in audit words, and the no-approval-step count is context, not a failure
-// rate (seat 02: "552 NO APPROVAL RECORD" read as "96% of my changes failed").
+// D10 (build-r3 P0 6, 8, 13; seats 02, 12, WOW). The first screen, top to bottom:
+//   1. one plain line per persona (change manager, auditor), above the counter;
+//   2. the counter. The split-flap board is spent only when there is a ghost to announce (g ≥ 1). With no ghost there is
+//      no giant "0 GHOSTS": a plain count of the exceptions the scan did find, and the most serious one leads;
+//   3. every number adds up: the breakdown line sums to the Exceptions chip ("1 GHOST" vs "Exceptions 3" no longer reads
+//      as two different counts).
+export function exceptionCounts(c) {
+  const bv = (c && c.byVerdict) || {};
+  const parts = EXCEPTION_WORDS.map(([vs, words]) => [vs.reduce((n, v) => n + (bv[v] || 0), 0), words]).filter(([n]) => n > 0);
+  return { total: parts.reduce((n, [x]) => n + x, 0), parts, text: parts.map(([n, w]) => `${n} ${w}`).join(' · ') };
+}
+
+/** One plain line per persona, above the counter. No jargon: what you do here today. */
+export function personaLines(d) {
+  const c = d.counts || { total: 0 };
+  const ex = exceptionCounts(c);
+  const need = d.dispositions ? d.dispositions.needed : ex.total;
+  const where = d.period ? `in ${d.period.label}` : 'on this site';
+  const look = `${plural(ex.total, 'change')} ${where} ${ex.total === 1 ? 'needs' : 'need'} a second look before the audit`;
+  const mgr = !c.total ? (d.period ? `No change is dated in ${d.period.label}.` : 'No change has been checked yet.')
+    : !ex.total ? `Nothing ${where} needs your decision: no exception in ${plural(c.total, 'change')} checked.`
+      : need ? `${look}; ${need} still ${need === 1 ? 'waits' : 'wait'} for your decision. Open a row to record it.`
+        : `${look}; your decision is recorded on each.`;
+  const aud = c.total
+    ? `Pick the period, press “Freeze this population”, then download the CSV. It lists who Jira credits, every vote on record and each decision above, and you can re-check its fingerprint yourself.`
+    : 'Once the changes are read, you freeze a period and download it as a CSV you can re-check yourself.';
+  return h('div', { class: 'who', role: 'group', 'aria-label': 'What this page is for' },
+    h('p', null, h('b', null, 'Change manager: '), mgr),
+    h('p', null, h('b', null, 'Auditor: '), aud));
+}
+
 function hero(d) {
   const c = d.counts || { total: 0, ghost: 0, noRecord: 0, byVerdict: {} };
   const g = c.ghost;
-  const word = g === 1 ? 'GHOST' : 'GHOSTS';
-  const ctx = c.noRecord ? `${c.noRecord} ${c.noRecord === 1 ? 'request has' : 'requests have'} no approval step — context, not exceptions` : 'Every change checked has an approval step';
-  const line = `${g} ${g === 1 ? 'approval' : 'approvals'} not attributable (${g === 1 ? 'ghost' : 'ghosts'}) in ${c.total} ${c.total === 1 ? 'change' : 'changes'} checked. ${ctx}.`;
-  const el = h('div', { class: 'heroA' },
-    h('div', { class: 'lft' },
-      h('h1', { class: 'big', 'aria-label': line },
-        flap(String(g), { cls: 'xl' + (g > 0 ? ' red' : '') }),
-        flap(word, { cls: 'xl' })),
-      h('div', { class: 'hsub', 'aria-hidden': 'true' }, `${g === 1 ? 'Approval' : 'Approvals'} not attributable to the approver of record`)),
-    h('div', { class: 'cnt', 'aria-hidden': 'true' },
-      h('div', { class: 'ln' }, flap(`${c.total} CHECKED`, { cls: 'md' })),
-      h('div', { class: 'hctx' }, ctx)));
-  // D8 (P0 12): the counter flips once per new count in this browser session: not on a filter click, a period change
-  // or a reload with the same numbers.
-  flipOnce(el, `hero:${g}:${c.total}`, 200);
-  return el;
+  const ex = exceptionCounts(c);
+  const checked = `${plural(c.total, 'change')} checked`;
+  const ctx = c.noRecord ? `${c.noRecord} more ${c.noRecord === 1 ? 'request has' : 'requests have'} no approval step and ${c.noRecord === 1 ? 'is' : 'are'} not implemented yet, or ${c.noRecord === 1 ? 'is' : 'are'} not service ${c.noRecord === 1 ? 'request' : 'requests'}: listed below as context.` : '';
+  if (g > 0) {
+    const word = g === 1 ? 'GHOST' : 'GHOSTS';
+    const others = ex.total - g;
+    const line = `${g} ${g === 1 ? 'approval' : 'approvals'} not attributable (${g === 1 ? 'ghost' : 'ghosts'}) in ${checked}. ${plural(ex.total, 'exception')} in total: ${ex.text}.`;
+    const el = h('div', { class: 'heroA' },
+      h('div', { class: 'lft' },
+        h('h1', { class: 'big', 'aria-label': line },
+          flap(String(g), { cls: 'xl red' }),
+          flap(word, { cls: 'xl' })),
+        h('div', { class: 'hsub', 'aria-hidden': 'true' }, `${g === 1 ? 'Approval' : 'Approvals'} not attributable to the approver of record`)),
+      h('div', { class: 'cnt', 'aria-hidden': 'true' },
+        h('div', { class: 'hsum' }, others > 0 ? `${plural(ex.total, 'exception')} in ${checked}: ` : `${plural(ex.total, 'exception')} in ${checked}.`, others > 0 ? h('span', null, ex.text + '.') : null),
+        ctx ? h('div', { class: 'hctx' }, ctx) : null));
+    // D8 (P0 12): the counter flips once per new count in this browser session: not on a filter click, a period change
+    // or a reload with the same numbers.
+    flipOnce(el, `hero:${g}:${c.total}`, 200);
+    return el;
+  }
+  // No ghost: say what the scan did find, in plain type. The "make one" card and the lead finding carry the screen.
+  const head = ex.total ? `${plural(ex.total, 'exception')} in ${checked}` : c.total ? `No exception in ${checked}` : d.period ? `No change dated in ${d.period.label}` : 'No change checked yet';
+  return h('div', { class: 'heroP' },
+    h('h1', { class: 'hplain' }, head),
+    h('p', { class: 'hsum' }, ex.total ? [h('span', null, ex.text + '. '), 'No approval is mis-credited (0 ghosts).'] : c.total ? 'No approval is mis-credited, none went ahead unapproved, none was self-approved.' : ''),
+    ctx ? h('p', { class: 'hctx' }, ctx) : null);
+}
+
+/** D10 (P0 6): with no ghost on the site, the first thing under the count is the most serious exception the scan did
+ *  find on this site's own data (for example a self-approved sample change), with its sentence and one button. */
+export function leadFinding(d, act) {
+  if (!d.site || d.site.ghost !== 0) return null;
+  const inView = (d.rows || []).find((r) => EXCEPTIONS.includes(r.verdict));
+  const L = inView ? { key: inView.key, verdict: inView.verdict, sentence: inView.sentence, requestType: inView.requestType } : d.site.lead;
+  if (!L) return null;
+  const n = inView ? exceptionCounts(d.counts).total : d.site.exceptions;
+  return h('section', { class: 'lead', 'aria-labelledby': 'leadh' },
+    h('div', { class: 'over' }, inView || !d.period ? 'Most serious finding on this site' : 'Most serious finding on this site · outside the period in view'),
+    h('h2', { id: 'leadh', class: 'leadh' }, tag(L.verdict, meta(L.verdict).label), h('span', { class: 'leadk' }, L.key), L.requestType ? h('span', { class: 'leadrt' }, L.requestType) : null),
+    h('p', { class: 'leads' }, L.sentence),
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn pri', onclick: () => act.open(L.key) }, `Open ${L.key}`),
+      n > 1 ? h('span', { class: 'leadn' }, `${n - 1} more ${n - 1 === 1 ? 'exception' : 'exceptions'} in the list below`) : null));
 }
 
 /** D6 (P0 1): a site with no ghost yet shows how to make one with your own name, instead of a dead "0 GHOSTS" page.
@@ -39,6 +96,13 @@ function hero(d) {
 export const showReproduce = (d) => (d.site ? d.site.ghost === 0 : !!d.counts && d.counts.ghost === 0 && !d.period);
 
 export function reproduceCard(d, act) {
+  // D10 (P0 6, seat 02): when a real finding leads the screen, the recipe waits behind one line; it is open by default
+  // only when the scan found nothing to show (then it is the lead), or before the first scan.
+  if (act.reproOpen === false) {
+    return h('section', { class: 'repro shut', 'aria-labelledby': 'reproh' },
+      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name in 90 s, on a test change. ',
+        h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the 3 steps')));
+  }
   const watching = !!act.watching;
   const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
   const scanned = !!(d.health && d.health.lastScan);
@@ -47,8 +111,8 @@ export function reproduceCard(d, act) {
   const mb = card ? matchBoard(card.row, card.det) : null;
   const day = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
   return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
-    h('div', { class: 'over' }, 'Not reproduced on this site yet'),
-    h('h2', { id: 'reproh', class: 'rh disp' }, 'Reproduce it here in 90 s'),
+    h('div', { class: 'over' }, 'No ghost on this site yet'),
+    h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval you never gave: 90 s'),
     mb ? h('div', { class: 'rboard' },
       h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
         h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
@@ -56,20 +120,21 @@ export function reproduceCard(d, act) {
       h('p', { class: 'dp next' }, h('b', null, 'Make the last line not match: 3 steps ↓'))) : null,
     h('p', { class: 'dp' }, scanned
       ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space with change approvals.'
-      : 'This site has not finished its first scan yet, so no change is listed here. The recipe works the same: make a ghost with your own name. You need project admin on a service space with change approvals.'),
+      : 'No change from this site is listed here yet. The recipe works the same: make a ghost with your own name. You need project admin on a service space with change approvals.'),
     h('ol', { class: 'steps' },
       h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Raise it on behalf of a colleague, so you are not its reporter.',
         scanned ? h('span', { class: 'cand' }, site.waiting.length
           ? ['Waiting for approval on this site now: ', site.waiting.map((w, i) => [i ? ', ' : '', h('button', { class: 'linkbtn', title: w.requestType || '', onclick: () => openIssue(w.key) }, w.key)]), '. Check that you are one of its approvers.']
           : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
       h('li', null, h('b', null, 'Add a rule: '), 'Project settings → Automation → Create rule. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. In Rule details set ', h('b', { class: 'hl' }, 'Actor: you'), '. Turn it on.'),
-      h('li', null, h('b', null, 'Comment on that change. '), 'The rule approves it under your name. The row lands here within seconds, credited to you, without waiting for the hourly re-check.')),
+      h('li', null, h('b', null, 'Comment on that change, then come back to this tab. '), 'The rule approves it under your name. Within seconds, without waiting for the hourly re-check, this page opens the two boards for that change, with your name on them.')),
     scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',
       site.approved.map((a, i) => [i ? ' · ' : '', h('button', { class: 'linkbtn', onclick: () => act.open(a.key) }, a.key), ` ${a.credited}, ${day(a.completedAt)}`])) : null,
     scanned && !site.approved.length ? h('p', { class: 'cand' }, site.total ? `None of the ${site.total} changes scanned on this site has an approval a person made by hand, so there is no approved change to show the boards on yet.` : 'The scan found no change on this site yet.') : null,
     h('div', { class: 'acts' },
       d.admin ? h('button', { class: 'btn pri', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now') : null,
-      h('button', { class: 'btn', 'aria-expanded': String(!!act.showRec), onclick: act.toggleRec }, act.showRec ? 'Hide the recording' : 'Watch the labelled recording')),
+      h('button', { class: 'btn', 'aria-expanded': String(!!act.showRec), onclick: act.toggleRec }, act.showRec ? 'Hide the recording' : 'Watch the labelled recording'),
+      act.toggleRepro && act.reproOpen === true && act.reproCanShut ? h('button', { class: 'btn q', 'aria-expanded': 'true', onclick: act.toggleRepro }, 'Hide the steps') : null),
     act.showRec ? h('figure', { class: 'rec' },
       h('video', { src: './recording/reproduce_on_dev_site.mp4', controls: true, muted: true, playsinline: true, preload: 'metadata', 'aria-label': 'Recording of the page flipping after a rule fires, on the builder’s own dev site' }),
       h('figcaption', null, 'Recorded on the builder’s own dev site (one-atlas-tgca), 29 Nov 2026, build 0.6.0-d6: a comment fires a rule whose Actor is the builder, and the page flips by itself. Not data from this site.')) : null,
@@ -94,7 +159,7 @@ function row(r, open) {
   h('span', { class: 'rc' }, r.recordedVote === '—'
     ? h('span', { class: 'pill dash' }, gap ? 'no record' : '—')
     : [h('span', { class: 'pill', title: voteLabel(r.recordedVote).title }, voteLabel(r.recordedVote).short),
-      voteLabel(r.recordedVote).src ? h('small', { class: 'src' }, voteLabel(r.recordedVote).src) : null]),
+      voteLabel(r.recordedVote).cap ? h('small', { class: 'src' }, voteLabel(r.recordedVote).cap) : r.verdict === 'GHOST_NO_SNAPSHOT' ? h('small', { class: 'src', title: 'The app was not watching when this approval happened, so it reads the records afterwards; Jira then lists only the approvers who decided.' }, 'read after the approval') : null]),
   h('span', { class: 'v' }, tag(r.verdict)),
   (g || gap || EXCEPTIONS.includes(r.verdict) || OPEN_QUESTIONS.includes(r.verdict)) ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
   r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null,
@@ -105,7 +170,9 @@ function row(r, open) {
 // ghost is never one line in a wall of 584 "no approval record" rows. Filters (chips) still show any verdict in full.
 export { EXCEPTIONS };
 const GROUP_TEXT = {
-  NO_APPROVAL_RECORD: (n) => `${n} with no approval step, or not a service request: context, not exceptions`,
+  NO_APPROVAL_RECORD: (n) => `${n} with no approval step and not implemented yet, or not a service request: context, not exceptions`,
+  // D10 (P0 5): counted as exceptions; one line when there are many, so they never bury the rows above.
+  NO_APPROVAL_IMPLEMENTED: (n) => `${n} implemented with no approval step on record: exceptions, unless that kind of change is pre-approved (a Jira admin marks the request type as a standard change in Settings)`,
   PERSON: (n) => `${n} with the credited person's own approved vote recorded (an agent acting on that person's account would look the same)`,
   AUTOMATION_APP: (n) => `${n} moved past approval by an app or rule account`,
   STANDARD: (n) => `${n} standard (pre-approved) changes`,
@@ -122,7 +189,7 @@ function byRequestType(rows) {
 function summaryRow(v, rows, st, act) {
   const open = !!(st.open && st.open[v]);
   const text = (GROUP_TEXT[v] || ((n) => `${n} ${meta(v).label.toLowerCase()}`))(rows.length);
-  const detail = v === 'NO_APPROVAL_RECORD' ? ` — by request type: ${byRequestType(rows)}` : '';
+  const detail = v === 'NO_APPROVAL_RECORD' || v === 'NO_APPROVAL_IMPLEMENTED' ? ` — by request type: ${byRequestType(rows)}` : '';
   const lim = (st.openLimit && st.openLimit[v]) || PAGE;
   return h('div', { class: 'grp' },
     h('button', { class: 'lr sum', 'aria-expanded': String(open), onclick: () => act.toggleGroup(v) },
@@ -135,13 +202,13 @@ function summaryRow(v, rows, st, act) {
 export function listView(d, st, act) {
   const c = d.counts || { total: 0, byVerdict: {} };
   if (st.filter === 'EXCEPTIONS') return page(d, st, act, c, exceptionsList(d, st, act));
-  const rows = st.filter === 'ALL' ? d.rows : d.rows.filter((r) => r.verdict === st.filter);
+  const rows = st.filter === 'ALL' ? d.rows : st.filter === GHOSTS_FILTER ? d.rows.filter((r) => isGhost(r.verdict)) : d.rows.filter((r) => r.verdict === st.filter);
   const shown = rows.slice(0, st.limit || PAGE);
   const last = d.health && d.health.lastScan;
   const next = d.schedule && d.schedule.lastStartAt ? new Date(Date.parse(d.schedule.lastStartAt) + 3600_000).toISOString() : null;
   const chip = (v, n, text, dot) => h('button', { class: 'chip', 'aria-pressed': String(st.filter === v), onclick: () => act.filter(v) },
     dot !== undefined ? h('i', { class: dot, 'aria-hidden': 'true' }) : null, text, ' ', h('b', null, String(n)));
-  const listEl = h('div', { class: 'list', role: 'region', 'aria-label': `Changes, ${st.filter === 'ALL' ? 'all verdicts' : meta(st.filter).label}: ${rows.length}` },
+  const listEl = h('div', { class: 'list', role: 'region', 'aria-label': `Changes, ${st.filter === 'ALL' ? 'all verdicts' : st.filter === GHOSTS_FILTER ? 'approval not attributable (ghost)' : meta(st.filter).label}: ${rows.length}` },
     h('div', { class: 'lh', 'aria-hidden': 'true' }, h('span', null, 'Key'), h('span', null, 'Request type'), h('span', { class: 'c' }, 'Jira credits'), h('span'), h('span', { class: 'r' }, 'Vote recorded'), h('span', null, 'Verdict')),
     shown.map((r) => row(r, act.open)),
     rows.length > shown.length ? h('div', { class: 'more' }, h('button', { onclick: act.more }, `Show ${Math.min(PAGE * 2, rows.length - shown.length)} more · ${rows.length - shown.length} not shown`)) : null,
@@ -149,15 +216,22 @@ export function listView(d, st, act) {
   return page(d, st, act, c, listEl);
 }
 
+const BULK = 'NO_APPROVAL_IMPLEMENTED', BULK_INLINE = 5;
 function exceptionsList(d, st, act) {
-  const exc = EXCEPTIONS.flatMap((v) => d.rows.filter((r) => r.verdict === v));
+  // D10 (P0 5): "implemented with no approval step" can be most of a site. Up to 5 are listed like any exception; more
+  // than that become one counted line (still exceptions, still in the count) under the rows that name a person.
+  const bulk = d.rows.filter((r) => r.verdict === BULK);
+  const fold = bulk.length > BULK_INLINE;
+  const exc = EXCEPTIONS.filter((v) => !(fold && v === BULK)).flatMap((v) => d.rows.filter((r) => r.verdict === v));
+  const total = exc.length + (fold ? bulk.length : 0);
   const open = OPEN_QUESTIONS.flatMap((v) => d.rows.filter((r) => r.verdict === v));
   const rest = ORDER.filter((v) => !EXCEPTIONS.includes(v) && !OPEN_QUESTIONS.includes(v)).map((v) => [v, d.rows.filter((r) => r.verdict === v)]).filter(([, rs]) => rs.length);
-  return h('div', { class: 'list', role: 'region', 'aria-label': `Exceptions: ${exc.length}; open questions: ${open.length}; other verdicts summarised` },
+  return h('div', { class: 'list', role: 'region', 'aria-label': `Exceptions: ${total}; open questions: ${open.length}; other verdicts summarised` },
     h('div', { class: 'lh', 'aria-hidden': 'true' }, h('span', null, 'Key'), h('span', null, 'Request type'), h('span', { class: 'c' }, 'Jira credits'), h('span'), h('span', { class: 'r' }, 'Vote recorded'), h('span', null, 'Verdict')),
     exc.map((r) => row(r, act.open)),
-    exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: no ghost, no change that went ahead without approval, no self-approval.') : null,
-    exc.length && d.dispositions ? h('div', { class: 'subh' }, d.dispositions.needed ? `Dispositions: ${d.dispositions.recorded} of ${exc.length} recorded · ${d.dispositions.needed} still ${d.dispositions.needed === 1 ? 'needs' : 'need'} the change manager` : `Dispositions: all ${exc.length} recorded`) : null,
+    fold ? summaryRow(BULK, bulk, st, act) : null,
+    total === 0 ? h('div', { class: 'more' }, 'No exceptions: no ghost, no change that went ahead without approval or was approved late, no self-approval, none implemented with no approval step.') : null,
+    total && d.dispositions ? h('div', { class: 'subh' }, d.dispositions.needed ? `Decisions (dispositions): ${d.dispositions.recorded} of ${total} recorded · ${d.dispositions.needed} still ${d.dispositions.needed === 1 ? 'needs' : 'need'} the change manager` : `Decisions (dispositions): all ${total} recorded`) : null,
     // D8 (P0 8, seat 02): a pending step is not an exception; it is listed here, under its own heading, and not counted.
     open.length ? h('div', { class: 'subh' }, `Open questions, not counted as exceptions: ${open.length}`) : null,
     open.map((r) => row(r, act.open)),
@@ -172,9 +246,12 @@ function page(d, st, act, c, listEl) {
   return h('div', null,
     h('div', { class: 'over' }, `Change approvals · ${d.period ? `${d.period.label} (${d.period.from} – ${d.period.to}, by approval date)` : periodLabel(d)} · ${plural(c.total, 'change')}`),
     periodBar(d, st, act),
+    personaLines(d),
     hero(d),
     // D6 (hound B1): the old lede claimed the vote never existed; the rows show it as pending. Said as the records say it.
     h('p', { class: 'lede' }, 'A ghost: Jira credits a person with the approval, but that person’s own vote is not recorded as approved. In audit terms, the approval is not attributable to the approver of record.'),
+    // D10 (P0 6): no ghost → the most serious real finding of this site leads, then the "make one" card.
+    leadFinding(d, act),
     // D9 (P0 11): on a site with no ghost the card comes right under the count, before the population small print.
     showReproduce(d) ? reproduceCard(d, act) : null,
     h('div', { class: 'meta' }, [last ? `last checked ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} confirmed (self-attested) · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
@@ -187,7 +264,9 @@ function page(d, st, act, c, listEl) {
     h('div', { class: 'filters', role: 'group', 'aria-label': 'Filter by verdict' },
       chip('EXCEPTIONS', EXCEPTIONS.reduce((n, v) => n + ((c.byVerdict && c.byVerdict[v]) || 0), 0), 'Exceptions'),
       chip('ALL', c.total, 'All'),
-      ORDER.filter((v) => c.byVerdict && c.byVerdict[v]).map((v) => chip(v, c.byVerdict[v], meta(v).chip, meta(v).dot))),
+      // D10 (P0 8): one chip for both ghost kinds, so the chip equals the counter; the row says where the vote was read.
+      c.ghost ? chip(GHOSTS_FILTER, c.ghost, meta('GHOST').chip, 'r') : null,
+      ORDER.filter((v) => !isGhost(v) && c.byVerdict && c.byVerdict[v]).map((v) => chip(v, c.byVerdict[v], meta(v).chip, meta(v).dot))),
     listEl,
     about(d, act));
 }

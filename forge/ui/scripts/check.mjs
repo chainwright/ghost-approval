@@ -121,5 +121,36 @@ const fzv = aud.slice(aud.indexOf('export function frozenView'), aud.indexOf('ex
 if (!/Frozen by/.test(fzv) || !/frozenByName/.test(fzv) || !/creditedAccountId/.test(fzv) || !/x\.disposition/.test(fzv)) bad('frozen view must show who froze it (name and id), account ids and dispositions (P0 9, P0 10)');
 for (const o of vj.DISPOSITION_OPTIONS.map((x) => x.label)) if (!['Exception', 'Control documented', 'Standard change (pre-approved)'].includes(o)) bad(`unexpected disposition "${o}"`);
 if (vj.DISPOSITION_OPTIONS.length !== 3) bad('there are exactly three dispositions (P0 9)');
+// D10 (build-r3 P0 5, 6, 7, 8): two more exception rows; no flap hero without a ghost; persona lines above the counter;
+// counts that add up; plain words instead of "snapshot" on chips and captions; a live ghost opens its board; a running
+// first scan shows its count; the freeze box says exactly what the fingerprint covers.
+for (const v of ['APPROVED_AFTER_START', 'NO_APPROVAL_IMPLEMENTED']) if (!vj.META[v] || !vj.EXCEPTIONS.includes(v) || !vj.ORDER.includes(v)) bad(`${v} must have a label, a place in the order and count as an exception (P0 5)`);
+if (vj.EXCEPTION_WORDS.flatMap(([vs]) => vs).sort().join() !== [...vj.EXCEPTIONS].sort().join()) bad('the counter breakdown (EXCEPTION_WORDS) must cover exactly the exception verdicts, so it sums to the Exceptions chip (P0 8)');
+for (const v of vj.ORDER) if (/snapshot/i.test(vj.META[v].chip) || /snapshot/i.test(vj.META[v].label)) bad(`${v}: "snapshot" is back on a chip or label (P0 8: plain words)`);
+if (vj.META.GHOST.chip !== vj.META.GHOST_NO_SNAPSHOT.chip) bad('both ghost kinds share one chip, so the chip equals the counter (P0 8)');
+for (const v of ['pending (approval-time snapshot)', 'approved (approval-time snapshot)']) { const l = vj.voteLabel(v); if (/snapshot/i.test(l.cap) || !l.cap) bad(`vote caption for "${v}" must be plain words, got "${l.cap}" (P0 8)`); }
+const heroSrc = lst.slice(lst.indexOf('function hero(d)'), lst.indexOf('export function leadFinding'));
+const gate = heroSrc.indexOf('if (g > 0) {'), firstFlap = heroSrc.indexOf('flap('), plain = heroSrc.indexOf("class: 'heroP'");
+if (gate < 0 || firstFlap < gate || plain < 0 || /flap\(/.test(heroSrc.slice(plain))) bad('list.js hero: the split-flap counter must show only when there is a ghost (no "0 GHOSTS" flap) (P0 6)');
+if (/flap\(`\$\{c\.total\} CHECKED`/.test(lst)) bad('list.js hero: the "N CHECKED" flap is back (seat 12: flaps on plain counts are a gimmick)');
+if (!/personaLines\(d\),\n\s+hero\(d\),/.test(lst) || !/'Change manager: '/.test(lst) || !/'Auditor: '/.test(lst)) bad('one plain line per persona must sit above the counter (P0 8)');
+if (!/leadFinding\(d, act\),/.test(lst) || !/d\.site\.ghost !== 0\) return null/.test(lst)) bad('with no ghost, the most serious real finding must lead the first screen (P0 6)');
+if (!/chip\(GHOSTS_FILTER, c\.ghost,/.test(lst)) bad('the ghost chip must carry the same count as the counter (P0 8)');
+if (/Reproduce it here in 90 s/.test(lst)) bad('the card heading is the plain invitation now (seat 12)');
+if (!/if \(ghost && !st\.key && !st\.fz && st\.tab === 'changes'[^\n]*await open\(L\.key\)/.test(mn)) bad('main.js: a live ghost must open its own board (P0 6, ADV-12-2)');
+if (!/export function scanRunning/.test(st9) || !/run \? run\.head : never \? 'Not scanned yet\.'/.test(st9)) bad('states.js: a running first scan must show its count instead of "Not scanned yet." (P0 6)');
+const setupSrc = st9.slice(st9.indexOf('const SETUP = {'), st9.indexOf('/** No scan yet, or the population is empty. */'));
+if (!setupSrc || /fail|eboard\(/i.test(setupSrc) || !/Scan again/.test(setupSrc) || !/reproduceCard\(/.test(setupSrc)) bad('states.js: a site with nothing to scan yet (no Approvals field) must get a calm setup state: no "failed", no board, "Scan again" and the recipe kept');
+if (!/d\.scan\.setup && SETUP\[d\.scan\.setup\]\) return setupState/.test(st9)) bad('states.js: the setup state must be chosen before the failed state');
+if (/fingerprint of all of it/.test(aud)) bad('audit.js: "fingerprint of all of it" is back (P0 7: say exactly what is hashed)');
+if (!/the first 13 of the 22 columns of every row/.test(aud) || !/are not in the fingerprint/.test(aud)) bad('audit.js: the freeze box must say what the fingerprint covers and what it does not (P0 7)');
+for (const f of files(src)) {
+  if (!f.pathname.endsWith('.js')) continue;
+  const t = readFileSync(f, 'utf8');
+  // Element.append(…, cond ? node : null) prints the text "null" (seat 02's stray line in the answered panel).
+  for (const m of t.matchAll(/\.append\(([^;]*?)\);/gs)) if (/: null\s*\)?$/.test(m[1].trim()) && !/filter\(Boolean\)/.test(m[1])) bad(`${f.pathname.split('/src/')[1]}: .append() may receive null and print "null"`);
+}
+const mock = readFileSync(new URL('mock.js', src), 'utf8');
+if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

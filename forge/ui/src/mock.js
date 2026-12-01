@@ -2,7 +2,10 @@
 // settings.ts). Counts mirror the dev site's 12:13Z scan (D3): 634 changes · 1 ghost · 584 no approval record ·
 // 48 person · 1 cannot determine. People here are fictional (F). Query switches:
 //   view=page|panel  key=ENGS-71  as=admin|lee|viewer|outsider  state=empty|noscan|blocked|failure|notmeasured|error
-//   state=zero (no ghost: the "Reproduce it here" card)  live=1 (a ghost lands 5 s after load, as the trigger would)
+//   state=zero (no ghost: the lead finding + the "make one" line)  live=1 (a ghost lands 5 s after load, as the trigger would)
+//   D10: state=nosetup (fresh site: no Approvals field) / notypes (no change request type): calm setup state
+//        state=clean (no exception at all: the recipe is the lead)  state=scanning (first scan running, a live count)
+//        ghosts=N (N more ghosts read after the approval)  nostep=0 (no "implemented with no approval step" rows)  late=0 (no "approved after it went ahead" row)
 //   answered=yes|no|rule|partial  noexc=1 (no exception project)  vote=absent (asApp group-step form)  getrow=0 (no getRow)
 //   D9: as=manager (a change manager: may record dispositions)  disp=1 (ENGS-71 already has a disposition)
 //       how=1 (with answered=yes|rule: "How did you approve?" already answered)  state=scanfailed (first scan failed, no rows)
@@ -17,9 +20,9 @@ const DISP = { exception: 'Exception', control_documented: 'Control documented',
 const HOW = { meeting: 'In a CAB or change meeting', message: 'In chat or email', verbal: 'In person or on a call', rule: 'The rule itself is the approval', other: 'Another way' };
 const NEXT = 'Next step, for the change manager: record a disposition for this change on the Ghost Approval page (exception, control documented, or standard change).';
 
-const LABEL = { GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', PROCEEDED_UNAPPROVED: 'Went ahead without approval', SELF_APPROVED: 'Self-approved (approver is the reporter)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
-const SEV = { GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0 };
-const EXC = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
+const LABEL = { GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, read after the approval)', PROCEEDED_UNAPPROVED: 'Went ahead without approval', APPROVED_AFTER_START: 'Approved after it went ahead', NO_APPROVAL_IMPLEMENTED: 'Implemented with no approval step', SELF_APPROVED: 'Self-approved (approver is the reporter)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured', AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person' };
+const SEV = { GHOST: 11, GHOST_NO_SNAPSHOT: 10, PROCEEDED_UNAPPROVED: 9, APPROVED_AFTER_START: 8, SELF_APPROVED: 7, NO_APPROVAL_IMPLEMENTED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0 };
+const EXC = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'APPROVED_AFTER_START', 'SELF_APPROVED', 'NO_APPROVAL_IMPLEMENTED'];
 const PEOPLE = ['Dana R.', 'Sam K.', 'Priya N.', 'Jo T.', 'Alex M.', 'Chris B.'];
 
 function makeRows(q) {
@@ -30,13 +33,17 @@ function makeRows(q) {
     key: 'ENGS-71', verdict: 'GHOST', label: LABEL.GHOST, red: true, credited: 'M. Lee',
     recordedVote: absent ? 'no vote recorded' : 'pending (approval-time snapshot)',
     sentence: absent ? 'Jira credits M. Lee with the approval. No vote from M. Lee is recorded.' : "Jira credits M. Lee with the approval. M. Lee's own vote is still pending.",
-    action: 'Ask M. Lee "Was this you?" from the change panel. Until then, treat this approval as unverified.',
+    action: 'Ask M. Lee "Was this you?" on ENGS-71. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.',
     requestType: 'Request a change', scannedAt, answer: null,
   });
   rows.push({ key: 'ITO-9618', verdict: 'CANNOT_DETERMINE', label: 'Cannot determine', red: false, credited: '—', recordedVote: '—', sentence: 'The approval step is still pending, so there is no approval to attribute yet.', action: 'If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again.', requestType: 'Request a change', scannedAt, answer: null });
   // D8 (P0 5): one change that went ahead while its step was pending, one self-approval (fictional).
   rows.push({ key: 'ITO-9620', verdict: 'PROCEEDED_UNAPPROVED', label: LABEL.PROCEEDED_UNAPPROVED, red: false, credited: '—', recordedVote: '—', sentence: 'The "Authorize" approval step is still pending, but the change is already in "Implementing": it went ahead without an approval.', action: 'Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when.', requestType: 'Request an emergency change', scannedAt, answer: null });
   rows.push({ key: 'ENGS-64', verdict: 'SELF_APPROVED', label: LABEL.SELF_APPROVED, red: false, credited: 'Sam K.', recordedVote: 'approved', sentence: "Jira credits Sam K. with the approval and Sam K.'s own approved vote is recorded, but Sam K. also reported this change: the person who raised it approved it.", action: 'If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception.', requestType: 'Request a change', scannedAt, answer: null });
+  // D10: ghosts=N adds N more ghosts seen only on a later read (two-digit counter, "read after the approval" caption).
+  for (let i = 0; i < Number(q.get('ghosts') || 0); i++) rows.push({ key: `ENGS-${90 + i}`, verdict: 'GHOST_NO_SNAPSHOT', label: LABEL.GHOST_NO_SNAPSHOT, red: true, credited: 'M. Lee', recordedVote: 'no vote recorded', sentence: 'Jira credits M. Lee with the approval. No vote from M. Lee is recorded on this read. Decided votes showed on this kind of read in every case measured (2 of 2), so treat it as a ghost. A later "Yes" from M. Lee is self-attested, not approval evidence.', action: `Ask M. Lee "Was this you?" on ENGS-${90 + i}. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.`, requestType: 'Request a change', scannedAt, answer: null });
+  // D10 (P0 5): one change approved after it had already moved into implementation (fictional).
+  if (q.get('late') !== '0') rows.push({ key: 'ITO-9617', verdict: 'APPROVED_AFTER_START', label: LABEL.APPROVED_AFTER_START, red: false, credited: 'Jo T.', recordedVote: 'approved', sentence: 'This change first moved into "Implementing" on 2026-11-12 14:02 UTC, and its approval step was approved on 2026-11-13 09:40 UTC: it was approved after it went ahead.', action: 'Test it as a change-approval exception: an approval decided after implementation started is not a prior approval. Open its History to see who moved it on, and when.', requestType: 'Request a change', scannedAt, answer: null });
   if (q.get('state') === 'notmeasured') rows.push({ key: 'SECOPS-171', verdict: 'NOT_MEASURED', label: 'Not measured', red: false, credited: 'Dana R.', recordedVote: '—', sentence: "The app can't read approvals in this project.", action: "Ask a Jira admin to re-approve the app's access.", requestType: 'Request a change', scannedAt, answer: null });
   for (let i = 0; i < 48; i++) {
     const p = i === 0 ? 'Dana R.' : PEOPLE[i % PEOPLE.length];
@@ -45,18 +52,20 @@ function makeRows(q) {
   const proj = ['ITS', 'ITO', 'HR', 'FAC'];
   for (let i = 0; i < 584; i++) {
     const kind = i % 3 === 0;
+    // D10 (P0 5): of the requests with no approval step, the ones already implemented are exceptions (fictional split).
+    if (!kind && i % 5 === 1 && q.get('nostep') !== '0') { rows.push({ key: `${proj[i % 4]}-${6000 + i}`, verdict: 'NO_APPROVAL_IMPLEMENTED', label: LABEL.NO_APPROVAL_IMPLEMENTED, red: false, credited: '—', recordedVote: '—', sentence: 'No approval step on this request, and the change is in "Completed": it was implemented with no approval on record.', action: `If "${i % 2 ? 'Decommission laptop' : 'Standard change'}" is a pre-approved kind of change, mark that request type as a standard change in Settings. Otherwise test it as a change-approval exception.`, requestType: i % 2 ? 'Decommission laptop' : 'Standard change', scannedAt, answer: null }); continue; }
     rows.push({ key: `${proj[i % 4]}-${6000 + i}`, verdict: 'NO_APPROVAL_RECORD', label: 'No approval record', red: false, credited: kind ? '—' : 'Automation for Jira (app)', recordedVote: '—', sentence: kind ? 'Not a service request: no approval record exists.' : 'No approval step on this request.', action: kind ? 'If this change needs approval, raise it through a request type that has an approval step.' : 'If this change type needs approval, add an approval step to its workflow, or mark its request type as a standard change.', requestType: kind ? '—' : ['Decommission laptop', 'Onboard a new hire', 'Request a change'][i % 3], scannedAt, answer: null });
   }
   // D7: approval-completed dates across Q3–Q4 2026; no-record rows have only a created date.
   rows.forEach((r, i) => {
     const day = Date.UTC(2026, 6, 1) + ((i * 37) % 150) * 86_400_000 + 9 * 3600_000;
     if (r.key === 'ENGS-71') { r.completedAt = '2026-11-29T12:06:12.000Z'; r.createdAt = '2026-11-29T11:58:02.000Z'; }
-    else if (r.verdict === 'NO_APPROVAL_RECORD' || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'PROCEEDED_UNAPPROVED') { r.completedAt = ''; r.createdAt = iso(r.verdict === 'PROCEEDED_UNAPPROVED' ? NOW - 6 * 86_400_000 : day); }
+    else if (r.verdict === 'NO_APPROVAL_RECORD' || r.verdict === 'NO_APPROVAL_IMPLEMENTED' || r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'PROCEEDED_UNAPPROVED') { r.completedAt = ''; r.createdAt = iso(r.verdict === 'PROCEEDED_UNAPPROVED' ? NOW - 6 * 86_400_000 : day); }
     else { r.completedAt = iso(day); r.createdAt = iso(day - 3 * 86_400_000); }
   });
   // D9 (P0 10): identity cells, as src/page.ts toPageRow gives them (fictional ids).
   rows.forEach((r, i) => {
-    const approved = r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED';
+    const approved = r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED' || r.verdict === 'APPROVED_AFTER_START';
     const ghost = r.verdict === 'GHOST';
     const id = ghost ? LEE : approved ? `712020:00000000-0000-4000-8000-${String(100000 + PEOPLE.indexOf(r.credited)).padStart(12, '0')}` : '';
     r.creditedAccountId = id; r.transitionId = ghost || approved ? String(10457 + i) : ''; r.stepId = ghost || approved ? String(7 + i) : r.verdict === 'CANNOT_DETERMINE' || r.verdict === 'PROCEEDED_UNAPPROVED' ? String(7 + i) : '';
@@ -67,13 +76,17 @@ function makeRows(q) {
   return rows.sort((a, b) => SEV[b.verdict] - SEV[a.verdict] || a.key.localeCompare(b.key, 'en', { numeric: true }));
 }
 
-// D9 mock of src/page.ts siteFacts: from the fixture rows themselves.
+// D9/D10 mock of src/page.ts siteFacts: from the fixture rows themselves. Only a clean Person row is the "they agree"
+// example; `lead` is the most serious exception on the site (rows are already sorted by severity).
 function siteOf(all) {
   const newest = (a, b) => String(b || '').localeCompare(String(a || ''));
+  const exc = all.filter((r) => EXC.includes(r.verdict));
+  const top = exc[0] || null;
   return {
-    total: all.length, ghost: all.filter((r) => r.red).length,
+    total: all.length, ghost: all.filter((r) => r.red).length, exceptions: exc.length,
+    lead: top ? { key: top.key, verdict: top.verdict, label: top.label, sentence: top.sentence, requestType: top.requestType } : null,
     waiting: all.filter((r) => r.verdict === 'CANNOT_DETERMINE').slice(0, 5).map((r) => ({ key: r.key, requestType: r.requestType, createdAt: r.createdAt || '' })),
-    approved: all.filter((r) => (r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED') && r.completedAt).sort((a, b) => newest(a.completedAt, b.completedAt)).slice(0, 3).map((r, i) => ({ key: r.key, credited: r.credited, completedAt: r.completedAt, requestType: r.requestType, mine: false, newest: i === 0 })),
+    approved: all.filter((r) => r.verdict === 'PERSON' && r.completedAt).sort((a, b) => newest(a.completedAt, b.completedAt)).slice(0, 3).map((r, i) => ({ key: r.key, credited: r.credited, completedAt: r.completedAt, requestType: r.requestType, mine: false, newest: i === 0 })),
   };
 }
 
@@ -106,12 +119,13 @@ export function mockApi(q) {
   const accountId = who === 'admin' ? ADMIN : who === 'lee' ? LEE : who === 'viewer' ? VIEWER : who === 'manager' ? MANAGER : '712020:00000000-0000-4000-8000-000000000999';
   const admin = who === 'admin';
   const state = q.get('state') || '';
-  let rows = state === 'empty' || state === 'noscan' || state === 'scanfailed' ? [] : makeRows(q);
+  let rows = ['empty', 'noscan', 'scanfailed', 'scanning', 'nosetup', 'notypes'].includes(state) ? [] : makeRows(q);
   const canDispose = admin || who === 'manager';
   const disps = {};
   if (q.get('disp') === '1') disps['ENGS-71'] = { value: 'control_documented', label: DISP.control_documented, reason: 'CAB minute 3 Nov, item 4', by: 'Dana R.', byAccountId: MANAGER, byIsCredited: false, at: iso(NOW - 12 * 60_000), changes: 0 };
   const ghostRow = rows.find((r) => r.key === 'ENGS-71');
   if (state === 'zero') rows = rows.filter((r) => !r.red);
+  if (state === 'clean') rows = rows.filter((r) => !EXC.includes(r.verdict));
   const t0 = Date.now(); let pulse = null;
   const answers = {};
   const pre = q.get('answered');
@@ -145,7 +159,7 @@ export function mockApi(q) {
       if (state === 'error') return { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
       if (state === 'blocked' || who === 'outsider') return notAllowed;
       const c = counts(rows);
-      const scanned = state !== 'noscan' && state !== 'scanfailed';
+      const scanned = !['noscan', 'scanfailed', 'scanning', 'nosetup', 'notypes'].includes(state);
       const shown = withAnswers();
       return {
         allowed: true, admin, canDispose, site,
@@ -153,9 +167,11 @@ export function mockApi(q) {
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: shown,
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.9.0-d9', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.10.0-d10', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." }
-          : state === 'scanfailed' ? { phase: 'failed', done: 0, total: 0, failure: 'No request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.' }
+          : state === 'scanfailed' ? { phase: 'failed', done: 0, total: 0, failure: 'Not measured this time: Jira did not return the population. The schedule retries.', setup: null }
+          : state === 'nosetup' || state === 'notypes' ? { phase: 'failed', done: 0, total: 0, setup: state === 'nosetup' ? 'no_approvals_field' : 'no_change_types', failure: state === 'nosetup' ? 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.' : 'No change request type found yet.' }
+          : state === 'scanning' ? { phase: 'classify', done: 212, total: 580, failure: null }
           : scanned ? { phase: 'done', done: c.total, total: c.total, failure: null } : null,
         schedule: scanned ? { runs: 3, lastStartAt: iso(NOW - 47 * 60_000), recent: [] } : null,
         live: pulse,
@@ -192,7 +208,7 @@ export function mockApi(q) {
       const headerLine = JSON.stringify(['ghost-approval-freeze-v3', P ? P.from : '', P ? P.to : '', jql, '108,109', String(fr.length), 'false', 'true', accountId, frozenAt]);
       const fp = await sha256([headerLine, ...fr.map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.creditedAccountId, r.recordedVote, r.completedDate, r.approverDecisions, r.transitionId, r.stepId, r.disposition, r.dispositionReason, r.dispositionByAccountId, r.dispositionAt]))].join('\n'));
       const m = { fpVersion: 'ghost-approval-freeze-v3', headerLine, frozenByName: NAMES[accountId] || '', requestTypeIds: ['108', '109'], complete: true, coverage: 'Complete: the scan read every change of the population updated in the last 90 days (admin setting).', scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
-        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.9.0-d9', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
+        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.10.0-d10', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
       freezes.unshift({ meta: m, rows: fr });
       return { ok: true, freeze: m, sentence: `Frozen: ${m.count} changes${m.period ? ` in ${m.period.label}` : ''}. Fingerprint ${fp.slice(0, 12)}…` };
     },

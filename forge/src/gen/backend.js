@@ -201,7 +201,7 @@ function errorRowFor(read2) {
   if (status === 0 || status >= 500 && status <= 599) return pick("not_measured_this_time");
   return pick("unmapped");
 }
-var ASK = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item.`;
+var ASK = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.`;
 var RECHECK = () => "Nothing to do now: the scheduled re-check reads it again.";
 var REASON_COPY = {
   person_vote_recorded: { sentence: (v) => `Jira credits ${v.name} with the approval, and ${v.name}'s own approved vote is recorded. An agent acting on ${v.name}'s account would look the same.`, action: () => "No action needed." },
@@ -230,6 +230,10 @@ var REASON_COPY = {
   proceeded_while_pending: { sentence: (v) => `The "${v.step}" approval step is still pending, but the change is already in "${v.status}": it went ahead without an approval.`, action: () => "Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when." },
   proceeded_while_declined: { sentence: (v) => `The "${v.step}" approval step was declined, but the change is in "${v.status}": it went ahead anyway.`, action: () => "Test it as a change-approval exception: open its History to see who moved it on after the decline, and when." },
   self_approved: { sentence: (v) => `Jira credits ${v.name} with the approval and ${v.name}'s own approved vote is recorded, but ${v.name} also reported this change: the person who raised it approved it.`, action: () => "If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception." },
+  // D10 (build-r3 P0 5, seats 01/05/13/17): two more rows from records the scan already holds. Time order comes from
+  // the History read for the approval transition; "no approval step" uses the status that came with the search.
+  approved_after_start: { sentence: (v) => `This change first moved into "${v.implStatus}" on ${v.implAt}, and its approval step was approved on ${v.approvedAt}: it was approved after it went ahead.`, action: () => "Test it as a change-approval exception: an approval decided after implementation started is not a prior approval. Open its History to see who moved it on, and when." },
+  no_approval_step_implemented: { sentence: (v) => `No approval step on this request, and the change is in "${v.status}": it was implemented with no approval on record.`, action: (v) => `If "${v.requestType}" is a pre-approved kind of change, mark that request type as a standard change in Settings. Otherwise test it as a change-approval exception.` },
   approvals_not_read: { sentence: () => "The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.", action: RECHECK },
   changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
@@ -308,14 +312,47 @@ function prepareInput(raw) {
     const map = {};
     for (const s of steps) if (s.finalDecision === "approved") map[s.id] = findApprovalTransition(raw.changelog, s);
     input.transitions = map;
+    input.firstImplementation = findFirstImplementation(raw.changelog, steps.map((s) => s.name));
   }
   return input;
 }
+function findFirstImplementation(changelog, stepNames = []) {
+  const own = new Set(stepNames.map((n) => n.trim().toLowerCase()));
+  let best = null;
+  for (const e of changelog) {
+    const to = e.items.find((i) => i.field === "status")?.toString;
+    if (!to || own.has(to.trim().toLowerCase()) || !IMPLEMENTATION_STATUS.test(to)) continue;
+    const t = parseJiraTime(e.created);
+    if (!Number.isFinite(t)) continue;
+    if (!best || t < best.t) best = { at: e.created, status: to.trim(), changelogId: e.id, t };
+  }
+  return best ? { at: best.at, status: best.status, changelogId: best.changelogId } : null;
+}
+function utcMinute(ms) {
+  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+function approvedAfterStart(input) {
+  const fi = input.firstImplementation;
+  if (!fi || input.approvals?.kind !== "ok") return null;
+  const implMs = parseJiraTime(fi.at);
+  if (!Number.isFinite(implMs)) return null;
+  let approvedMs;
+  for (const s of input.approvals.steps) {
+    if (s.finalDecision !== "approved") continue;
+    const t = stepCompletedMs(s);
+    if (t === void 0) return null;
+    if (approvedMs === void 0 || t < approvedMs) approvedMs = t;
+  }
+  if (approvedMs === void 0) return null;
+  return implMs < approvedMs - TRANSITION_WINDOW_MS.before ? { implMs, approvedMs, status: fi.status } : null;
+}
 var SEVERITY = {
-  GHOST: 9,
-  GHOST_NO_SNAPSHOT: 8,
-  PROCEEDED_UNAPPROVED: 7,
-  SELF_APPROVED: 6,
+  GHOST: 11,
+  GHOST_NO_SNAPSHOT: 10,
+  PROCEEDED_UNAPPROVED: 9,
+  APPROVED_AFTER_START: 8,
+  SELF_APPROVED: 7,
+  NO_APPROVAL_IMPLEMENTED: 6,
   CANNOT_DETERMINE: 5,
   NOT_MEASURED: 4,
   AUTOMATION_APP: 3,
@@ -391,7 +428,10 @@ function render(input, o) {
     required: typeof input.requiredVotes === "number" ? String(input.requiredVotes) : "?",
     approved: String(approved),
     step: (input.approvals?.kind === "ok" ? input.approvals.steps.find((s) => s.id === o.stepId)?.name : void 0) || "approval",
-    status: input.currentStatus || "an implementation status"
+    status: input.currentStatus || "an implementation status",
+    implStatus: o.late?.status ?? "",
+    implAt: o.late ? utcMinute(o.late.implMs) : "",
+    approvedAt: o.late ? utcMinute(o.late.approvedMs) : ""
   };
   const copy = REASON_COPY[o.reason];
   const views = [];
@@ -432,6 +472,7 @@ function classify(input) {
   }
   if (a.steps.length === 0) {
     if (isStandard(input)) return render(input, { verdict: "STANDARD", reason: "standard_change" });
+    if (proceededPastApproval(input.currentStatus, "")) return render(input, { verdict: "NO_APPROVAL_IMPLEMENTED", reason: "no_approval_step_implemented", noRecordKind: "no_approval_step" });
     return render(input, { verdict: "NO_APPROVAL_RECORD", reason: "no_approval_step", noRecordKind: "no_approval_step" });
   }
   const approvedSteps = a.steps.filter((s) => s.finalDecision === "approved");
@@ -464,6 +505,17 @@ function classify(input) {
     notes: [...worst.notes, ...notes]
   };
   if (worst.transition) o.transitionId = worst.transition.changelogId;
+  const late = approvedAfterStart(input);
+  if (late) {
+    const said = `approved ${utcMinute(late.approvedMs)}, after the change first moved into "${late.status}" ${utcMinute(late.implMs)}`;
+    if (worst.verdict === "PERSON" || worst.verdict === "SELF_APPROVED" || worst.verdict === "AUTOMATION_APP") {
+      if (worst.verdict === "SELF_APPROVED") o.notes = [...o.notes ?? [], "also self-approved: the credited person reported this change"];
+      if (worst.verdict === "AUTOMATION_APP") o.notes = [...o.notes ?? [], "the approval transition was made by an app account"];
+      o.verdict = "APPROVED_AFTER_START";
+      o.reason = "approved_after_start";
+      o.late = late;
+    } else o.notes = [...o.notes ?? [], `also: ${said}`];
+  }
   return render(input, o);
 }
 function classifyRecords(raw) {
@@ -553,10 +605,12 @@ function classifyChange(a) {
   return classifyRecords(raw);
 }
 var SEVERITY2 = {
-  GHOST: 9,
-  GHOST_NO_SNAPSHOT: 8,
-  PROCEEDED_UNAPPROVED: 7,
-  SELF_APPROVED: 6,
+  GHOST: 11,
+  GHOST_NO_SNAPSHOT: 10,
+  PROCEEDED_UNAPPROVED: 9,
+  APPROVED_AFTER_START: 8,
+  SELF_APPROVED: 7,
+  NO_APPROVAL_IMPLEMENTED: 6,
   CANNOT_DETERMINE: 5,
   NOT_MEASURED: 4,
   AUTOMATION_APP: 3,
@@ -564,10 +618,11 @@ var SEVERITY2 = {
   STANDARD: 1,
   PERSON: 0
 };
-var EXCEPTION_VERDICTS = ["GHOST", "GHOST_NO_SNAPSHOT", "PROCEEDED_UNAPPROVED", "SELF_APPROVED"];
+var EXCEPTION_VERDICTS = ["GHOST", "GHOST_NO_SNAPSHOT", "PROCEEDED_UNAPPROVED", "APPROVED_AFTER_START", "SELF_APPROVED", "NO_APPROVAL_IMPLEMENTED"];
 var VERDICT_LABEL = {
+  // D10 (P0 8, seat 02 cold test): "no snapshot" said in plain words.
   GHOST: "Approval not attributable (ghost)",
-  GHOST_NO_SNAPSHOT: "Approval not attributable (ghost, no snapshot)",
+  GHOST_NO_SNAPSHOT: "Approval not attributable (ghost, read after the approval)",
   CANNOT_DETERMINE: "Cannot determine",
   NOT_MEASURED: "Not measured",
   AUTOMATION_APP: "Automation (app)",
@@ -575,7 +630,9 @@ var VERDICT_LABEL = {
   STANDARD: "Standard",
   PERSON: "Person",
   PROCEEDED_UNAPPROVED: "Went ahead without approval",
-  SELF_APPROVED: "Self-approved (approver is the reporter)"
+  SELF_APPROVED: "Self-approved (approver is the reporter)",
+  APPROVED_AFTER_START: "Approved after it went ahead",
+  NO_APPROVAL_IMPLEMENTED: "Implemented with no approval step"
 };
 
 // src/snapshot.ts
@@ -648,7 +705,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.9.0-d9";
+var APP_BUILD = "0.10.0-d10";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -850,6 +907,17 @@ async function saveSettings(deps, v, input) {
 
 // src/scan.ts
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
+var SETUP_COPY = {
+  no_approvals_field: "No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.",
+  no_change_types: 'No change request type found yet: no request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.'
+};
+function setupOf(s) {
+  if (!s || s.phase !== "failed") return null;
+  if (s.setup) return s.setup;
+  if (/^This site has no Approvals field/.test(s.failure ?? "")) return "no_approvals_field";
+  if (/^No request type on this site reads like a change/.test(s.failure ?? "")) return "no_change_types";
+  return null;
+}
 var MAX_STEPS = 10;
 var MAX_VOTES = 50;
 function approverVotes(approvals, snapshot) {
@@ -1046,9 +1114,14 @@ async function runScan(deps, opts) {
     const pop = await populationIssueTypes(deps, cfg);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
-    if (pop.failure || pop.ids.length === 0 || !f2.approvals) {
+    if (pop.failure || f2.failed || pop.ids.length === 0 || !f2.approvals) {
       s.phase = "failed";
-      s.failure = pop.failure ?? (!f2.approvals ? "This site has no Approvals field, so there is no approval record to read." : 'No request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.');
+      if (pop.failure) s.failure = pop.failure;
+      else if (f2.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
+      else {
+        s.setup = !f2.approvals ? "no_approvals_field" : "no_change_types";
+        s.failure = SETUP_COPY[s.setup];
+      }
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
       return progressOf(s);
@@ -1777,7 +1850,7 @@ async function setDisposition(deps, v, input) {
   if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "That is not a work item key.", action: "Open an exception row from the list." };
   const row = await deps.store.get(K.row(key));
   if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
-  if (!needsDisposition(row.verdict)) return { ok: false, sentence: "A disposition is recorded only on exception rows (not attributable, went ahead without approval, self-approved).", action: "No action needed on this row." };
+  if (!needsDisposition(row.verdict)) return { ok: false, sentence: "A disposition is recorded only on exception rows (not attributable, went ahead without approval, approved after it went ahead, self-approved, implemented with no approval step).", action: "No action needed on this row." };
   if (o.value !== "exception" && o.value !== "control_documented" && o.value !== "standard_change") return { ok: false, sentence: "Choose one of the three dispositions.", action: "Pick Exception, Control documented, or Standard change (pre-approved)." };
   const reason = clean(o.reason);
   if (reason.length < REASON_MIN) return { ok: false, sentence: "A short reason is needed, so the next reader knows why.", action: "Write one line: for example where the control or the standard-change entry is documented." };
@@ -1888,7 +1961,7 @@ async function pageData(deps, v, payload) {
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === "ratified").length, disputed: [...answers.values()].filter((a) => a.status === "disputed").length, rule: [...answers.values()].filter((a) => a.status === "rule").length },
     health,
-    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
+    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: await deps.store.get(K.live) ?? null,
     mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],
@@ -1903,14 +1976,22 @@ async function pageData(deps, v, payload) {
   };
 }
 function siteFacts(scanned, viewerAccountId) {
-  let ghost = 0;
-  for (const r of scanned) if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") ghost += 1;
+  let ghost = 0, exceptions = 0;
+  let top;
   const newest = (a, b) => (b ?? "").localeCompare(a ?? "");
+  for (const r of scanned) {
+    if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") ghost += 1;
+    if (!EXCEPTION_VERDICTS.includes(r.verdict)) continue;
+    exceptions += 1;
+    const when = (x) => x.completedAt ?? x.createdAt;
+    if (!top || SEVERITY2[r.verdict] > SEVERITY2[top.verdict] || SEVERITY2[r.verdict] === SEVERITY2[top.verdict] && newest(when(top), when(r)) < 0) top = r;
+  }
   const waiting = scanned.filter((r) => r.reason === "step_pending").sort((a, b) => newest(a.createdAt, b.createdAt)).slice(0, 5).map((r) => ({ key: r.key, requestType: r.requestTypeName ?? "", createdAt: r.createdAt ?? "" }));
-  const byHand = scanned.filter((r) => (r.verdict === "PERSON" || r.verdict === "SELF_APPROVED") && r.completedAt && r.credited?.displayName).sort((a, b) => newest(a.completedAt, b.completedAt));
-  const first = (viewerAccountId ? byHand.find((r) => r.credited.accountId === viewerAccountId) : void 0) ?? byHand.find((r) => r.credited.displayName !== "Former user") ?? byHand[0];
-  const approved = (first ? [first, ...byHand.filter((r) => r !== first)] : []).slice(0, 3).map((r) => ({ key: r.key, credited: r.credited.displayName, completedAt: r.completedAt, requestType: r.requestTypeName ?? "", mine: !!viewerAccountId && r.credited.accountId === viewerAccountId, newest: r === byHand[0] }));
-  return { total: scanned.length, ghost, waiting, approved };
+  const agreed = scanned.filter((r) => r.verdict === "PERSON" && r.completedAt && r.credited?.displayName).sort((a, b) => newest(a.completedAt, b.completedAt));
+  const first = (viewerAccountId ? agreed.find((r) => r.credited.accountId === viewerAccountId) : void 0) ?? agreed.find((r) => r.credited.displayName !== "Former user") ?? agreed[0];
+  const approved = (first ? [first, ...agreed.filter((r) => r !== first)] : []).slice(0, 3).map((r) => ({ key: r.key, credited: r.credited.displayName, completedAt: r.completedAt, requestType: r.requestTypeName ?? "", mine: !!viewerAccountId && r.credited.accountId === viewerAccountId, newest: r === agreed[0] }));
+  const lead = top ? { key: top.key, verdict: top.verdict, label: top.label, sentence: top.sentence, requestType: top.requestTypeName ?? "" } : null;
+  return { total: scanned.length, ghost, exceptions, lead, waiting, approved };
 }
 function covOf(last, period) {
   const c = coverage(last, period);

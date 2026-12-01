@@ -50,12 +50,18 @@ export interface CopyVars {
   /** D8: approval step name and the change's current status, for the "went ahead" row. */
   step: string;
   status: string;
+  /** D10: for the time-order row: the status the change first moved into, when (UTC), and when the step was approved (UTC). */
+  implStatus?: string;
+  implAt?: string;
+  approvedAt?: string;
 }
 
 type Template = (v: CopyVars) => string;
 export interface ReasonCopy { sentence: Template; action: Template }
 
-const ASK: Template = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item.`;
+// D10 (build-r3 P0 7, hound ADV-05-2): the old line stopped at "If the answer is no, open an exception item", which read
+// as if a Yes closed the matter (an outside MCP agent duly wrote "No further action is needed").
+const ASK: Template = (v) => `Ask ${v.name} "Was this you?" on ${v.key}. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.`;
 const RECHECK: Template = () => 'Nothing to do now: the scheduled re-check reads it again.';
 
 /** Copy for every reason code. PLAN §9.2: "pending" only when a full list shows it; otherwise "No vote ... is recorded". */
@@ -86,6 +92,10 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   proceeded_while_pending: { sentence: (v) => `The "${v.step}" approval step is still pending, but the change is already in "${v.status}": it went ahead without an approval.`, action: () => 'Test it as a change-approval exception: open its History to see who moved it out of the approval status, and when.' },
   proceeded_while_declined: { sentence: (v) => `The "${v.step}" approval step was declined, but the change is in "${v.status}": it went ahead anyway.`, action: () => 'Test it as a change-approval exception: open its History to see who moved it on after the decline, and when.' },
   self_approved: { sentence: (v) => `Jira credits ${v.name} with the approval and ${v.name}'s own approved vote is recorded, but ${v.name} also reported this change: the person who raised it approved it.`, action: () => 'If your change policy does not let a requester approve their own change, test it as a segregation-of-duties exception.' },
+  // D10 (build-r3 P0 5, seats 01/05/13/17): two more rows from records the scan already holds. Time order comes from
+  // the History read for the approval transition; "no approval step" uses the status that came with the search.
+  approved_after_start: { sentence: (v) => `This change first moved into "${v.implStatus}" on ${v.implAt}, and its approval step was approved on ${v.approvedAt}: it was approved after it went ahead.`, action: () => 'Test it as a change-approval exception: an approval decided after implementation started is not a prior approval. Open its History to see who moved it on, and when.' },
+  no_approval_step_implemented: { sentence: (v) => `No approval step on this request, and the change is in "${v.status}": it was implemented with no approval on record.`, action: (v) => `If "${v.requestType}" is a pre-approved kind of change, mark that request type as a standard change in Settings. Otherwise test it as a change-approval exception.` },
   approvals_not_read: { sentence: () => 'The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.', action: RECHECK },
   changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },

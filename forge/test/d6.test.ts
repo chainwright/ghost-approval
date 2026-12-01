@@ -97,7 +97,7 @@ test('P0 1: which trigger outcomes start the live path', () => {
 
 test('P0 9: auditor wording on stored rows; P0 3: one build string on the page', async () => {
   assert.equal(VERDICT_LABEL.GHOST, 'Approval not attributable (ghost)');
-  assert.equal(VERDICT_LABEL.GHOST_NO_SNAPSHOT, 'Approval not attributable (ghost, no snapshot)');
+  assert.equal(VERDICT_LABEL.GHOST_NO_SNAPSHOT, 'Approval not attributable (ghost, read after the approval)');
   const d = deps(fakeJira(FX));
   await scanAll(d);
   await d.store.set(K.health, { ...(await d.store.get<any>(K.health)), build: '0.4.0-d4' });

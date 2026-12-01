@@ -51,6 +51,10 @@ export interface ScanState {
   leaseUntil?: number;
   /** Plain sentence when the population itself could not be read. */
   failure?: string;
+  /** D10 (clean install on a fresh site, 01.12): the scan had nothing to read because the site is not set up for change
+   *  approvals yet (no Approvals field = no service space with an approval step; or no change-like request type). That
+   *  is the normal state of a new site, not a failure; the page shows a calm "set this up" state. Unset = a real failure. */
+  setup?: SetupKind;
   truncated?: boolean;
   /** D8 (P0 8): when the cap was hit, the "updated" time of the last change kept. The search runs newest-updated first,
    *  so every change updated at or after this time was read; older ones may be missing. */
@@ -59,6 +63,20 @@ export interface ScanState {
   windowDays?: number | null;
   /** D7: changes on the population issue types left out because their request type is not a Change type. */
   excludedOtherType?: number;
+}
+
+export type SetupKind = 'no_approvals_field' | 'no_change_types';
+export const SETUP_COPY: Record<SetupKind, string> = {
+  no_approvals_field: 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.',
+  no_change_types: 'No change request type found yet: no request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.',
+};
+/** The setup kind of a stored scan state, also for states written by builds before 0.10.0-d10 (by their sentence). */
+export function setupOf(s: Pick<ScanState, 'phase' | 'failure' | 'setup'> | undefined | null): SetupKind | null {
+  if (!s || s.phase !== 'failed') return null;
+  if (s.setup) return s.setup;
+  if (/^This site has no Approvals field/.test(s.failure ?? '')) return 'no_approvals_field';
+  if (/^No request type on this site reads like a change/.test(s.failure ?? '')) return 'no_change_types';
+  return null;
 }
 
 export interface StoredRow extends Row {
@@ -325,9 +343,12 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     const pop = await populationIssueTypes(deps, cfg);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
-    if (pop.failure || pop.ids.length === 0 || !f.approvals) {
+    if (pop.failure || f.failed || pop.ids.length === 0 || !f.approvals) {
       s.phase = 'failed';
-      s.failure = pop.failure ?? (!f.approvals ? 'This site has no Approvals field, so there is no approval record to read.' : 'No request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.');
+      // A read that failed is a failure. A site with nothing to read yet (fresh install, no service space) is setup.
+      if (pop.failure) s.failure = pop.failure;
+      else if (f.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
+      else { s.setup = !f.approvals ? 'no_approvals_field' : 'no_change_types'; s.failure = SETUP_COPY[s.setup]; }
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
       return progressOf(s);

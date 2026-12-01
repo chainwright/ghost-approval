@@ -35,5 +35,5 @@ test('skill: allowed-tools are exactly the declared action keys used by rovo:ski
 
 test('skill: quotes the real ghost copy, not a paraphrase', () => {
   assert.match(forgeSkill, /Lee Park's own vote is still pending\./);
-  assert.match(forgeSkill, /Ask Lee Park "Was this you\?" on CHG-212\. If the answer is no, open an exception item\./);
+  assert.match(forgeSkill, /Ask Lee Park "Was this you\?" on CHG-212\. If the answer is no, open an exception item\. A Yes is self-attested and does not clear it: the change manager still records a disposition\./);
 });

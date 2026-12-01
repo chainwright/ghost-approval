@@ -105,13 +105,15 @@ export async function panelApp(root) {
             o.label, KBD[o.value] ? h('kbd', { 'aria-hidden': 'true' }, KBD[o.value]) : null))),
         h('p', { class: 'fine' }, 'Often an automation rule runs under a person’s name. You haven’t done anything wrong. Your answer and its time are added to the change as an internal comment.'));
     } else {
-      card.append(
+      // D10 (seat 02, ADV-02-6): Element.append() turns a null argument into the text "null"; an answered ghost with no
+      // disposition yet showed a stray "null" line. Null parts are dropped before appending.
+      card.append(...[
         h('p', { class: 'kv' }, h('b', null, 'Jira credits: '), r.credited, ' · ', h('b', null, 'Their recorded vote: '), r.recordedVote),
         h('p', { class: 'kv' }, r.sentence),
         a ? (w ? answered(a) : h('p', { class: 'kv' }, h('b', null, answerLine(a)), a.exceptionKey ? [' · ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, `Open ${a.exceptionKey}`)] : null))
           : h('p', { class: 'fine' }, r.action),
         // D9 (P0 9): what the change manager decided, for everyone who sees this panel.
-        r.disposition ? h('p', { class: 'kv' }, dispositionLine(r.disposition)) : null);
+        r.disposition ? h('p', { class: 'kv' }, dispositionLine(r.disposition)) : null].filter(Boolean));
     }
     const out = [card];
     if (res) out.push(h('div', { class: 'msg ' + (res.ok ? 'ok' : 'warn'), role: 'status', tabindex: '-1', id: 'res' }, res.sentence, res.action ? ' ' + res.action : ''));

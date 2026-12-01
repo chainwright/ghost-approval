@@ -353,3 +353,43 @@ button.lr.sum:hover b{color:var(--ink)}
  .repro .cmp .flap{--w:clamp(9px,calc((100vw - 130px) / 2 / var(--n) - 2px),15px);gap:2px}
  .repro .ch{grid-template-columns:1fr 1fr}.repro .brow{grid-template-columns:auto 1fr auto}
 }
+
+/* ---------- D10 (build-r3 P0 6, 8): persona lines above the counter, a plain counter when there is no ghost, the lead
+   finding, the recipe behind one line, a live scan count. Plain sentence-case type: no flaps, no caps, no mono. ------ */
+.who{margin-top:16px;display:grid;gap:6px;max-width:860px}
+.who p{margin:0;font-size:15.5px;line-height:1.45;color:var(--ink2)}
+.who b{color:var(--ink);font-weight:700}
+.heroA .hsum{font:500 14.5px/1.45 "Archivo",sans-serif;color:var(--ink);max-width:460px}
+.heroA .hsum span{color:var(--ink2);font-weight:400}
+.heroA .hctx{font:400 13px/1.45 "Archivo",sans-serif}
+.heroP{margin-top:20px;max-width:860px}
+.hplain{margin:0;font:750 clamp(26px,3.2vw,36px)/1.12 "Archivo",sans-serif;letter-spacing:-.015em;color:var(--ink)}
+.heroP .hsum{margin:8px 0 0;font-size:15px;line-height:1.45;color:var(--ink)}
+.heroP .hsum span{color:var(--ink2)}
+.heroP .hctx{margin:6px 0 0;font-size:13px;line-height:1.45;color:var(--mut)}
+.lead{margin-top:22px;border:1.5px solid var(--red);border-radius:16px;padding:18px 22px;max-width:820px;background:var(--surf)}
+.leadh{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin:10px 0 8px;font:700 18px/1.2 "Archivo",sans-serif}
+.lead .tag{text-transform:none;letter-spacing:0;font:600 13px/1 "Archivo",sans-serif;padding:7px 11px}
+.leadk{font-family:"Plex Mono",monospace;font-weight:600;font-size:16px}
+.leadrt{font:400 13.5px/1.3 "Archivo",sans-serif;color:var(--mut)}
+.leads{margin:0 0 14px;font-size:16.5px;line-height:1.45;color:var(--ink);max-width:700px}
+.leadn{font-size:13.5px;color:var(--mut)}
+.repro.shut{padding:14px 18px}
+.repro .rline{margin:0;font-size:14.5px;line-height:1.5;color:var(--ink2)}
+.repro .rline b{color:var(--ink)}
+.repro .rh{font:750 clamp(20px,2.2vw,26px)/1.15 "Archivo",sans-serif;letter-spacing:-.01em;text-transform:none}
+.dh.scanning{font:750 clamp(26px,3.2vw,34px)/1.12 "Archivo",sans-serif;letter-spacing:-.015em;font-variant-numeric:tabular-nums}
+.dwrap.setup{max-width:820px}.dwrap.setup .dp{max-width:640px;margin-bottom:14px}.dwrap.setup .steps{max-width:640px}
+.sbar{height:8px;border-radius:999px;background:var(--rule);max-width:460px;margin-bottom:24px;overflow:hidden}
+.sbar i{display:block;height:100%;background:var(--ink);border-radius:999px;transition:width .2s ease-out}
+@media (prefers-reduced-motion:reduce){.sbar i{transition:none}}
+@media (max-width:640px){
+ .who p{font-size:14.5px}.lead{padding:14px 16px}.leads{font-size:15.5px}
+ /* D10: found on real Jira at a 390 px window, where Jira leaves the app 310 px: "6 GHOSTS" (7 tiles at 44 px) ran
+    48 px past the edge. The counter tiles now size to the width for up to 8 tiles, and wrap beyond that. */
+ .heroA .big{flex-wrap:wrap;gap:10px}
+ .flap.xl{--w:clamp(22px,calc((100vw - 76px) / 8),44px);--h:calc(var(--w) * 1.455);--fs:calc(var(--w) * .95);gap:4px}
+ .heroA .lft,.heroA .cnt{min-width:0;max-width:100%}
+ /* D10 (ADV-12-4): the collapsed summary rows keep their tag and "(show)" on one line; the sentence runs full width below. */
+ button.lr.sum{flex-wrap:wrap}button.lr.sum .sent{flex-basis:100%;order:2}
+}

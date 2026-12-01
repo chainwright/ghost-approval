@@ -6,8 +6,8 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
-import { countRows, countsLine, getConfig, loadRows, runScan, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
-import { SEVERITY, type VerdictClass } from './core-adapter.ts';
+import { countRows, countsLine, getConfig, loadRows, runScan, setupOf, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
+import { SEVERITY, EXCEPTION_VERDICTS, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
 import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
@@ -114,7 +114,7 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === 'ratified').length, disputed: [...answers.values()].filter((a) => a.status === 'disputed').length, rule: [...answers.values()].filter((a) => a.status === 'rule').length },
     health,
-    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
+    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: (await deps.store.get<LivePulse>(K.live)) ?? null,
     mcpCalls: acc.admin ? ((await deps.store.get<{ calls: unknown[] }>(K.mcpLog))?.calls ?? []) : [],
@@ -131,23 +131,36 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
 
 /**
  * D9 (P0 11, seats WOW + 01): what the first screen offers on a site with no ghost yet, from this site's own scan and
- * nothing else: changes waiting for approval right now (step 1 of the recipe), and the latest changes a person approved
- * by hand (the board plays on the first of them). Counted over the whole scan, not the period in view. The first one is
- * the viewer's own latest approval when the scan holds one ("land on your own name"); otherwise the newest whose
- * approver still has a name in Jira (a deleted account reads "Former user"); otherwise simply the newest.
+ * nothing else: changes waiting for approval right now (step 1 of the recipe), and the latest changes where the credited
+ * person's own approved vote is recorded (the board plays on the first of them). Counted over the whole scan, not the
+ * period in view. The first one is the viewer's own latest approval when the scan holds one ("land on your own name");
+ * otherwise the newest whose approver still has a name in Jira (a deleted account reads "Former user"); otherwise
+ * simply the newest.
+ * D10 (build-r3 P0 7, hound ADV-05-9): only PERSON rows are the "here they agree" example. A self-approved change, or
+ * one approved after it went ahead, is an exception and is never shown as the good case.
+ * D10 (P0 6): `lead` is the most serious exception the scan found on the whole site, so a site with no ghost leads with
+ * a real finding of its own instead of a zero; `exceptions` is the site-wide count.
  */
 export function siteFacts(scanned: StoredRow[], viewerAccountId?: string) {
-  let ghost = 0;
-  for (const r of scanned) if (r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT') ghost += 1;
+  let ghost = 0, exceptions = 0;
+  let top: StoredRow | undefined;
   const newest = (a?: string, b?: string) => (b ?? '').localeCompare(a ?? '');
+  for (const r of scanned) {
+    if (r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT') ghost += 1;
+    if (!EXCEPTION_VERDICTS.includes(r.verdict)) continue;
+    exceptions += 1;
+    const when = (x: StoredRow) => x.completedAt ?? x.createdAt;
+    if (!top || SEVERITY[r.verdict] > SEVERITY[top.verdict] || (SEVERITY[r.verdict] === SEVERITY[top.verdict] && newest(when(top), when(r)) < 0)) top = r;
+  }
   const waiting = scanned.filter((r) => r.reason === 'step_pending').sort((a, b) => newest(a.createdAt, b.createdAt)).slice(0, 5)
     .map((r) => ({ key: r.key, requestType: r.requestTypeName ?? '', createdAt: r.createdAt ?? '' }));
-  const byHand = scanned.filter((r) => (r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED') && r.completedAt && r.credited?.displayName)
+  const agreed = scanned.filter((r) => r.verdict === 'PERSON' && r.completedAt && r.credited?.displayName)
     .sort((a, b) => newest(a.completedAt, b.completedAt));
-  const first = (viewerAccountId ? byHand.find((r) => r.credited!.accountId === viewerAccountId) : undefined) ?? byHand.find((r) => r.credited!.displayName !== 'Former user') ?? byHand[0];
-  const approved = (first ? [first, ...byHand.filter((r) => r !== first)] : []).slice(0, 3)
-    .map((r) => ({ key: r.key, credited: r.credited!.displayName!, completedAt: r.completedAt!, requestType: r.requestTypeName ?? '', mine: !!viewerAccountId && r.credited!.accountId === viewerAccountId, newest: r === byHand[0] }));
-  return { total: scanned.length, ghost, waiting, approved };
+  const first = (viewerAccountId ? agreed.find((r) => r.credited!.accountId === viewerAccountId) : undefined) ?? agreed.find((r) => r.credited!.displayName !== 'Former user') ?? agreed[0];
+  const approved = (first ? [first, ...agreed.filter((r) => r !== first)] : []).slice(0, 3)
+    .map((r) => ({ key: r.key, credited: r.credited!.displayName!, completedAt: r.completedAt!, requestType: r.requestTypeName ?? '', mine: !!viewerAccountId && r.credited!.accountId === viewerAccountId, newest: r === agreed[0] }));
+  const lead = top ? { key: top.key, verdict: top.verdict, label: top.label, sentence: top.sentence, requestType: top.requestTypeName ?? '' } : null;
+  return { total: scanned.length, ghost, exceptions, lead, waiting, approved };
 }
 
 /** D6: the open page polls this every few seconds; one KVS read, no Jira call. */

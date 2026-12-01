@@ -338,12 +338,12 @@ test('P0 11: a site with no ghost offers its own latest approved changes and the
   for (const a of all.site.approved) {
     assert.ok(keys.has(a.key), 'from this scan');
     const row: any = await d.store.get(K.row(a.key));
-    assert.ok(row.verdict === 'PERSON' || row.verdict === 'SELF_APPROVED');
+    assert.equal(row.verdict, 'PERSON', 'D10: only a row where the two records agree and nothing else is flagged');
     assert.deepEqual([a.credited, a.completedAt], [row.credited.displayName, row.completedAt], 'the row\'s own credited name and approval time');
   }
   const times = all.site.approved.map((a: any) => a.completedAt);
   assert.deepEqual(times, [...times].sort().reverse(), 'newest approval first');
-  const everyApproved = (await d.store.list<any>(K.rowPrefix)).map((x) => x.value).filter((r) => r.completedAt && (r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED')).map((r) => r.completedAt).sort().reverse();
+  const everyApproved = (await d.store.list<any>(K.rowPrefix)).map((x) => x.value).filter((r) => r.completedAt && r.verdict === 'PERSON').map((r) => r.completedAt).sort().reverse();
   assert.equal(times[0], everyApproved[0], 'the board plays on the latest approved change of the site');
   assert.deepEqual([all.site.approved[0].newest, all.site.approved[0].mine], [true, false], 'the admin approved none of them');
   // the viewer's own latest approval comes first ("land on your own name"); a deleted account's is not picked for the board
@@ -363,8 +363,8 @@ test('P0 11: a site with no ghost offers its own latest approved changes and the
   const withGhosts = await ready();
   const q: any = await pageWithFreeze(withGhosts, admin, { period: { quarter: '2020-Q1' } });
   assert.deepEqual([q.counts.ghost, q.site.ghost], [0, 11], 'no ghost in that period, but the site has them: no "not reproduced yet" card');
-  assert.deepEqual(siteFacts([]), { total: 0, ghost: 0, waiting: [], approved: [] });
-  assert.deepEqual(siteFacts([], ROMAN), { total: 0, ghost: 0, waiting: [], approved: [] });
+  assert.deepEqual(siteFacts([]), { total: 0, ghost: 0, exceptions: 0, lead: null, waiting: [], approved: [] });
+  assert.deepEqual(siteFacts([], ROMAN), { total: 0, ghost: 0, exceptions: 0, lead: null, waiting: [], approved: [] });
 });
 
 test('P0 11: a scan that failed says so on the page (phase and sentence), never "not scanned yet"', async () => {

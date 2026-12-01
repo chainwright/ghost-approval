@@ -1,19 +1,34 @@
 // Verdict → text label + tag class + seam symbol. Colour never carries meaning alone: every tag has its words.
 import { h, timeLocal, dateTimeLocal } from './dom.js';
 
-export const ORDER = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED', 'CANNOT_DETERMINE', 'NOT_MEASURED', 'NO_APPROVAL_RECORD', 'AUTOMATION_APP', 'STANDARD', 'PERSON'];
+export const ORDER = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'APPROVED_AFTER_START', 'SELF_APPROVED', 'NO_APPROVAL_IMPLEMENTED', 'CANNOT_DETERMINE', 'NOT_MEASURED', 'NO_APPROVAL_RECORD', 'AUTOMATION_APP', 'STANDARD', 'PERSON'];
 // D8 (P0 8): the one definition of "exception" (same as EXCEPTION_VERDICTS in src/core-adapter.ts). Cannot determine
 // (e.g. a step still pending) and Not measured are open questions, listed under the exceptions but never counted.
-export const EXCEPTIONS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
+// D10 (build-r3 P0 5): + approved after it went ahead, and implemented with no approval step.
+export const EXCEPTIONS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'APPROVED_AFTER_START', 'SELF_APPROVED', 'NO_APPROVAL_IMPLEMENTED'];
+// D10 (P0 8, seat 02: "1 GHOST" vs "Exceptions 3"): the words the counter and the persona lines use for each
+// exception kind, so every number on the first screen adds up to the Exceptions chip.
+export const EXCEPTION_WORDS = [
+  [['GHOST', 'GHOST_NO_SNAPSHOT'], 'not attributable (ghost)'],
+  [['PROCEEDED_UNAPPROVED'], 'went ahead without approval'],
+  [['APPROVED_AFTER_START'], 'approved after it went ahead'],
+  [['SELF_APPROVED'], 'self-approved'],
+  [['NO_APPROVAL_IMPLEMENTED'], 'implemented with no approval step'],
+];
+export const GHOSTS_FILTER = 'GHOSTS';
 export const OPEN_QUESTIONS = ['CANNOT_DETERMINE', 'NOT_MEASURED'];
 // D6 (P0 9, auditor cold test): the verdict is said in audit words; "ghost" stays as the nickname. `tagText` is the
 // short form in the list's verdict column; `label` is the full name (headings, aria, tooltips).
 export const META = {
   GHOST: { label: 'Approval not attributable (ghost)', tagText: 'Not attributable', tag: 'ghost', seam: '≠', dot: 'r', chip: 'Not attributable (ghost)' },
-  GHOST_NO_SNAPSHOT: { label: 'Approval not attributable (ghost, no snapshot)', tagText: 'Not attributable', tag: 'ghost', seam: '≠', dot: 'r', chip: 'Not attributable (no snapshot)' },
+  // D10 (P0 8): "no snapshot" in plain words. Both ghost kinds share one chip; the row says where the vote was read.
+  GHOST_NO_SNAPSHOT: { label: 'Approval not attributable (ghost, read after the approval)', tagText: 'Not attributable', tag: 'ghost', seam: '≠', dot: 'r', chip: 'Not attributable (ghost)' },
   // D8 (P0 5): the two gap rows. Red words, no ghost board: Jira's own records agree with each other here.
   PROCEEDED_UNAPPROVED: { label: 'Went ahead without approval', tagText: 'Went ahead', tag: 'ghost', seam: '∅', dot: 'r', chip: 'Went ahead without approval' },
   SELF_APPROVED: { label: 'Self-approved (approver is the reporter)', tagText: 'Self-approved', tag: 'ghost', seam: '=', dot: 'r', chip: 'Self-approved' },
+  // D10 (P0 5): two more exception rows from records already read.
+  APPROVED_AFTER_START: { label: 'Approved after it went ahead', tagText: 'Approved late', tag: 'ghost', seam: '=', dot: 'r', chip: 'Approved after it went ahead' },
+  NO_APPROVAL_IMPLEMENTED: { label: 'Implemented with no approval step', tagText: 'No approval step', tag: 'ghost', seam: '∅', dot: 'r', chip: 'Implemented, no approval step' },
   CANNOT_DETERMINE: { label: 'Cannot determine', tag: 'unk', seam: '?', dot: 'u', chip: 'Cannot determine' },
   NOT_MEASURED: { label: 'Not measured', tag: 'grey', seam: '?', dot: 'u', chip: 'Not measured' },
   NO_APPROVAL_RECORD: { label: 'No approval record', tag: 'norec', seam: '∅', dot: 'o', chip: 'No approval record' },
@@ -69,9 +84,10 @@ export function voteKind(recordedVote) {
 export function voteLabel(recordedVote) {
   const full = String(recordedVote ?? '');
   const m = /^(.*?) \((.+)\)$/.exec(full);
-  if (m) return { short: m[1], src: m[2], title: /approval-time snapshot/.test(m[2]) ? `${m[1]}, read from the approval-time snapshot` : full };
-  if (full === 'not visible on this read') return { short: 'not visible', src: 'on this read', title: full };
-  return { short: full, src: '', title: full };
+  // D10 (P0 8): `cap` is the caption as shown, in plain words ("approval-time snapshot" → "copied at the approval").
+  if (m) { const snap = /approval-time snapshot/.test(m[2]); return { short: m[1], src: m[2], cap: snap ? 'copied at the approval' : m[2], title: snap ? `${m[1]}: read from the copy the app took at the moment of approval` : full }; }
+  if (full === 'not visible on this read') return { short: 'not visible', src: 'on this read', cap: 'on this read', title: full };
+  return { short: full, src: '', cap: '', title: full };
 }
 
 /** B headline from the row copy: pending → "X's own vote is still pending"; absent → "No vote from X is recorded". */

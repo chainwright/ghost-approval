@@ -14,7 +14,7 @@ import { frozenView, download } from './audit.js';
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null, prog: null, repro: null };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
@@ -74,12 +74,22 @@ async function pageApp(ctx, live) {
       const p = await call('scanNow', { force: first && force });
       first = false;
       if (p.error || p.allowed === false) { st.note = p.sentence; break; }
-      st.busy = p.sentence; render();
-      if (p.phase === 'done' || p.phase === 'failed') { if (p.phase === 'failed') st.note = p.sentence; break; }
+      // D10 (P0 6): the first screen shows the scan's own count while it runs.
+      st.busy = p.sentence; st.prog = { phase: p.phase, done: p.done || 0, total: p.total || 0 }; render(false);
+      if (p.phase === 'done' || p.phase === 'failed') { if (p.phase === 'failed') st.note = p.sentence; break; } // the note shows only for a real failure on a page with rows
       if (p.busy) await new Promise((r) => setTimeout(r, 3000));
     }
-    st.busy = '';
+    st.busy = ''; st.prog = null;
     await load(); render();
+  };
+  // D10 (P0 6): a viewer who is not an admin can't start a scan; while one runs, the page re-reads its progress.
+  const followScan = async () => {
+    for (let i = 0; i < 150; i++) {
+      if (!d || d.allowed === false || d.error || !d.scan || (d.scan.phase !== 'search' && d.scan.phase !== 'classify') || st.busy) return;
+      await new Promise((r) => setTimeout(r, 4000));
+      if (document.hidden || st.busy || st.key || st.fz || st.tab !== 'changes') continue;
+      await load(); render(false);
+    }
   };
   const open = async (key) => {
     st.key = key; st.raw = false; st.ask = false; st.det = null; st.dnote = ''; st.dbusy = false;
@@ -106,6 +116,10 @@ async function pageApp(ctx, live) {
   };
   const back = () => { cancelAll(); st.key = null; st.fz = null; render(); const el = root.querySelector('.lr'); el && el.focus({ preventScroll: true }); };
   const goSettings = () => { st.tab = 'settings'; st.key = null; render(); };
+  // D10 (P0 6): the "make a ghost" recipe is the lead only when the scan found no exception to show; otherwise it
+  // waits behind one line until asked for.
+  const hasLead = () => !!(d && d.site && d.site.ghost === 0 && (d.site.lead || (d.rows || []).some((r) => r.needsDisposition || r.disposition)));
+  const reproOpen = () => (st.repro === null ? !hasLead() : st.repro);
   const act = {
     live, scan, open, dispose, settings: goSettings, pickPeriod, customPeriod, freeze, openFreeze, exportFz,
     note: (t) => { setNote(t); render(false); },
@@ -117,6 +131,7 @@ async function pageApp(ctx, live) {
     toggleRaw: () => { st.raw = !st.raw; render(false); },
     toggleAsk: () => { st.ask = !st.ask; render(false); const t = root.querySelector('#asktext'); t && t.focus(); },
     toggleRec: () => { st.showRec = !st.showRec; render(false); },
+    toggleRepro: () => { st.repro = !reproOpen(); render(true); },
   };
 
   // D6 (P0 1): while the page is open, poll the one-key pulse the trigger writes when it classifies a change at the
@@ -140,6 +155,9 @@ async function pageApp(ctx, live) {
       // Only a ghost earns a line; any other re-check (e.g. a change entering approval) just refreshes the rows.
       if (ghost) st.liveNote = `Reproduced on this site, ${fmt(L.at)}: ${L.key}. Jira credits ${L.credited || 'a person'} with the approval; that person's own vote is not recorded as approved.`;
       await load();
+      // D10 (P0 6, ADV-12-2): a ghost that lands while the list is open opens its own two boards, with the credited
+      // name on them, instead of asking the viewer to find the new row. Never while another view or a form is open.
+      if (ghost && !st.key && !st.fz && st.tab === 'changes' && !st.freezing) { await open(L.key); continue; }
       if (!st.key && st.tab === 'changes') render(true);
     }
     st.watching = false;
@@ -184,8 +202,9 @@ async function pageApp(ctx, live) {
       return;
     }
     const total = d.counts ? d.counts.total : 0;
-    if (total === 0 && !d.period) mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching, card: st.card, busy: st.busy }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note && !(d.scan && d.scan.phase === 'failed') ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null));
-    else mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching, card: st.card })));
+    const ro = reproOpen();
+    if (total === 0 && !d.period) mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching, card: st.card, busy: st.busy, prog: st.prog, reproOpen: true }), st.busy && d.health && d.health.lastScan ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note && !(d.scan && d.scan.phase === 'failed') ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null));
+    else mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching, card: st.card, reproOpen: ro, reproCanShut: hasLead() })));
     // D9 (P0 11): the card's board plays once per change per session, like the detail board; later renders show the result.
     const cb = root.querySelector('.repro .cmp');
     if (cb && st.card) {
@@ -199,6 +218,7 @@ async function pageApp(ctx, live) {
   if (!live && q.get('key')) { await open(q.get('key')); return; }
   render();
   if (d && d.allowed && d.admin && !d.scan && live) scan(false);
+  else followScan();
   watchLive();
 }
 

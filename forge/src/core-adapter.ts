@@ -116,15 +116,19 @@ export function classifyChange(a: ClassifyArgs): Row {
 
 /** Display order: red rows on top. Mirrors the core's severity. */
 export const SEVERITY: Record<VerdictClass, number> = {
-  GHOST: 9, GHOST_NO_SNAPSHOT: 8, PROCEEDED_UNAPPROVED: 7, SELF_APPROVED: 6, CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
+  GHOST: 11, GHOST_NO_SNAPSHOT: 10, PROCEEDED_UNAPPROVED: 9, APPROVED_AFTER_START: 8, SELF_APPROVED: 7, NO_APPROVAL_IMPLEMENTED: 6,
+  CANNOT_DETERMINE: 5, NOT_MEASURED: 4, AUTOMATION_APP: 3, NO_APPROVAL_RECORD: 2, STANDARD: 1, PERSON: 0,
 };
 
 /** D8 (P0 8, seat 02): what counts as an exception, everywhere (page chip, hero, freeze header). A pending step
  *  (Cannot determine) or an unread record (Not measured) is an open question, not an exception. */
-export const EXCEPTION_VERDICTS: readonly VerdictClass[] = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'SELF_APPROVED'];
+// D10 (build-r3 P0 5): + approved after it went ahead (time order) and implemented with no approval step.
+export const EXCEPTION_VERDICTS: readonly VerdictClass[] = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'APPROVED_AFTER_START', 'SELF_APPROVED', 'NO_APPROVAL_IMPLEMENTED'];
 
 export const VERDICT_LABEL: Record<VerdictClass, string> = {
-  GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, no snapshot)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
+  // D10 (P0 8, seat 02 cold test): "no snapshot" said in plain words.
+  GHOST: 'Approval not attributable (ghost)', GHOST_NO_SNAPSHOT: 'Approval not attributable (ghost, read after the approval)', CANNOT_DETERMINE: 'Cannot determine', NOT_MEASURED: 'Not measured',
   AUTOMATION_APP: 'Automation (app)', NO_APPROVAL_RECORD: 'No approval record', STANDARD: 'Standard', PERSON: 'Person',
   PROCEEDED_UNAPPROVED: 'Went ahead without approval', SELF_APPROVED: 'Self-approved (approver is the reporter)',
+  APPROVED_AFTER_START: 'Approved after it went ahead', NO_APPROVAL_IMPLEMENTED: 'Implemented with no approval step',
 };

@@ -63,7 +63,7 @@ export async function setDisposition(deps: Deps, v: DispositionViewer, input: un
   if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false as const, sentence: 'That is not a work item key.', action: 'Open an exception row from the list.' };
   const row = await deps.store.get<StoredRow>(K.row(key));
   if (!row) return { ok: false as const, sentence: 'This change is not in the last scan.', action: 'Run a scan, then open it again.' };
-  if (!needsDisposition(row.verdict)) return { ok: false as const, sentence: 'A disposition is recorded only on exception rows (not attributable, went ahead without approval, self-approved).', action: 'No action needed on this row.' };
+  if (!needsDisposition(row.verdict)) return { ok: false as const, sentence: 'A disposition is recorded only on exception rows (not attributable, went ahead without approval, approved after it went ahead, self-approved, implemented with no approval step).', action: 'No action needed on this row.' };
   if (o.value !== 'exception' && o.value !== 'control_documented' && o.value !== 'standard_change') return { ok: false as const, sentence: 'Choose one of the three dispositions.', action: 'Pick Exception, Control documented, or Standard change (pre-approved).' };
   const reason = clean(o.reason);
   if (reason.length < REASON_MIN) return { ok: false as const, sentence: 'A short reason is needed, so the next reader knows why.', action: 'Write one line: for example where the control or the standard-change entry is documented.' };

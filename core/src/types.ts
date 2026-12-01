@@ -11,7 +11,9 @@ export type VerdictClass =
   | 'NOT_MEASURED'       // essential data missing or unreadable: never PASS (claim C4)
   | 'STANDARD'           // no approval step, and the request type is on the admin's standard-change list
   | 'PROCEEDED_UNAPPROVED' // D8 (P0 5): the step is pending or declined, yet the change sits in an implementation-like status
-  | 'SELF_APPROVED';     // D8 (P0 5): the credited person's own approved vote is recorded, and that person is the reporter
+  | 'SELF_APPROVED'      // D8 (P0 5): the credited person's own approved vote is recorded, and that person is the reporter
+  | 'APPROVED_AFTER_START'     // D10 (P0 5): the approval was decided after the change first moved into an implementation-like status
+  | 'NO_APPROVAL_IMPLEMENTED'; // D10 (P0 5): no approval step, not a standard change, and the change sits in an implementation-like status
 
 export type NoRecordKind = 'not_service_request' | 'no_approval_step';
 
@@ -59,6 +61,9 @@ export interface ClassifyInput {
   currentStatus?: string;
   /** Enrichment (D8): the change's reporter, from the same population read. Unknown → no self-approval row. */
   reporter?: { accountId: string };
+  /** Enrichment (D10): the first History entry that moved the change into an implementation-like status (a status that
+   *  is not an approval step's own). From the changelog already read; null = read, none found; undefined = not looked for. */
+  firstImplementation?: { at: string; status: string; changelogId: string } | null;
 }
 
 /** Raw records as read from Jira, before the approval transition is located. */
@@ -87,6 +92,7 @@ export type ReasonCode =
   | 'approver_list_filtered' | 'transition_not_found' | 'step_not_in_reread'
   | 'step_pending' | 'step_declined'
   | 'proceeded_while_pending' | 'proceeded_while_declined' | 'self_approved'
+  | 'approved_after_start' | 'no_approval_step_implemented'
   | 'approvals_not_read' | 'changelog_not_read'
   | 'no_access' | 'no_access_as_user' | 'issue_deleted' | 'rate_limited' | 'not_measured_this_time' | 'unmapped';
 
