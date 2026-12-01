@@ -235,7 +235,8 @@ test('P1: the tool description says what the tool writes (never "Read-only"), an
   const desc = /- key: classify-approval\n[\s\S]*?description: >-\n([\s\S]*?)\n      inputs:/.exec(manifest)?.[1]?.replace(/\s+/g, ' ').trim() ?? '';
   assert.ok(desc.startsWith('Never writes to Jira.'), desc);
   assert.doesNotMatch(desc, /read-only/i);
-  assert.match(desc, /Writes only to the app's own storage: the classified row when the change has none yet, and a log of the last 20 calls \(time, shortened caller id, key, outcome\)\./);
+  assert.match(desc, /Stores the row and a call log in the app's own storage\./);
+  assert.ok(desc.length <= 255, `Forge allows 255 characters for an action description, this one has ${desc.length}`);
   const skill = readFileSync(new URL('../skills/sweep-ghost-approvals/SKILL.md', import.meta.url), 'utf8');
   assert.doesNotMatch(skill, /read-only/i);
   assert.match(skill, /It never changes Jira\. It writes only to the app's own storage/);
