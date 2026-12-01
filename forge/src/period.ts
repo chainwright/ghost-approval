@@ -415,13 +415,14 @@ export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): st
 }
 
 /** Nine lines of Python 3 (standard library) that recompute the fingerprint from this file alone; printed in the CSV.
- *  n = how many leading columns a row line holds (13 for v3 files, 5 for D8 files). */
+ *  n = how many leading columns a row line holds (13 for v3 files, 5 for D8 files). D11: the downloaded file has CRLF
+ *  line ends; a copy taken from the page's text box (the third fallback) has LF, and the same lines read both. */
 export const recomputePy = (n: number): string[] => [
   'import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>',
-  "text = open(sys.argv[1], encoding='utf-8', newline='').read()",
-  "head = [l for l in text.split('\\r\\n') if l.startswith('# ')]",
+  "text = open(sys.argv[1], encoding='utf-8', newline='').read(); nl = '\\r\\n' if '\\r\\n' in text else '\\n'  # LF: the file was copied as text",
+  "head = [l for l in text.split(nl) if l.startswith('# ')]",
   "line1 = next(l for l in head if l.startswith('# fingerprint_header_line: ')).split(': ', 1)[1]",
-  "body = '\\r\\n'.join(l for l in text.split('\\r\\n') if not l.startswith('#'))",
+  "body = nl.join(l for l in text.split(nl) if not l.startswith('#'))",
   'rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file',
   "u = lambda c: c[1:] if c.startswith(\"'\") else c  # undo the spreadsheet guard",
   `lines = [line1] + [json.dumps([u(c) for c in r[:${n}]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]`,
@@ -439,7 +440,7 @@ export function populationWords(cfg: ScanConfig, catalog: Catalog | undefined, l
   const parts: string[] = [];
   parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length
     ? `Request types chosen by a Jira admin: ${shown || 'none'}.`
-    : `Request types on "[System] Change" whose name reads like a change (change, deploy, release): ${shown || 'none found'}.`);
+    : `Request types on the change issue type ("[System] Change" or "Change") whose name reads like a change (change, deploy, release): ${shown || 'none found'}.`);
   parts.push('Changes with no request type on those issue types are kept.');
   if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? '' : 's'}' changes on the same issue types were left out.`);
   if (cfg.periodDays) parts.push(`The scan reads only changes updated in the last ${cfg.periodDays} days (admin setting).`);

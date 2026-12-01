@@ -7,7 +7,7 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
-import { getConfig, loadRows, type Health, type ScanConfig, type StoredRow } from './scan.ts';
+import { catchUp, getConfig, loadRows, type CatchUp, type Health, type ScanConfig, type StoredRow } from './scan.ts';
 import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts';
 import { answersFor, type PublicAnswer } from './loop.ts';
 import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposition.ts';
@@ -52,6 +52,19 @@ async function currentPopulation(deps: Deps, p: Period | null) {
   return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod.rows.length, undated: inPeriod.undated, withheldProjects: inPeriod.rows.length - allowed.length };
 }
 
+const utcMinute = (iso: string) => `${String(iso).slice(0, 16).replace('T', ' ')} UTC`;
+
+/** D11: why a freeze was refused because the stored rows are behind Jira. One sentence and one action. */
+export function staleRefusal(cu: Extract<CatchUp, { ok: false }>, last: NonNullable<Health['lastScan']>, maxIssues: number) {
+  const action = 'A Jira admin presses "Scan now" on this page (the hourly re-check also catches up), then freeze again.';
+  const scan = `the last scan (finished ${utcMinute(last.finishedAt)})`;
+  const eg = cu.example ? `, for example ${cu.example}` : '';
+  if (cu.reason === 'search_failed') return { ok: false, sentence: `Not frozen: Jira did not answer when the app checked for changes newer than ${scan}, so it cannot say this population is complete.`, action: 'Nothing was frozen. Try again in a minute.' };
+  if (cu.reason === 'too_many') return { ok: false, sentence: `Scan now first: ${cu.more ? 'more than 100' : cu.newer} changes were created or updated after ${scan}${eg}. A freeze now would miss them or hold their old rows, so nothing was frozen.`, action };
+  if (cu.reason === 'population_full') return { ok: false, sentence: `Scan now first: ${cu.newer} change${cu.newer === 1 ? ' is' : 's are'} newer than ${scan}${eg}, and the population already holds the ${maxIssues} changes one scan keeps. Nothing was frozen.`, action };
+  return { ok: false, sentence: `Scan now first: ${cu.newer} change${cu.newer === 1 ? ' was' : 's were'} created or updated after ${scan}${eg}, and the app could not re-read ${cu.newer === 1 ? 'it' : 'them'} just now. Nothing was frozen.`, action };
+}
+
 export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   const acc = await access(deps, v);
   if (!acc.allowed) return NOT_ALLOWED;
@@ -59,21 +72,30 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   if (!pp.ok) return { ok: false, sentence: pp.sentence };
   const health = await deps.store.get<Health>(K.health);
   const last = health?.lastScan;
-  const cur = await currentPopulation(deps, pp.period);
-  if (!cur.ledger || !last) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
+  if (!(await deps.store.get(K.ledger)) || !last) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
   const existing = await listFreezes(deps);
   if (existing.length >= MAX_FREEZES) {
     return { ok: false, sentence: `Not frozen: this site already keeps ${MAX_FREEZES} frozen populations, the most it holds. Frozen populations are never deleted automatically, so none was removed to make room.`, action: 'Open or download the frozen population you need from the list; each one stays exactly as it was frozen.' };
   }
+  // D11: the rows must not be older than Jira. Changes updated after the last scan are re-read first (a few), or the
+  // freeze is refused with "Scan now first" (many, or Jira did not answer): "complete" is never said over a stale scan.
+  const scanIssueTypes = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const cu = await catchUp(deps, last, scanIssueTypes, pp.period?.endMs);
+  if (!cu.ok) return staleRefusal(cu, last, (await getConfig(deps)).maxIssues);
+  const cur = await currentPopulation(deps, pp.period);
+  if (!cur.ledger) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
   const catalog = await deps.store.get<Catalog>(K.catalog);
   // D8 (P0 7/8): the request types by id and name, a JQL an auditor can re-run, and whether this period is complete.
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
   // The ids the scan actually filtered on (none when an old issue-type override was used).
   const rtIds = last.requestTypeIds ?? [];
   const rtNames = rtIds.map((id) => names.get(id)).filter((x): x is string => !!x);
-  const issueTypeIds = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const issueTypeIds = scanIssueTypes;
   const fields = await discoverFields(deps);
   const cov = coverage(last, pp.period);
+  const fresh = cu.reread.length
+    ? `${cu.reread.length} change${cu.reread.length === 1 ? '' : 's'} created or updated after the last scan ${cu.reread.length === 1 ? 'was' : 'were'} re-read at the freeze (${cu.reread.slice(0, 5).join(', ')}${cu.reread.length > 5 ? ` and ${cu.reread.length - 5} more` : ''}).`
+    : 'Checked at the freeze: no change was created or updated after the last scan.';
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
   const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
@@ -91,7 +113,7 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     projects: [...new Set(cur.rows.map((r) => projectOf(r.key)))].sort(),
     fingerprint: '', method: FINGERPRINT_METHOD, chunks,
     fpVersion: FP_VERSION, scanJql: last.jql, requestTypeIds: rtIds, requestTypeNames: rtNames,
-    complete: cov.complete, coverage: cov.sentence, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
+    complete: cov.complete, coverage: `${cov.sentence} ${fresh}`, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
   };
   meta.headerLine = headerLine(fpHeaderOf(meta));
   meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
@@ -99,7 +121,7 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   // D8 (P0 6): nothing is evicted; the cap is enforced above by refusing.
   await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
   deps.log('freeze: stored', { id, count: meta.count, period: meta.period?.label ?? 'all' });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. Fingerprint ${meta.fingerprint.slice(0, 12)}…` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. Fingerprint ${meta.fingerprint.slice(0, 12)}…${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? '' : 's'} updated since the last scan ${cu.reread.length === 1 ? 'was' : 'were'} re-read first.` : ''}` };
 }
 
 function periodFromMeta(m: FreezeMeta): Period | null {

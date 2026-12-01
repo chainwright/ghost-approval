@@ -30,7 +30,7 @@ function makeRows(q) {
   const scannedAt = iso(NOW - 47 * 60_000);
   const absent = q.get('vote') === 'absent';
   rows.push({
-    key: 'ENGS-71', verdict: 'GHOST', label: LABEL.GHOST, red: true, credited: 'M. Lee',
+    key: 'ENGS-71', verdict: 'GHOST', label: LABEL.GHOST, red: true, credited: q.get('name') || 'M. Lee', // D11: ?name= a long name fills all 12 tiles (board-width check)
     recordedVote: absent ? 'no vote recorded' : 'pending (approval-time snapshot)',
     sentence: absent ? 'Jira credits M. Lee with the approval. No vote from M. Lee is recorded.' : "Jira credits M. Lee with the approval. M. Lee's own vote is still pending.",
     action: 'Ask M. Lee "Was this you?" on ENGS-71. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.',
@@ -154,7 +154,7 @@ export function mockApi(q) {
   let scanStep = 0;
 
   const freezes = [];
-  const POP = 'Request types on "[System] Change" whose name reads like a change (change, deploy, release): Request a change, Standard change. Changes with no request type on those issue types are kept. 57 other request types\' changes on the same issue types were left out. The scan reads only changes updated in the last 90 days (admin setting).';
+  const POP = 'Request types on the change issue type ("[System] Change" or "Change") whose name reads like a change (change, deploy, release): Request a change, Standard change. Changes with no request type on those issue types are kept. 57 other request types\' changes on the same issue types were left out. The scan reads only changes updated in the last 90 days (admin setting).';
   async function pageBody(P, bad, scannedCount, site) {
       if (state === 'error') return { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
       if (state === 'blocked' || who === 'outsider') return notAllowed;
@@ -167,10 +167,10 @@ export function mockApi(q) {
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: shown,
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.10.0-d10', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.11.0-d11', mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." }
           : state === 'scanfailed' ? { phase: 'failed', done: 0, total: 0, failure: 'Not measured this time: Jira did not return the population. The schedule retries.', setup: null }
-          : state === 'nosetup' || state === 'notypes' ? { phase: 'failed', done: 0, total: 0, setup: state === 'nosetup' ? 'no_approvals_field' : 'no_change_types', failure: state === 'nosetup' ? 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.' : 'No change request type found yet.' }
+          : state === 'nosetup' || state === 'notypes' ? { phase: 'failed', done: 0, total: 0, setup: state === 'nosetup' ? 'no_approvals_field' : 'no_change_types', failure: state === 'nosetup' ? 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.' : 'No request type on this site reads like a change (change, deploy, release). 2 request types on issue type "Change": "Upgrade a server", "Add capacity". Tick them in Settings if they are changes.' }
           : state === 'scanning' ? { phase: 'classify', done: 212, total: 580, failure: null }
           : scanned ? { phase: 'done', done: c.total, total: c.total, failure: null } : null,
         schedule: scanned ? { runs: 3, lastStartAt: iso(NOW - 47 * 60_000), recent: [] } : null,
@@ -198,6 +198,8 @@ export function mockApi(q) {
     async freeze({ period }) {
       const P = mockPeriod(period);
       if (P && P.error) return { ok: false, sentence: P.error };
+      // D11: ?stale=1 = the last scan is older than changes on the site and there are too many to re-read at the freeze.
+      if (q.get('stale') === '1') return { ok: false, sentence: 'Scan now first: 23 changes were created or updated after the last scan (finished 2026-12-01 12:33 UTC), for example CHG-1. A freeze now would miss them or hold their old rows, so nothing was frozen.', action: 'A Jira admin presses "Scan now" on this page (the hourly re-check also catches up), then freeze again.' };
       const inP = (P ? rows.filter((r) => { const t = rowAt(r); return t >= P.a && t < P.b; }) : rows).slice().sort((a, b) => a.key < b.key ? -1 : 1);
       const fr = inP.map((r) => { const x = disps[r.key]; const a = answers[r.key]; return { key: r.key, verdict: r.verdict, credited: r.credited, recordedVote: r.recordedVote, completedDate: r.completedAt || '', requestType: r.requestType, created: r.createdAt || '', periodBasis: r.completedAt ? 'approval' : 'created', sentence: r.sentence,
         answer: a ? (a.status === 'ratified' ? 'confirmed (self-attested)' : a.status) : '', exceptionKey: a && a.exceptionKey ? a.exceptionKey : '', howApproved: a && a.how ? `${a.how.label}${a.how.text ? ': ' + a.how.text : ''}` : '',
@@ -208,7 +210,7 @@ export function mockApi(q) {
       const headerLine = JSON.stringify(['ghost-approval-freeze-v3', P ? P.from : '', P ? P.to : '', jql, '108,109', String(fr.length), 'false', 'true', accountId, frozenAt]);
       const fp = await sha256([headerLine, ...fr.map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.creditedAccountId, r.recordedVote, r.completedDate, r.approverDecisions, r.transitionId, r.stepId, r.disposition, r.dispositionReason, r.dispositionByAccountId, r.dispositionAt]))].join('\n'));
       const m = { fpVersion: 'ghost-approval-freeze-v3', headerLine, frozenByName: NAMES[accountId] || '', requestTypeIds: ['108', '109'], complete: true, coverage: 'Complete: the scan read every change of the population updated in the last 90 days (admin setting).', scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
-        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.10.0-d10', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
+        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.11.0-d11', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
       freezes.unshift({ meta: m, rows: fr });
       return { ok: true, freeze: m, sentence: `Frozen: ${m.count} changes${m.period ? ` in ${m.period.label}` : ''}. Fingerprint ${fp.slice(0, 12)}…` };
     },
@@ -275,7 +277,7 @@ export function mockApi(q) {
       if ((p.viewers || []).some((v) => !/^[0-9a-f]{24}$|^\d{6}:[0-9a-f-]{36}$/.test(v))) errors.push({ field: 'viewers', sentence: "1 entry is not an Atlassian account id. An id looks like 712020:0e31ef96-…; copy it from the person's profile URL." });
       if (errors.length) return { ok: false, sentence: 'Nothing was saved: fix the fields below.', action: '', errors };
       settings = { ...settings, periodDays: p.periodDays === '' ? null : Number(p.periodDays), changeRequestTypes: p.changeRequestTypes, standardRequestTypes: p.standardRequestTypes, viewers: p.viewers, changeManagers: p.changeManagers || [] };
-      return { ok: true, sentence: 'Settings saved. 3 request types count as changes (default: every request type on "[System] Change"); exceptions go to EXC as Task; 1 viewer. The next scan uses them.', action: '', errors: [] };
+      return { ok: true, sentence: 'Settings saved. 3 request types count as changes (default: change-like request types on the "[System] Change" or "Change" issue type); exceptions go to EXC as Task; 1 viewer. The next scan uses them.', action: '', errors: [] };
     },
     async getPanel() {
       const key = q.get('key') || 'ENGS-71';

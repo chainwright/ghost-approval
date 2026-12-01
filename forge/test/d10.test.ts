@@ -41,8 +41,8 @@ function startedEarly(fx: Fx, status = 'Implementing'): Fx {
   return c;
 }
 
-test(`build is 0.10.0-d10 and the two new rows are exceptions with labels`, () => {
-  assert.equal(APP_BUILD, '0.10.0-d10');
+test(`the two D10 rows are exceptions with labels (the build line is checked in d11.test.ts)`, () => {
+  assert.match(APP_BUILD, /^0\.\d+\.\d+-d\d+$/);
   for (const v of ['APPROVED_AFTER_START', 'NO_APPROVAL_IMPLEMENTED'] as const) assert.ok(EXCEPTION_VERDICTS.includes(v), v);
   assert.equal(VERDICT_LABEL.APPROVED_AFTER_START, 'Approved after it went ahead');
   assert.equal(VERDICT_LABEL.NO_APPROVAL_IMPLEMENTED, 'Implemented with no approval step');

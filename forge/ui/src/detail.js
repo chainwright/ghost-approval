@@ -31,7 +31,7 @@ function boardLines(row, det, match = false) {
 function board(row, det, match = false) {
   const lines = boardLines(row, det, match);
   const n = Math.min(12, Math.max(9, ...lines.map((l) => Math.max(String(l.a).length, String(l.b).length))));
-  const cmp = h('ol', { class: 'cmp arm', 'aria-label': match ? `Two records compared line by line: all ${lines.length} lines match` : `Two records compared line by line: ${lines.length - 1} lines match, 1 does not` });
+  const cmp = h('ol', { class: 'cmp arm' + (match ? '' : ' full'), 'aria-label': match ? `Two records compared line by line: all ${lines.length} lines match` : `Two records compared line by line: ${lines.length - 1} lines match, 1 does not` });
   cmp.style.setProperty('--n', n);
   cmp.appendChild(h('li', { class: 'ch', 'aria-hidden': 'true', style: { '--d': '0ms' } }, h('div'), h('div', null, 'Board 1', h('b', null, 'What Jira History says')), h('div'), h('div', null, 'Board 2', h('b', null, 'What the approvals record says'))));
   const rows = lines.map((l, i) => {

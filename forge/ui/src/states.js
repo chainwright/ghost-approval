@@ -53,17 +53,19 @@ const SETUP = {
   },
   no_change_types: {
     head: 'No change request type found yet',
-    text: 'The site has approvals, but no request type on the “[System] Change” issue type reads like a change, so the app does not know which requests to check.',
+    text: 'The site has approvals, but the app found no request type that reads like a change on an issue type named “Change” or “[System] Change”, so it does not know which requests to check.',
     steps: ['Press “Choose request types” and tick the request types that are changes on this site. (Or create a service space from the IT service management template.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the 90 s recipe is below.'],
   },
 };
-function setupState(d, kind, { scan, settings, ...rest }) {
+function setupState(d, kind, { scan, settings, found, ...rest }) {
   const S = SETUP[kind];
   const run = scanRunning({ scan: null }, rest.prog, rest.busy);
   return h('section', { class: 'dwrap setup', 'aria-labelledby': 'dh' },
     h('div', { class: 'over' }, 'Change approvals · nothing to check yet'),
     h('h1', { id: 'dh', class: 'dh scanning' }, S.head),
     h('p', { class: 'dp' }, S.text),
+    // D11: what the scan did find on this site and the next step, in the scan's own sentence ("2 request types on issue type "Change": … Tick them in Settings").
+    found ? h('p', { class: 'dp found', role: 'status' }, h('b', null, 'Found on this site: '), found) : null,
     h('ol', { class: 'steps' }, S.steps.map((t) => h('li', null, t))),
     d.admin
       ? h('div', { class: 'acts' },
@@ -77,7 +79,7 @@ function setupState(d, kind, { scan, settings, ...rest }) {
 /** No scan yet, or the population is empty. */
 export function empty(d, { scan, settings, ...rest }) {
   const never = !d.health || !d.health.lastScan;
-  if (d.scan && d.scan.phase === 'failed' && d.scan.setup && SETUP[d.scan.setup]) return setupState(d, d.scan.setup, { scan, settings, ...rest });
+  if (d.scan && d.scan.phase === 'failed' && d.scan.setup && SETUP[d.scan.setup]) return setupState(d, d.scan.setup, { scan, settings, ...rest, found: d.scan.setup === 'no_change_types' ? d.scan.failure : null });
   // D9 (P0 11, ADV-01-9): a scan that stopped says so, with its own sentence. It used to read "Not scanned yet".
   const failed = !!(d.scan && d.scan.phase === 'failed');
   // D10 (P0 6): while the first scan runs, the headline is its live count, not "Not scanned yet." for a minute.

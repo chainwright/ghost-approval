@@ -43,7 +43,9 @@ export async function settingsView(root, onSaved) {
       h('input', { id: 'periodDays', type: 'text', inputmode: 'numeric', value: form.periodDays, oninput: (e) => { form.periodDays = e.target.value; } }),
       errs('periodDays')),
     h('fieldset', null, h('legend', null, 'Request types that are changes'),
-      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: request types on the "[System] Change" issue type whose name reads like a change (change, deploy, release). Laptop operations or an HR "Change request" type count only if you tick them.' : 'Only the ticked request types are scanned.'),
+      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: request types on the change issue type ("[System] Change", or "Change" on some sites) whose name reads like a change (change, deploy, release). Laptop operations or an HR "Change request" type count only if you tick them.' : 'Only the ticked request types are scanned.'),
+      // D11: an empty list says why and what to do, instead of an empty box.
+      rt.length ? null : h('p', { class: 'help', role: 'status' }, 'Jira lists no request types on this site right now. Create a service space (IT service management template), then open Settings again: the list is read from Jira each time Settings opens.'),
       h('div', { class: 'checks' }, rt.map((r) => h('label', null,
         h('input', { type: 'checkbox', checked: isChange(r), onchange: (e) => {
           if (!form.changeRequestTypes.length) form.changeRequestTypes = rt.filter((x) => x.systemChange && x.changeLike).map((x) => x.id);

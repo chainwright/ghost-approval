@@ -14,7 +14,7 @@ import { frozenView, download } from './audit.js';
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null, prog: null, repro: null };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', ftext: false, fname: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null, prog: null, repro: null };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
@@ -32,38 +32,39 @@ async function pageApp(ctx, live) {
   // D7 (P0 4): period, freeze, frozen view, export.
   const setNote = (text, warn = false) => { st.fnote = text; st.fnoteWarn = warn; };
   const pickPeriod = async (v) => {
-    st.periodSel = v; setNote(''); st.fcopy = '';
+    st.periodSel = v; setNote(''); st.fcopy = ''; st.ftext = false;
     if (v === 'custom') { render(false); return; }
     st.period = v ? { quarter: v } : null;
     await load(); render(false);
   };
   const customPeriod = async (from, to) => {
-    st.customFrom = from; st.customTo = to; setNote(''); st.fcopy = '';
+    st.customFrom = from; st.customTo = to; setNote(''); st.fcopy = ''; st.ftext = false;
     st.period = { from, to };
     await load(); render(false);
   };
   const freeze = async () => {
     if (st.freezing) return;
-    st.freezing = true; setNote(''); st.fcopy = ''; render(false);
+    st.freezing = true; setNote(''); st.fcopy = ''; st.ftext = false; render(false);
     const r = await call('freeze', { period: st.period });
     st.freezing = false;
-    if (r.error || r.allowed === false || !r.ok) setNote(r.sentence || 'The population was not frozen.', true);
+    // D11: a refusal ("Scan now first: …") carries its next step.
+    if (r.error || r.allowed === false || !r.ok) setNote([r.sentence || 'The population was not frozen.', r.action].filter(Boolean).join(' '), true);
     else setNote(r.sentence);
     await load(); render(false);
   };
   const openFreeze = async (id) => {
-    setNote(''); st.fcopy = '';
+    setNote(''); st.fcopy = ''; st.ftext = false;
     const r = await call('getFreeze', { id });
     if (r.error || r.allowed === false || !r.ok) { setNote(r.sentence || 'The frozen population did not load.', true); render(false); return; }
     st.fz = r; st.fzLimit = 200; render(false); window.scrollTo(0, 0);
   };
   const exportFz = async (id, format) => {
-    setNote(''); st.fcopy = '';
+    setNote(''); st.fcopy = ''; st.ftext = false;
     const r = await call('exportFreeze', { id, format });
     if (r.error || r.allowed === false || !r.ok) { setNote(r.sentence || 'The file was not made.', true); render(false); return; }
     const ok = download(r.filename, r.mime, r.content);
-    setNote(ok ? `Download started: ${r.filename}${r.withheld ? ` (${r.withheld} rows withheld: project no longer on the allow-list)` : ''}. If no file appears, use “Copy the file instead”.` : 'This browser blocked the download. Use “Copy the file instead”.', !ok);
-    st.fcopy = r.content;
+    setNote(ok ? `Download started: ${r.filename}${r.withheld ? ` (${r.withheld} rows withheld: project no longer on the allow-list)` : ''}. If no file appears, use “Copy the file instead”, or “show the file as text” and copy it by hand.` : `This browser blocked the download of ${r.filename}. Use “Copy the file instead”, or “show the file as text” and copy it by hand.`, !ok);
+    st.fcopy = r.content; st.fname = r.filename; st.ftext = false;
     render(false);
   };
   const scan = async (force) => {
@@ -123,6 +124,9 @@ async function pageApp(ctx, live) {
   const act = {
     live, scan, open, dispose, settings: goSettings, pickPeriod, customPeriod, freeze, openFreeze, exportFz,
     note: (t) => { setNote(t); render(false); },
+    // D11: the third way out. A failed clipboard copy opens the text box by itself.
+    copied: (ok) => { if (!ok) st.ftext = true; setNote(ok ? `The file is copied to your clipboard. Paste it into a new file named ${st.fname}.` : `Copy did not work in this browser. The file is in the box below as text: select it all and copy it by hand, into a file named ${st.fname}.`, !ok); render(false); const t = root.querySelector('#ftext'); if (!ok && t) t.focus(); },
+    toggleText: () => { st.ftext = !st.ftext; render(false); const t = root.querySelector('#ftext'); t && t.focus(); },
     fzMore: () => { st.fzLimit += 400; render(false); },
     filter: (v) => { st.filter = v; st.limit = 60; render(); },
     more: () => { st.limit += 120; render(); },

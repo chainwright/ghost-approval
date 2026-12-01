@@ -9,7 +9,8 @@ import { getConfig, type ScanConfig } from './scan.ts';
 export interface RequestTypeInfo {
   id: string; name: string; projectKey: string; serviceDeskId: string;
   issueTypeId: string; issueTypeName: string;
-  /** The JSM ITSM change issue type ("[System] Change"): the default population when the admin has chosen nothing. */
+  /** The JSM ITSM change issue type ("[System] Change", or "Change" on sites whose template names it so): the default
+   *  population when the admin has chosen nothing. */
   systemChange: boolean;
   /** Name reads like a change (change / deploy / release). With systemChange, this is the default population. */
   changeLike: boolean;
@@ -19,6 +20,10 @@ export interface IssueTypeOption { id: string; name: string; subtask: boolean }
 
 const HOUR = 3600_000;
 export const SYSTEM_CHANGE = '[System] Change';
+/** D11 (clean install on a fresh free site, 01.12): the IT service management template there names the change issue
+ *  type "Change" (untranslatedName "Change" too), not "[System] Change". Both are the change issue type. */
+export const CHANGE_ISSUE_TYPE = /^(\[System\] )?Change$/;
+export const isChangeIssueType = (t: { name?: string; untranslated?: string } | undefined): boolean => !!t && (CHANGE_ISSUE_TYPE.test((t.untranslated ?? '').trim()) || CHANGE_ISSUE_TYPE.test((t.name ?? '').trim()));
 /** D4 (Hana): default = change-like request types only, so laptop operations on "[System] Change" don't inflate the count. */
 export const CHANGE_LIKE = /\b(change|changes|deploy\w*|release\w*)\b/i;
 // A catalogue cached before D4 has no changeLike field: derive it from the name rather than reading undefined as false.
@@ -32,10 +37,11 @@ async function call(deps: Deps, path: string): Promise<HttpResult> {
   return r;
 }
 
-/** Every JSM request type with its issue type. Cached 1 h; a failed read is never cached. */
+/** Every JSM request type with its issue type. Cached 1 h; a failed read is never cached, and neither is an empty one
+ *  (D11: a first visit before the service space existed cached "no request types" for an hour, so Settings stayed empty). */
 export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
   const cached = await deps.store.get<Catalog>(K.catalog);
-  if (!force && cached && !cached.failure && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === 'boolean')) return cached;
+  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === 'boolean')) return cached;
   const it = await call(deps, '/rest/api/3/issuetype');
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
   const types = new Map<string, { name: string; untranslated: string }>();
@@ -53,7 +59,7 @@ export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
           const ty = types.get(String(rt.issueTypeId));
           out.push({
             id: String(rt.id), name: String(rt.name ?? ''), projectKey: String(sd.projectKey ?? ''), serviceDeskId: String(sd.id),
-            issueTypeId: String(rt.issueTypeId), issueTypeName: ty?.name ?? '', systemChange: ty?.untranslated === SYSTEM_CHANGE,
+            issueTypeId: String(rt.issueTypeId), issueTypeName: ty?.name ?? '', systemChange: isChangeIssueType(ty),
             changeLike: CHANGE_LIKE.test(String(rt.name ?? '')),
           });
         }
@@ -65,14 +71,32 @@ export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
     start += 50;
   }
   const cat: Catalog = { at: deps.now(), requestTypes: out };
-  await deps.store.set(K.catalog, cat);
+  // D11: an empty list is never kept (and an empty one kept by an older build is dropped), so the next read asks Jira again.
+  if (out.length > 0) await deps.store.set(K.catalog, cat);
+  else if (cached) await deps.store.del(K.catalog);
   return cat;
 }
 
-/** The request types that make up the population: the admin's choice, else every change-like request type on "[System] Change". */
+/** The request types that make up the population: the admin's choice, else every change-like request type on the change
+ *  issue type ("[System] Change" or "Change"). */
 export function effectiveChangeTypes(cfg: Pick<ScanConfig, 'changeRequestTypes'>, catalog: RequestTypeInfo[]): RequestTypeInfo[] {
   const chosen = cfg.changeRequestTypes ?? [];
   return chosen.length ? catalog.filter((r) => chosen.includes(r.id)) : catalog.filter(isDefaultChange);
+}
+
+/** D11: the no-population sentence names what the app did find and the next step. It keeps its first words: a scan
+ *  state stored by an older build is recognised by them (scan.ts setupOf). */
+export function noChangeTypesSentence(catalog: RequestTypeInfo[]): string {
+  const head = 'No request type on this site reads like a change';
+  const q = (s: string) => `"${s}"`;
+  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space from the IT service management template, then press Scan again.`;
+  const on = catalog.filter((r) => r.systemChange);
+  if (on.length === 0) {
+    return `${head}: ${catalog.length} request type${catalog.length === 1 ? '' : 's'} found, none on an issue type named "Change" or "[System] Change". Tick the request types that are changes in Settings.`;
+  }
+  const types = [...new Set(on.map((r) => r.issueTypeName || 'Change'))].map(q).join(' and ');
+  const names = on.slice(0, 3).map((r) => q(r.name)).join(', ') + (on.length > 3 ? ` and ${on.length - 3} more` : '');
+  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? '' : 's'} on issue type ${types}: ${names}. Tick ${on.length === 1 ? 'it' : 'them'} in Settings if ${on.length === 1 ? 'it is a change' : 'they are changes'}.`;
 }
 
 export interface SettingsInput {
@@ -124,7 +148,7 @@ export function validateSettings(input: SettingsInput, catalog: RequestTypeInfo[
   }
   const effective = effectiveChangeTypes({ changeRequestTypes }, catalog);
   if (errors.every((e) => e.field !== 'changeRequestTypes') && effective.length === 0) {
-    errors.push({ field: 'changeRequestTypes', sentence: 'No request type on this site reads like a change on the "[System] Change" issue type. Choose the request types that are changes.' });
+    errors.push({ field: 'changeRequestTypes', sentence: noChangeTypesSentence(catalog) });
   }
   // Standard-change list: request type ids from the catalogue, or exact request type names
   const std = strList(input.standardRequestTypes);
@@ -196,7 +220,13 @@ export const ADMIN_ONLY = { ok: false as const, sentence: 'Only a Jira admin can
 export async function getSettings(deps: Deps, v: AdminViewer) {
   if (!(await v.isAdmin().catch(() => false))) return ADMIN_ONLY;
   const cfg = await getConfig(deps);
-  const cat = await loadCatalog(deps);
+  // D11: opening Settings always reads the catalogue from Jira, so a space or request type made a minute ago is listed.
+  let cat = await loadCatalog(deps, true);
+  if (cat.failure) {
+    // Jira did not answer just now: show the last good list under the warning rather than an empty box.
+    const kept = await deps.store.get<Catalog>(K.catalog);
+    if (kept && !kept.failure && kept.requestTypes.length) cat = { ...kept, failure: cat.failure };
+  }
   const viewers = (await deps.store.get<{ accountIds: string[] }>(K.viewers))?.accountIds ?? [];
   const effective = new Set(effectiveChangeTypes(cfg, cat.requestTypes).map((r) => r.id));
   let exceptionTypes: IssueTypeOption[] = [];
@@ -243,7 +273,7 @@ export async function saveSettings(deps: Deps, v: AdminViewer, input: SettingsIn
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true as const,
-    sentence: `Settings saved. ${n} request type${n === 1 ? ' counts' : 's count'} as changes${next.changeRequestTypes?.length ? '' : ' (default: change-like request types on "[System] Change")'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : 'no exception project is set'}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? '' : 's'}. The next scan uses them.`,
+    sentence: `Settings saved. ${n} request type${n === 1 ? ' counts' : 's count'} as changes${next.changeRequestTypes?.length ? '' : ' (default: change-like request types on the "[System] Change" or "Change" issue type)'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : 'no exception project is set'}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? '' : 's'}. The next scan uses them.`,
     action: '',
     errors: [],
   };

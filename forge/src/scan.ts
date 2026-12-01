@@ -7,7 +7,7 @@ import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
-import { effectiveChangeTypes, loadCatalog } from './settings.ts';
+import { effectiveChangeTypes, loadCatalog, noChangeTypesSentence } from './settings.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
   type ApprovalsRead, type ChangelogEntry, type Row, type Snapshot, type StepType, type VerdictClass,
@@ -18,7 +18,7 @@ export interface ScanConfig {
   periodDays: number | null;
   /** Legacy override of the population issue types (D3). Settings replaces it with changeRequestTypes. */
   issueTypeIds?: string[];
-  /** JSM request type ids the admin chose as Change types. Empty = every request type on "[System] Change". */
+  /** JSM request type ids the admin chose as Change types. Empty = the change-like request types on the change issue type. */
   changeRequestTypes?: string[];
   /** Request type ids or names the admin marks as standard (pre-approved) changes. */
   standardRequestTypes?: string[];
@@ -68,7 +68,7 @@ export interface ScanState {
 export type SetupKind = 'no_approvals_field' | 'no_change_types';
 export const SETUP_COPY: Record<SetupKind, string> = {
   no_approvals_field: 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.',
-  no_change_types: 'No change request type found yet: no request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.',
+  no_change_types: 'No request type on this site reads like a change. A Jira admin can choose the Change request types in Settings.',
 };
 /** The setup kind of a stored scan state, also for states written by builds before 0.10.0-d10 (by their sentence). */
 export function setupOf(s: Pick<ScanState, 'phase' | 'failure' | 'setup'> | undefined | null): SetupKind | null {
@@ -167,15 +167,16 @@ async function call(deps: Deps, method: 'GET' | 'POST', path: string, body?: unk
   return r;
 }
 
-/** Population from the request-type choice (Settings), else change-like request types on "[System] Change" (D4). */
-export async function populationIssueTypes(deps: Deps, cfg: ScanConfig): Promise<{ ids: string[]; requestTypeIds?: string[]; failure?: string }> {
+/** Population from the request-type choice (Settings), else change-like request types on the change issue type (D4;
+ *  D11: "[System] Change" or "Change"). fresh (D11) = read the catalogue from Jira now: "Scan now" / "Scan again". */
+export async function populationIssueTypes(deps: Deps, cfg: ScanConfig, fresh = false): Promise<{ ids: string[]; requestTypeIds?: string[]; failure?: string; nothing?: string }> {
   if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
-  const cat = await loadCatalog(deps);
+  const cat = await loadCatalog(deps, fresh);
   if (cat.failure) return { ids: [], failure: cat.failure };
   const eff = effectiveChangeTypes(cfg, cat.requestTypes);
   const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
   // Both the admin's choice and the default filter by request type (changes with no request type are always kept).
-  return { ids, requestTypeIds: eff.map((r) => r.id) };
+  return { ids, requestTypeIds: eff.map((r) => r.id), ...(ids.length === 0 ? { nothing: noChangeTypesSentence(cat.requestTypes) } : {}) };
 }
 
 /** D8 (P0 8): newest-updated first, so a cap drops the changes untouched the longest, never the current quarter. The
@@ -340,7 +341,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   const stale = !s || ((s.phase === 'done' || s.phase === 'failed') && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS));
   if (stale) {
     const f = await discoverFields(deps);
-    const pop = await populationIssueTypes(deps, cfg);
+    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || f.failed || pop.ids.length === 0 || !f.approvals) {
@@ -348,7 +349,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
       // A read that failed is a failure. A site with nothing to read yet (fresh install, no service space) is setup.
       if (pop.failure) s.failure = pop.failure;
       else if (f.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
-      else { s.setup = !f.approvals ? 'no_approvals_field' : 'no_change_types'; s.failure = SETUP_COPY[s.setup]; }
+      else { s.setup = !f.approvals ? 'no_approvals_field' : 'no_change_types'; s.failure = s.setup === 'no_change_types' && pop.nothing ? pop.nothing : SETUP_COPY[s.setup]; }
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
       return progressOf(s);
@@ -427,6 +428,57 @@ async function finish(deps: Deps, s: ScanState): Promise<void> {
     },
   };
   await deps.store.set(K.health, health);
+}
+
+/** D11 (fresh-site test, deviation 7): a freeze is made from stored rows, so a change created or updated after the last
+ *  scan would be missing or out of date while the freeze still said "complete". Before a freeze the app asks Jira for
+ *  the newest-updated changes of the population (one search, the scan's own issue types and request types) and re-reads
+ *  every one whose stored row is older than its last update. Up to CATCH_UP_MAX; beyond that the freeze is refused
+ *  with "Scan now first". createdBeforeMs = the period end: a change created after it cannot be in the period. */
+export const CATCH_UP_MAX = 20;
+const CATCH_UP_PAGE = 100;
+export type CatchUp =
+  | { ok: true; reread: string[] }
+  | { ok: false; reason: 'search_failed' | 'too_many' | 'population_full' | 'read_failed'; newer: number; more: boolean; example: string };
+
+export async function catchUp(deps: Deps, last: NonNullable<Health['lastScan']>, issueTypeIds: string[], createdBeforeMs?: number): Promise<CatchUp> {
+  const none = { newer: 0, more: false, example: '' };
+  if (!issueTypeIds.length) return { ok: false, reason: 'search_failed', ...none };
+  const f = await discoverFields(deps);
+  const cfg = await getConfig(deps);
+  const r = await call(deps, 'POST', '/rest/api/3/search/jql', { jql: buildJql(issueTypeIds, null), fields: SEARCH_FIELDS(f), maxResults: CATCH_UP_PAGE });
+  if (r.status !== 200 || !Array.isArray(r.body?.issues)) { deps.log('freeze: newer-changes search failed', { status: r.status }); return { ok: false, reason: 'search_failed', ...none }; }
+  const since = Date.parse(last.startedAt);
+  const keep = last.requestTypeIds ? new Set(last.requestTypeIds) : null;
+  const ledger = (await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger)) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
+  const inLedger = new Set(ledger.keys);
+  const stale: QueueEntry[] = [];
+  let reachedScan = false;
+  for (const issue of r.body.issues) {
+    const e = entryFrom(issue, f);
+    const upd = e[8] ? Date.parse(e[8]) : NaN;
+    // Newest-updated first: the first change not updated after the scan started ends the list.
+    if (!Number.isFinite(upd) || upd <= since) { reachedScan = true; break; }
+    if (keep && e[1] && !keep.has(e[1])) continue;
+    if (createdBeforeMs !== undefined && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
+    const row = await deps.store.get<StoredRow>(K.row(e[0]));
+    // Already read after its last update (by the scan itself, or by the trigger at the approval moment).
+    if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
+    stale.push(e);
+  }
+  const more = !reachedScan && r.body.issues.length >= CATCH_UP_PAGE;
+  const facts = { newer: stale.length, more, example: stale[0]?.[0] ?? '' };
+  if (more || stale.length > CATCH_UP_MAX) return { ok: false, reason: 'too_many', ...facts };
+  if (stale.length === 0) return { ok: true, reread: [] };
+  const add = stale.map((e) => e[0]).filter((k) => !inLedger.has(k));
+  if (ledger.keys.length + add.length > cfg.maxIssues) return { ok: false, reason: 'population_full', ...facts };
+  for (let i = 0; i < stale.length; i += CONCURRENCY) {
+    const done = await Promise.all(stale.slice(i, i + CONCURRENCY).map((e) => classifyKey(deps, e, cfg, last.id).then(() => true, () => false)));
+    if (done.includes(false)) return { ok: false, reason: 'read_failed', ...facts };
+  }
+  if (add.length) { ledger.keys.push(...add); await deps.store.set(K.ledger, ledger); }
+  deps.log('freeze: re-read changes newer than the last scan', { reread: stale.length, admitted: add.length });
+  return { ok: true, reread: stale.map((e) => e[0]) };
 }
 
 export async function loadRows(deps: Deps, keys?: string[]): Promise<StoredRow[]> {

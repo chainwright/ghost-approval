@@ -100,7 +100,8 @@ for (const f of files(src)) {
   const t = readFileSync(f, 'utf8');
   for (const [re, why] of BANNED8) if (re.test(t)) bad(`${f.pathname.split('/src/')[1]}: ${why}`);
 }
-if (!/Download blocked\? Copy the file instead/.test(aud.slice(aud.indexOf('export function frozenView')))) bad('frozen view lost its copy fallback (hound C)');
+const cfb = aud.slice(aud.indexOf('export function copyFallback'), aud.indexOf('export function diffText'));
+if (!/copyFallback\(st, act\)/.test(aud.slice(aud.indexOf('export function frozenView'))) || !/copyFallback\(st, act\)/.test(aud.slice(aud.indexOf('export function freezeBox'), aud.indexOf('export function copyFallback'))) || !/Download blocked\? Copy the file instead/.test(cfb)) bad('the freeze box or the frozen view lost its copy fallback (hound C)');
 const vj = await import(new URL('../src/verdict.js', import.meta.url));
 for (const v of ['PROCEEDED_UNAPPROVED', 'SELF_APPROVED']) if (!vj.META[v] || !vj.EXCEPTIONS.includes(v)) bad(`${v} must have a label and count as an exception (P0 5)`);
 for (const v of ['CANNOT_DETERMINE', 'NOT_MEASURED']) if (vj.EXCEPTIONS.includes(v)) bad(`${v} must not count as an exception (P0 8)`);
@@ -150,6 +151,19 @@ for (const f of files(src)) {
   // Element.append(…, cond ? node : null) prints the text "null" (seat 02's stray line in the answered panel).
   for (const m of t.matchAll(/\.append\(([^;]*?)\);/gs)) if (/: null\s*\)?$/.test(m[1].trim()) && !/filter\(Boolean\)/.test(m[1])) bad(`${f.pathname.split('/src/')[1]}: .append() may receive null and print "null"`);
 }
+// D11 (fresh-site test 01.12): a third way to take the file; the board sized from its own width; a refusal to freeze
+// shows its next step; an empty request-type list in Settings says why; the setup state names what the scan found.
+if (!/h\('textarea', \{ id: 'ftext'[^\n]*readonly: true/.test(cfb) || !/show the file as text/.test(cfb)) bad('audit.js: the read-only text box with the file (third fallback) is gone (D11, deviation 9)');
+if (!/copied: \(ok\) => \{ if \(!ok\) st\.ftext = true;/.test(mn)) bad('main.js: a failed clipboard copy must open the text box (D11, deviation 9)');
+if (!/\[r\.sentence \|\| 'The population was not frozen\.', r\.action\]/.test(mn)) bad('main.js: a refused freeze must show its action ("Scan now first", D11, deviation 7)');
+if (!/re-reads any change created or updated since the last scan/.test(aud)) bad('audit.js: the freeze box must say a freeze re-reads newer changes first (D11, deviation 7)');
+const d11 = css.slice(css.indexOf('/* ------ D11'));
+if (!/\.cmp\.full\{container-type:inline-size\}/.test(d11) || !/\.cmp\.full \.flap\{--w:clamp\([^;]*100cqw/.test(d11) || /\.cmp\.full[^{]*\{[^}]*100vw/.test(css)) bad('style.css: the detail board must size its tiles from its own width (cqw), not the viewport (D11, deviation 8)');
+if (!/@container \(max-width:340px\)\{[^@]*\.cmp\.full \.brow \.fb\{grid-column:1;grid-row:4/.test(d11)) bad('style.css: under 340 px of board the two boards must go one under the other (6 px tiles are not readable) (D11, deviation 8)');
+if (!/class: 'cmp arm' \+ \(match \? '' : ' full'\)/.test(det)) bad('detail.js: the detail board lost its "full" class (D11, deviation 8)');
+const setj = readFileSync(new URL('settings.js', src), 'utf8');
+if (!/rt\.length \? null : h\('p'/.test(setj)) bad('settings.js: an empty request-type list must say why (D11, deviation 2)');
+if (!/found: d\.scan\.setup === 'no_change_types' \? d\.scan\.failure : null/.test(st9) || !/'Found on this site: '/.test(st9)) bad('states.js: the setup state must name what the scan found (D11, deviation 1)');
 const mock = readFileSync(new URL('mock.js', src), 'utf8');
 if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);

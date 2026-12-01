@@ -68,7 +68,7 @@ export function freezeBox(d, st, act) {
       h('button', { class: 'btn pri', onclick: act.freeze, disabled: !!st.freezing || total === 0 }, st.freezing ? 'Freezing…' : `Freeze this population (${periodLabel(d)}, ${plural(total, 'change')})`)),
     // D8 (P0 6): true as written: frozen populations are never rewritten or deleted automatically; the 21st is refused.
     // D10 (build-r3 P0 7, hound ADV-05-1): the old sentence claimed the fingerprint covered everything listed; it now says exactly what is hashed.
-    h('p', { class: 'fp' }, `A freeze keeps these rows exactly as they are now, with a JQL you can re-run, the request types, the count and the scan time. Its SHA-256 fingerprint covers the header fields (period, JQL, request-type ids, count, the truncated and complete flags, who froze it and when) and the first 13 of the 22 columns of every row. The scan time, display names, sentences and self-attested answers are not in the fingerprint. Later scans never change a freeze, and none is ever deleted automatically: a site keeps up to ${fz.max || 20} (${fz.kept || 0} kept now), then a new freeze is refused. Only a frozen population can be downloaded.`),
+    h('p', { class: 'fp' }, `A freeze first re-reads any change created or updated since the last scan (up to 20; with more it asks for “Scan now” first), then keeps these rows exactly as they are, with a JQL you can re-run, the request types, the count and the scan time. Its SHA-256 fingerprint covers the header fields (period, JQL, request-type ids, count, the truncated and complete flags, who froze it and when) and the first 13 of the 22 columns of every row. The scan time, display names, sentences and self-attested answers are not in the fingerprint. Later scans never change a freeze, and none is ever deleted automatically: a site keeps up to ${fz.max || 20} (${fz.kept || 0} kept now), then a new freeze is refused. Only a frozen population can be downloaded.`),
     L ? h('div', { class: 'flast' },
       h('span', null, h('b', null, `Frozen: ${L.period ? L.period.label : 'all dates'} · ${plural(L.count, 'change')}`), ` · ${dateTimeLocal(L.frozenAt)} · SHA-256 `, h('code', { class: 'mono' }, short(L.fingerprint)), ' · ',
         h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed)), L.complete === false ? [' · ', h('b', { class: 'chg' }, 'incomplete')] : null),
@@ -83,7 +83,20 @@ export function freezeBox(d, st, act) {
         h('button', { class: 'linkbtn', onclick: () => act.openFreeze(m.id) }, 'open'), ' ',
         h('button', { class: 'linkbtn', onclick: () => act.exportFz(m.id, 'csv') }, 'CSV')))) : null,
     st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
-    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The file is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the file instead')) : null);
+    copyFallback(st, act));
+}
+
+/** The two fallbacks under a download (D8: copy to the clipboard; D11, fresh-site test: a browser that blocks both the
+ *  download and the clipboard still gets the file, as text in a read-only box to select and copy by hand). */
+export function copyFallback(st, act) {
+  if (!st.fcopy) return null;
+  const box = st.ftext ? h('textarea', { id: 'ftext', class: 'ftext', readonly: true, rows: '8', spellcheck: 'false', wrap: 'off', 'aria-label': 'The file as text', onfocus: (e) => e.target.select() }, st.fcopy) : null;
+  return h('div', { class: 'fcopy' },
+    h('div', { class: 'acts' },
+      h('button', { class: 'btn q', onclick: async () => { const ok = await copyText(st.fcopy); act.copied(ok); } }, 'Download blocked? Copy the file instead'),
+      h('button', { class: 'btn q', 'aria-expanded': String(!!st.ftext), 'aria-controls': 'ftext', onclick: act.toggleText }, st.ftext ? 'Hide the text' : 'Or show the file as text')),
+    box ? h('p', { class: 'fine' }, 'The whole file is in this box. Click in it, select all (Ctrl+A or ⌘A), copy, and paste into a new file with the name shown above.') : null,
+    box);
 }
 
 export function diffText(it) {
@@ -104,7 +117,7 @@ export function frozenView(r, st, act) {
       h('button', { class: 'btn', onclick: () => act.exportFz(m.id, 'json') }, 'Download JSON')),
     st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
     // D8 (hound C, main.js:56): the "copy the CSV" fallback the note points to exists here too.
-    st.fcopy ? h('div', { class: 'acts' }, h('button', { class: 'btn q', onclick: async () => { act.note((await copyText(st.fcopy)) ? 'The file is copied to your clipboard.' : 'Copy did not work in this browser.'); } }, 'Download blocked? Copy the file instead')) : null,
+    copyFallback(st, act),
     m.fpVersion && m.complete === false ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, 'Incomplete. '), m.coverage || '') : null,
     h('dl', { class: 'facts' },
       fact('Fingerprint (SHA-256)', h('code', { class: 'mono fpfull' }, m.fingerprint)),

@@ -72,7 +72,9 @@ export interface FakeJira {
  *  fixture's own last status in History; reporter = none unless given (fixtures carry no reporter). */
 /** D9: people = account id → display name, served by the "reported / created / assigned" work-item search the app uses to
  *  name an account without a user-read scope. */
-export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string> }
+/** D11: updated / created = per-key times served by the population search (ISO). When `updated` holds any key, the
+ *  search answers newest-updated first, as Jira does for ORDER BY updated DESC; the object may be changed after a scan. */
+export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string>; updated?: Record<string, string>; created?: Record<string, string> }
 export const lastStatusOf = (fx: Fx): string | undefined => [...(fx.changelog?.values ?? [])].reverse().flatMap((e: any) => e.items ?? []).find((i: any) => i.field === 'status')?.toString ?? undefined;
 export const FAKE_UPDATED_BASE = Date.parse('2026-11-29T11:00:00Z');
 export const fakeUpdated = (i: number) => new Date(FAKE_UPDATED_BASE - i * 86_400_000).toISOString();
@@ -125,13 +127,16 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
       }
       if (path === '/rest/api/3/search/jql' && method === 'POST') {
         const start = body?.nextPageToken ? Number(body.nextPageToken) : 0;
-        const page = keys.slice(start, start + pageSize);
-        const next = start + pageSize < keys.length ? String(start + pageSize) : undefined;
-        return { status: 200, body: { issues: page.map((k, j) => {
+        const upd = (k: string) => opts.updated?.[k] ?? fakeUpdated(keys.indexOf(k));
+        const order = opts.updated && Object.keys(opts.updated).length ? [...keys].sort((x, y) => Date.parse(upd(y)) - Date.parse(upd(x))) : keys;
+        const size = Math.min(pageSize, Number(body?.maxResults ?? pageSize));
+        const page = order.slice(start, start + size);
+        const next = start + size < order.length ? String(start + size) : undefined;
+        return { status: 200, body: { issues: page.map((k) => {
           const fx = by.get(k)!; const st = opts.status?.[k] ?? lastStatusOf(fx); const rep = opts.reporter?.(k);
           return { key: k, fields: {
             customfield_10010: fx.expectedClass === 'no-record' && fx.approvals.status === 404 ? null : { requestType: { id: '108', name: 'Request a change' } },
-            updated: fakeUpdated(start + j), ...(st ? { status: { name: st } } : {}), ...(rep ? { reporter: { accountId: rep } } : {}),
+            updated: upd(k), ...(opts.created?.[k] ? { created: opts.created[k] } : {}), ...(st ? { status: { name: st } } : {}), ...(rep ? { reporter: { accountId: rep } } : {}),
           } };
         }), ...(next ? { nextPageToken: next } : { isLast: true }) } };
       }

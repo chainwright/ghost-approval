@@ -705,14 +705,15 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.10.0-d10";
+var APP_BUILD = "0.11.0-d11";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
 
 // src/settings.ts
 var HOUR = 36e5;
-var SYSTEM_CHANGE = "[System] Change";
+var CHANGE_ISSUE_TYPE = /^(\[System\] )?Change$/;
+var isChangeIssueType = (t) => !!t && (CHANGE_ISSUE_TYPE.test((t.untranslated ?? "").trim()) || CHANGE_ISSUE_TYPE.test((t.name ?? "").trim()));
 var CHANGE_LIKE = /\b(change|changes|deploy\w*|release\w*)\b/i;
 var isDefaultChange = (r) => r.systemChange && (typeof r.changeLike === "boolean" ? r.changeLike : CHANGE_LIKE.test(r.name));
 var PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
@@ -727,7 +728,7 @@ async function call(deps, path) {
 }
 async function loadCatalog(deps, force = false) {
   const cached = await deps.store.get(K.catalog);
-  if (!force && cached && !cached.failure && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean")) return cached;
+  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean")) return cached;
   const it = await call(deps, "/rest/api/3/issuetype");
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
   const types = /* @__PURE__ */ new Map();
@@ -750,7 +751,7 @@ async function loadCatalog(deps, force = false) {
             serviceDeskId: String(sd.id),
             issueTypeId: String(rt.issueTypeId),
             issueTypeName: ty?.name ?? "",
-            systemChange: ty?.untranslated === SYSTEM_CHANGE,
+            systemChange: isChangeIssueType(ty),
             changeLike: CHANGE_LIKE.test(String(rt.name ?? ""))
           });
         }
@@ -762,12 +763,25 @@ async function loadCatalog(deps, force = false) {
     start += 50;
   }
   const cat = { at: deps.now(), requestTypes: out };
-  await deps.store.set(K.catalog, cat);
+  if (out.length > 0) await deps.store.set(K.catalog, cat);
+  else if (cached) await deps.store.del(K.catalog);
   return cat;
 }
 function effectiveChangeTypes(cfg, catalog) {
   const chosen = cfg.changeRequestTypes ?? [];
   return chosen.length ? catalog.filter((r) => chosen.includes(r.id)) : catalog.filter(isDefaultChange);
+}
+function noChangeTypesSentence(catalog) {
+  const head = "No request type on this site reads like a change";
+  const q = (s) => `"${s}"`;
+  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space from the IT service management template, then press Scan again.`;
+  const on = catalog.filter((r) => r.systemChange);
+  if (on.length === 0) {
+    return `${head}: ${catalog.length} request type${catalog.length === 1 ? "" : "s"} found, none on an issue type named "Change" or "[System] Change". Tick the request types that are changes in Settings.`;
+  }
+  const types = [...new Set(on.map((r) => r.issueTypeName || "Change"))].map(q).join(" and ");
+  const names = on.slice(0, 3).map((r) => q(r.name)).join(", ") + (on.length > 3 ? ` and ${on.length - 3} more` : "");
+  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? "" : "s"} on issue type ${types}: ${names}. Tick ${on.length === 1 ? "it" : "them"} in Settings if ${on.length === 1 ? "it is a change" : "they are changes"}.`;
 }
 var strList = (v) => v === void 0 || v === null ? [] : Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : null;
 function validateSettings(input, catalog, exceptionTypes) {
@@ -790,7 +804,7 @@ function validateSettings(input, catalog, exceptionTypes) {
   }
   const effective = effectiveChangeTypes({ changeRequestTypes }, catalog);
   if (errors.every((e) => e.field !== "changeRequestTypes") && effective.length === 0) {
-    errors.push({ field: "changeRequestTypes", sentence: 'No request type on this site reads like a change on the "[System] Change" issue type. Choose the request types that are changes.' });
+    errors.push({ field: "changeRequestTypes", sentence: noChangeTypesSentence(catalog) });
   }
   const std = strList(input.standardRequestTypes);
   let standardRequestTypes = [];
@@ -853,7 +867,11 @@ var ADMIN_ONLY = { ok: false, sentence: "Only a Jira admin can open Settings.", 
 async function getSettings(deps, v) {
   if (!await v.isAdmin().catch(() => false)) return ADMIN_ONLY;
   const cfg = await getConfig(deps);
-  const cat = await loadCatalog(deps);
+  let cat = await loadCatalog(deps, true);
+  if (cat.failure) {
+    const kept = await deps.store.get(K.catalog);
+    if (kept && !kept.failure && kept.requestTypes.length) cat = { ...kept, failure: cat.failure };
+  }
   const viewers = (await deps.store.get(K.viewers))?.accountIds ?? [];
   const effective = new Set(effectiveChangeTypes(cfg, cat.requestTypes).map((r) => r.id));
   let exceptionTypes = [];
@@ -899,7 +917,7 @@ async function saveSettings(deps, v, input) {
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true,
-    sentence: `Settings saved. ${n} request type${n === 1 ? " counts" : "s count"} as changes${next.changeRequestTypes?.length ? "" : ' (default: change-like request types on "[System] Change")'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : "no exception project is set"}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? "" : "s"}. The next scan uses them.`,
+    sentence: `Settings saved. ${n} request type${n === 1 ? " counts" : "s count"} as changes${next.changeRequestTypes?.length ? "" : ' (default: change-like request types on the "[System] Change" or "Change" issue type)'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : "no exception project is set"}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? "" : "s"}. The next scan uses them.`,
     action: "",
     errors: []
   };
@@ -909,7 +927,7 @@ async function saveSettings(deps, v, input) {
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
 var SETUP_COPY = {
   no_approvals_field: "No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.",
-  no_change_types: 'No change request type found yet: no request type on this site reads like a change on the "[System] Change" issue type. A Jira admin can choose the Change request types in Settings.'
+  no_change_types: "No request type on this site reads like a change. A Jira admin can choose the Change request types in Settings."
 };
 function setupOf(s) {
   if (!s || s.phase !== "failed") return null;
@@ -967,13 +985,13 @@ async function call2(deps, method, path, body) {
   }
   return r;
 }
-async function populationIssueTypes(deps, cfg) {
+async function populationIssueTypes(deps, cfg, fresh = false) {
   if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
-  const cat = await loadCatalog(deps);
+  const cat = await loadCatalog(deps, fresh);
   if (cat.failure) return { ids: [], failure: cat.failure };
   const eff = effectiveChangeTypes(cfg, cat.requestTypes);
   const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
-  return { ids, requestTypeIds: eff.map((r) => r.id) };
+  return { ids, requestTypeIds: eff.map((r) => r.id), ...ids.length === 0 ? { nothing: noChangeTypesSentence(cat.requestTypes) } : {} };
 }
 function buildJql(ids, periodDays) {
   const base = `issuetype in (${ids.join(", ")})`;
@@ -1111,7 +1129,7 @@ async function runScan(deps, opts) {
   const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
   if (stale) {
     const f2 = await discoverFields(deps);
-    const pop = await populationIssueTypes(deps, cfg);
+    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || f2.failed || pop.ids.length === 0 || !f2.approvals) {
@@ -1120,7 +1138,7 @@ async function runScan(deps, opts) {
       else if (f2.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
       else {
         s.setup = !f2.approvals ? "no_approvals_field" : "no_change_types";
-        s.failure = SETUP_COPY[s.setup];
+        s.failure = s.setup === "no_change_types" && pop.nothing ? pop.nothing : SETUP_COPY[s.setup];
       }
       s.finishedAt = new Date(deps.now()).toISOString();
       await deps.store.set(K.scanState, s);
@@ -1216,6 +1234,54 @@ async function finish(deps, s) {
     }
   };
   await deps.store.set(K.health, health);
+}
+var CATCH_UP_MAX = 20;
+var CATCH_UP_PAGE = 100;
+async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
+  const none = { newer: 0, more: false, example: "" };
+  if (!issueTypeIds.length) return { ok: false, reason: "search_failed", ...none };
+  const f = await discoverFields(deps);
+  const cfg = await getConfig(deps);
+  const r = await call2(deps, "POST", "/rest/api/3/search/jql", { jql: buildJql(issueTypeIds, null), fields: SEARCH_FIELDS(f), maxResults: CATCH_UP_PAGE });
+  if (r.status !== 200 || !Array.isArray(r.body?.issues)) {
+    deps.log("freeze: newer-changes search failed", { status: r.status });
+    return { ok: false, reason: "search_failed", ...none };
+  }
+  const since = Date.parse(last.startedAt);
+  const keep = last.requestTypeIds ? new Set(last.requestTypeIds) : null;
+  const ledger = await deps.store.get(K.ledger) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
+  const inLedger = new Set(ledger.keys);
+  const stale = [];
+  let reachedScan = false;
+  for (const issue of r.body.issues) {
+    const e = entryFrom(issue, f);
+    const upd = e[8] ? Date.parse(e[8]) : NaN;
+    if (!Number.isFinite(upd) || upd <= since) {
+      reachedScan = true;
+      break;
+    }
+    if (keep && e[1] && !keep.has(e[1])) continue;
+    if (createdBeforeMs !== void 0 && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
+    const row = await deps.store.get(K.row(e[0]));
+    if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
+    stale.push(e);
+  }
+  const more = !reachedScan && r.body.issues.length >= CATCH_UP_PAGE;
+  const facts = { newer: stale.length, more, example: stale[0]?.[0] ?? "" };
+  if (more || stale.length > CATCH_UP_MAX) return { ok: false, reason: "too_many", ...facts };
+  if (stale.length === 0) return { ok: true, reread: [] };
+  const add = stale.map((e) => e[0]).filter((k) => !inLedger.has(k));
+  if (ledger.keys.length + add.length > cfg.maxIssues) return { ok: false, reason: "population_full", ...facts };
+  for (let i = 0; i < stale.length; i += CONCURRENCY) {
+    const done = await Promise.all(stale.slice(i, i + CONCURRENCY).map((e) => classifyKey(deps, e, cfg, last.id).then(() => true, () => false)));
+    if (done.includes(false)) return { ok: false, reason: "read_failed", ...facts };
+  }
+  if (add.length) {
+    ledger.keys.push(...add);
+    await deps.store.set(K.ledger, ledger);
+  }
+  deps.log("freeze: re-read changes newer than the last scan", { reread: stale.length, admitted: add.length });
+  return { ok: true, reread: stale.map((e) => e[0]) };
 }
 async function loadRows(deps, keys) {
   const all = await deps.store.list(K.rowPrefix);
@@ -1765,10 +1831,10 @@ function toCsv(meta, rows, withheld) {
 }
 var recomputePy = (n) => [
   "import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>",
-  "text = open(sys.argv[1], encoding='utf-8', newline='').read()",
-  "head = [l for l in text.split('\\r\\n') if l.startswith('# ')]",
+  "text = open(sys.argv[1], encoding='utf-8', newline='').read(); nl = '\\r\\n' if '\\r\\n' in text else '\\n'  # LF: the file was copied as text",
+  "head = [l for l in text.split(nl) if l.startswith('# ')]",
   "line1 = next(l for l in head if l.startswith('# fingerprint_header_line: ')).split(': ', 1)[1]",
-  "body = '\\r\\n'.join(l for l in text.split('\\r\\n') if not l.startswith('#'))",
+  "body = nl.join(l for l in text.split(nl) if not l.startswith('#'))",
   "rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file",
   `u = lambda c: c[1:] if c.startswith("'") else c  # undo the spreadsheet guard`,
   `lines = [line1] + [json.dumps([u(c) for c in r[:${n}]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]`,
@@ -1781,7 +1847,7 @@ function populationWords(cfg, catalog, last) {
   const listed = ids.map((id) => names.get(id) ?? `request type ${id}`);
   const shown = listed.length > 6 ? `${listed.slice(0, 6).join(", ")} and ${listed.length - 6} more` : listed.join(", ");
   const parts = [];
-  parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types on "[System] Change" whose name reads like a change (change, deploy, release): ${shown || "none found"}.`);
+  parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types on the change issue type ("[System] Change" or "Change") whose name reads like a change (change, deploy, release): ${shown || "none found"}.`);
   parts.push("Changes with no request type on those issue types are kept.");
   if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? "" : "s"}' changes on the same issue types were left out.`);
   if (cfg.periodDays) parts.push(`The scan reads only changes updated in the last ${cfg.periodDays} days (admin setting).`);
@@ -2187,6 +2253,16 @@ async function currentPopulation(deps, p) {
   const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
   return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod2.rows.length, undated: inPeriod2.undated, withheldProjects: inPeriod2.rows.length - allowed.length };
 }
+var utcMinute2 = (iso) => `${String(iso).slice(0, 16).replace("T", " ")} UTC`;
+function staleRefusal(cu, last, maxIssues) {
+  const action = 'A Jira admin presses "Scan now" on this page (the hourly re-check also catches up), then freeze again.';
+  const scan = `the last scan (finished ${utcMinute2(last.finishedAt)})`;
+  const eg = cu.example ? `, for example ${cu.example}` : "";
+  if (cu.reason === "search_failed") return { ok: false, sentence: `Not frozen: Jira did not answer when the app checked for changes newer than ${scan}, so it cannot say this population is complete.`, action: "Nothing was frozen. Try again in a minute." };
+  if (cu.reason === "too_many") return { ok: false, sentence: `Scan now first: ${cu.more ? "more than 100" : cu.newer} changes were created or updated after ${scan}${eg}. A freeze now would miss them or hold their old rows, so nothing was frozen.`, action };
+  if (cu.reason === "population_full") return { ok: false, sentence: `Scan now first: ${cu.newer} change${cu.newer === 1 ? " is" : "s are"} newer than ${scan}${eg}, and the population already holds the ${maxIssues} changes one scan keeps. Nothing was frozen.`, action };
+  return { ok: false, sentence: `Scan now first: ${cu.newer} change${cu.newer === 1 ? " was" : "s were"} created or updated after ${scan}${eg}, and the app could not re-read ${cu.newer === 1 ? "it" : "them"} just now. Nothing was frozen.`, action };
+}
 async function freezePopulation(deps, v, input) {
   const acc = await access(deps, v);
   if (!acc.allowed) return NOT_ALLOWED;
@@ -2194,19 +2270,24 @@ async function freezePopulation(deps, v, input) {
   if (!pp.ok) return { ok: false, sentence: pp.sentence };
   const health = await deps.store.get(K.health);
   const last = health?.lastScan;
-  const cur = await currentPopulation(deps, pp.period);
-  if (!cur.ledger || !last) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
+  if (!await deps.store.get(K.ledger) || !last) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
   const existing = await listFreezes(deps);
   if (existing.length >= MAX_FREEZES) {
     return { ok: false, sentence: `Not frozen: this site already keeps ${MAX_FREEZES} frozen populations, the most it holds. Frozen populations are never deleted automatically, so none was removed to make room.`, action: "Open or download the frozen population you need from the list; each one stays exactly as it was frozen." };
   }
+  const scanIssueTypes = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const cu = await catchUp(deps, last, scanIssueTypes, pp.period?.endMs);
+  if (!cu.ok) return staleRefusal(cu, last, (await getConfig(deps)).maxIssues);
+  const cur = await currentPopulation(deps, pp.period);
+  if (!cur.ledger) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
   const catalog = await deps.store.get(K.catalog);
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
   const rtIds = last.requestTypeIds ?? [];
   const rtNames = rtIds.map((id2) => names.get(id2)).filter((x) => !!x);
-  const issueTypeIds = last.issueTypeIds ?? (/issuetype in \(([^)]*)\)/.exec(last.jql)?.[1] ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const issueTypeIds = scanIssueTypes;
   const fields = await discoverFields(deps);
   const cov = coverage(last, pp.period);
+  const fresh = cu.reread.length ? `${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} created or updated after the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read at the freeze (${cu.reread.slice(0, 5).join(", ")}${cu.reread.length > 5 ? ` and ${cu.reread.length - 5} more` : ""}).` : "Checked at the freeze: no change was created or updated after the last scan.";
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
   const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
@@ -2239,7 +2320,7 @@ async function freezePopulation(deps, v, input) {
     requestTypeIds: rtIds,
     requestTypeNames: rtNames,
     complete: cov.complete,
-    coverage: cov.sentence,
+    coverage: `${cov.sentence} ${fresh}`,
     ...cov.readFrom ? { readFrom: cov.readFrom } : {}
   };
   meta.headerLine = headerLine(fpHeaderOf(meta));
@@ -2247,7 +2328,7 @@ async function freezePopulation(deps, v, input) {
   for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
   await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
   deps.log("freeze: stored", { id, count: meta.count, period: meta.period?.label ?? "all" });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} updated since the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read first.` : ""}` };
 }
 function periodFromMeta(m) {
   const r = m.period ? parsePeriod({ from: m.period.from, to: m.period.to }) : { ok: true, period: null };

@@ -393,3 +393,45 @@ button.lr.sum:hover b{color:var(--ink)}
  /* D10 (ADV-12-4): the collapsed summary rows keep their tag and "(show)" on one line; the sentence runs full width below. */
  button.lr.sum{flex-wrap:wrap}button.lr.sum .sent{flex-basis:100%;order:2}
 }
+
+/* ------ D11 (fresh-site test 01.12, deviation 8): the detail board never runs past its own box. It used to size its
+   tiles from the viewport (100vw - 330px), which was 160 px too wide whenever the tiles were below their 26 px
+   maximum: inside Jira at a 1415 px window with the sidebar open the app gets about 990 px, and the right board was cut
+   ("APPROVE…", "PENDIN…"). The board is now its own size container: the tiles take what is left of the board's real
+   width after the two label columns, the label columns narrow below 1000 px, and below 700 px of board (a narrow Jira
+   window) the two boards go on one line under the question, as on a phone. ------ */
+.cmp.full{container-type:inline-size}
+.cmp.full .ch,.cmp.full .brow{--ql:150px;--ml:150px;--cg:18px;grid-template-columns:var(--ql) auto var(--ml) auto;column-gap:var(--cg)}
+.cmp.full .ch > div{min-width:0}
+.cmp.full .flap{--w:clamp(5px,calc((100cqw - var(--ql) - var(--ml) - 3 * var(--cg)) / 2 / var(--n) - 3px),26px);gap:3px}
+@container (max-width:1000px){
+ .cmp.full .ch,.cmp.full .brow{--ql:112px;--ml:96px;--cg:12px}
+}
+@container (max-width:700px){
+ .cmp.full .ch{grid-template-columns:1fr 1fr;row-gap:4px;column-gap:6px}.cmp.full .ch > div:first-child,.cmp.full .ch > div:nth-child(3){display:none}.cmp.full .ch > div:nth-child(4){text-align:right}
+ .cmp.full .brow{grid-template-columns:auto minmax(0,1fr) auto;row-gap:8px;column-gap:6px}
+ .cmp.full .brow .q{grid-column:1 / 4;grid-row:1}
+ .cmp.full .brow .fa{grid-column:1;grid-row:2}.cmp.full .brow .mid{grid-column:2;grid-row:2}.cmp.full .brow .fb{grid-column:3;grid-row:2;justify-self:end}
+ .cmp.full .brow .cap{grid-column:1 / 4;grid-row:3;margin-top:0}.cmp.full .brow .cap:before{content:"1 · ";color:#7A808A}.cmp.full .brow .cap.r{grid-row:4;grid-column:1 / 4}.cmp.full .brow .cap.r:before{content:"2 · "}
+ .cmp.full .mid{flex-direction:row}.cmp.full .mid > span:not(.bulb){display:none}
+ .cmp.full .bulb{width:24px;height:24px;font-size:13px}.cmp.full .brow.g.lit .bulb{width:34px;height:34px;font-size:18px}
+ .cmp.full .flap{--w:clamp(4px,calc((100cqw - 50px) / 2 / var(--n) - 2px),22px);gap:2px}
+ .cmp.full .t{border-radius:2.5px}
+}
+/* Under 340 px of board (Jira leaves the app 310 px in a 390 px window) two boards on one line would need 6 px tiles for
+   a 12-letter name. There the two boards go one under the other, each with its caption, and the light sits beside them. */
+@container (max-width:340px){
+ .cmp.full .ch{grid-template-columns:1fr}.cmp.full .ch > div:nth-child(4){text-align:left}
+ .cmp.full .brow{grid-template-columns:minmax(0,1fr) auto;row-gap:6px;column-gap:6px}
+ .cmp.full .brow .q{grid-column:1 / 3;grid-row:1}
+ .cmp.full .brow .fa{grid-column:1;grid-row:2}
+ .cmp.full .brow .cap{grid-column:1;grid-row:3}
+ .cmp.full .brow .fb{grid-column:1;grid-row:4;justify-self:start}
+ .cmp.full .brow .cap.r{grid-column:1;grid-row:5}
+ .cmp.full .brow .mid{grid-column:2;grid-row:2 / 6;align-self:center}
+ .cmp.full .flap{--w:clamp(4px,calc((100cqw - 42px) / var(--n) - 2px),22px)}
+}
+/* D11 (deviation 9): the third way to take the file, when the browser blocks the download and the clipboard. */
+.fcopy{margin-top:10px}.fcopy .fine{margin:10px 0 0}
+.ftext{margin-top:8px;min-height:170px;font:400 12px/1.45 "Plex Mono",monospace;white-space:pre;overflow:auto}
+.dp.found{color:var(--ink)}
