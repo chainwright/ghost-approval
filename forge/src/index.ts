@@ -12,6 +12,7 @@ import { setDisposition } from './disposition.ts';
 import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from './freeze.ts';
+import { clearRules, loadRules } from './rules.ts';
 
 const GENERIC = { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
 
@@ -39,6 +40,9 @@ page.define('saveSettings', (req) => safe('saveSettings', () => saveSettings(for
 page.define('getPulse', (req) => safe('getPulse', () => pulse(forgeDeps, viewer(req.context))));
 page.define('setDisposition', (req) => safe('setDisposition', () => setDisposition(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
 page.define('getRow', (req) => safe('getRow', () => rowDetail(forgeDeps, viewer(req.context), (req.payload as any)?.key)));
+// D15: the Automation rules a Jira admin loads from Automation's own export file (apps cannot read rules themselves).
+page.define('loadRules', (req) => safe('loadRules', () => loadRules(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
+page.define('clearRules', (req) => safe('clearRules', () => clearRules(forgeDeps, viewer(req.context))));
 export const pageResolver = page.getDefinitions();
 
 const panel = new Resolver();

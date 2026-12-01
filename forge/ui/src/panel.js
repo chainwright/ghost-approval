@@ -4,6 +4,7 @@
 import { h, mount, dateTimeLocal } from './dom.js';
 import { flap, flipOnce } from './flap.js';
 import { call, openIssue } from './api.js';
+import { ruleBox } from './rulebox.js';
 import { tag, isGhost, answerLine, voteKind, dispositionLine } from './verdict.js';
 
 const KBD = { yes: 'Y', no: 'N', rule: 'R' };
@@ -119,6 +120,8 @@ export async function panelApp(root) {
         r.disposition ? h('p', { class: 'kv' }, dispositionLine(r.disposition)) : null].filter(Boolean));
     }
     const out = [card];
+    // D15: which rule could have made this approval (candidates from the loaded export file), for the credited person too.
+    const rb = ruleBox(r.rules); if (rb) out.push(rb);
     if (res) out.push(h('div', { class: 'msg ' + (res.ok ? 'ok' : 'warn'), role: 'status', tabindex: '-1', id: 'res' }, res.sentence, res.action ? ' ' + res.action : ''));
     mount(root, ...out);
     if (focusResult) { const el = root.querySelector('#res'); el && el.focus(); }

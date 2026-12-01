@@ -25,6 +25,21 @@ const SEV = { GHOST: 11, GHOST_NO_SNAPSHOT: 10, PROCEEDED_UNAPPROVED: 9, APPROVE
 const EXC = ['GHOST', 'GHOST_NO_SNAPSHOT', 'PROCEEDED_UNAPPROVED', 'APPROVED_AFTER_START', 'SELF_APPROVED', 'NO_APPROVAL_IMPLEMENTED'];
 const PEOPLE = ['Dana R.', 'Sam K.', 'Priya N.', 'Jo T.', 'Alex M.', 'Chris B.'];
 
+// D15: the "which rule?" finding on the mock ghost (fictional rule and people). ?rules=some (default) | none | off
+const AUDIT = "Automation's audit log names the rule that ran: Jira settings (⚙) → System → Global automation → Audit log, the entries for ENGS-71 around 2026-11-29 12:06 UTC. Apps cannot read that log.";
+const FILE_WORDS = 'the loaded file (automation-rules-202611291400.json, loaded 2026-11-29 14:02 UTC: 42 rules, 3 with an approve or decline action)';
+export function mockRules(mode, name) {
+  const heading = `Rules that can approve as ${name} in ENGS: candidates, not proof`;
+  if (mode === 'off') return { status: 'not_loaded', line: 'Rule: not measured', heading, sentence: "Which rule: Not measured. Jira's History does not name the rule, and Atlassian does not let apps read Automation rules or Automation's audit log.", action: `A Jira admin can load Automation's export file in this app's Settings (Jira settings (⚙) → System → Global automation → More actions → Export flows → Next → Done). ${AUDIT}`, candidates: [], more: 0, file: null };
+  if (mode === 'none') return { status: 'none', line: 'Rule: none in the loaded file', heading, sentence: `No rule in ${FILE_WORDS} can approve as ${name} in ENGS. The rule that did may have been deleted or changed before the file was exported.`, action: AUDIT, candidates: [], more: 0, file: null };
+  return { status: 'some', line: 'Rule (candidate): Auto-approve low-risk changes', heading,
+    sentence: `1 rule in ${FILE_WORDS} can approve as ${name} in ENGS. It is a candidate, not proof: the file is a copy from the day it was exported, and Jira's History does not say which rule ran.`, action: AUDIT, more: 0, file: null,
+    candidates: [{ name: 'Auto-approve low-risk changes', uuid: '01a0-mock', state: 'ENABLED', owner: 'Sam K. (account id 712020:5c1d77b2-0000-4000-8000-0000000000c3)', ownerAccountId: '712020:5c1d77b2-0000-4000-8000-0000000000c3', actor: `runs as ${name} (account id 712020:9b2e44a0-0000-4000-8000-0000000000f1): the account Jira credits`, actorIsCredited: true, lastEdited: '2026-11-03T09:14:00.000Z', created: '2026-09-18T15:40:00.000Z', editedAfter: false, scope: 'ENGS only', actions: 'Approve', trigger: 'jira.issue.event.trigger:commented' }] };
+}
+const MOCK_RULES_SUMMARY = { loaded: true, loadedAt: '2026-11-29T14:02:11.000Z', loadedBy: 'Dana R. (account id 712020:0e31ef96-0000-4000-8000-0000000000d4)', fileName: 'automation-rules-202611291400.json', total: 42, approving: 3, kept: 3,
+  sentence: 'Loaded 2026-11-29 14:02 UTC from automation-rules-202611291400.json: 42 rules in the file, 3 with an approve or decline action.',
+  rules: [{ name: 'Auto-approve low-risk changes', state: 'ENABLED', owner: 'Sam K. (account id 712020:5c1d77b2-0000-4000-8000-0000000000c3)', actor: 'runs as M. Lee (account id 712020:9b2e44a0-0000-4000-8000-0000000000f1)', updated: '2026-11-03T09:14:00.000Z' }] };
+
 function makeRows(q) {
   const rows = [];
   const scannedAt = iso(NOW - 47 * 60_000);
@@ -35,6 +50,7 @@ function makeRows(q) {
     sentence: absent ? 'Jira credits M. Lee with the approval. No vote from M. Lee is recorded.' : "Jira credits M. Lee with the approval. M. Lee's own vote is still pending.",
     action: 'Ask M. Lee "Was this you?" on ENGS-71. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.',
     requestType: 'Request a change', scannedAt, answer: null,
+    rules: mockRules(q.get('rules') || 'some', q.get('name') || 'M. Lee'),
   });
   rows.push({ key: 'ITO-9618', verdict: 'CANNOT_DETERMINE', label: 'Cannot determine', red: false, credited: '—', recordedVote: '—', sentence: 'The approval step is still pending, so there is no approval to attribute yet.', action: 'If work on this change has already started, it is going ahead without an approval: open its History, and if it moved out of the approval status, test it as a change-approval exception. Otherwise nothing to do; the hourly re-check reads it again.', requestType: 'Request a change', scannedAt, answer: null });
   // D8 (P0 5): one change that went ahead while its step was pending, one self-approval (fictional).
@@ -137,6 +153,7 @@ export function mockApi(q) {
       how: howDone ? { choice: 'meeting', label: HOW.meeting, text: 'CAB minutes 3 Nov, item 4', at: iso(NOW - 28 * 60_000), commentWritten: true } : null, howOpen: (pre === 'yes' || pre === 'rule') && !howDone };
   }
   const withAnswers = () => rows.map((r) => ({ ...r, answer: answers[r.key] || null, disposition: disps[r.key] || null, needsDisposition: EXC.includes(r.verdict) && !disps[r.key] }));
+  let rulesLoaded = (q.get('rules') || 'some') !== 'off';
   let settings = {
     ok: true, failure: null, periodDays: 90, usingDefault: true,
     requestTypes: [
@@ -167,7 +184,7 @@ export function mockApi(q) {
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: shown,
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.13.0-d13', stamp: { commit: 'fixture', env: 'local', version: 'mock', line: '0.13.0-d13 · fixture · local mock' }, mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.15.0-d15', stamp: { commit: 'fixture', env: 'local', version: 'mock', line: '0.15.0-d15 · fixture · local mock' }, mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." }
           : state === 'scanfailed' ? { phase: 'failed', done: 0, total: 0, failure: 'Not measured this time: Jira did not return the population. The schedule retries.', setup: null }
           : state === 'nosetup' || state === 'notypes' ? { phase: 'failed', done: 0, total: 0, setup: state === 'nosetup' ? 'no_approvals_field' : 'no_change_types', failure: state === 'nosetup' ? 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.' : 'No request type on this site reads like a change (change, deploy, release). 2 request types on issue type "Change": "Upgrade a server", "Add capacity". Tick them in Settings if they are changes.' }
@@ -213,7 +230,7 @@ export function mockApi(q) {
       const status = closed ? `Complete as of ${frozenAt}; period closed` : P ? `Complete as of ${frozenAt}; period still open (its last day is ${P.to}, UTC), so changes approved or created after this freeze are not in it` : `Complete as of ${frozenAt}; all dates has no last day, so changes approved or created after this freeze are not in it`;
       const detail = 'The scan read every change of the population updated in the last 90 days (admin setting). Checked at the freeze: no change was created or updated after the last scan.';
       const m = { fpVersion: 'ghost-approval-freeze-v4', headerLine, frozenByName: NAMES[accountId] || '', requestTypeIds: ['108', '109'], complete: true, periodClosed: closed, coverage: `${status}: ${detail}`, completeness: { closed, status, words: detail, text: `${status}: ${detail}` }, scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
-        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.13.0-d13', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
+        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.15.0-d15', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
       freezes.unshift({ meta: m, rows: fr });
       return { ok: true, freeze: m, sentence: `Frozen: ${m.count} changes${m.period ? ` in ${m.period.label}` : ''}. ${status}. Fingerprint ${fp.slice(0, 12)}…` };
     },
@@ -272,7 +289,15 @@ export function mockApi(q) {
       disps[key] = { value, label: DISP[value], reason: text, by: NAMES[accountId] || '', byAccountId: accountId, byIsCredited: accountId === LEE, at: iso(Date.now()), changes: prev ? prev.changes + 1 : 0 };
       return { ok: true, disposition: disps[key], sentence: `Disposition recorded: ${DISP[value]}.`, action: 'It shows on the row and goes into the next frozen population and its CSV. A population frozen earlier keeps what it held.' };
     },
-    async getSettings() { if (!admin) return { ok: false, sentence: 'Only a Jira admin can open Settings.', action: 'Ask a Jira admin to change these settings.' }; await wait(150); return JSON.parse(JSON.stringify(settings)); },
+    async getSettings() { if (!admin) return { ok: false, sentence: 'Only a Jira admin can open Settings.', action: 'Ask a Jira admin to change these settings.' }; await wait(150); return JSON.parse(JSON.stringify({ ...settings, rules: rulesLoaded ? MOCK_RULES_SUMMARY : { loaded: false } })); },
+    async loadRules(p) {
+      await wait(300);
+      if (!admin) return { ok: false, sentence: 'Only a Jira admin can load or remove the Automation rules file.', action: 'Ask a Jira admin to do it in Settings.' };
+      rulesLoaded = true;
+      const sentence = `Loaded 2026-11-29 14:02 UTC from ${p.fileName}: ${p.total} rules in the file, ${p.approving} with an approve or decline action.`;
+      return { ok: true, rules: { ...MOCK_RULES_SUMMARY, fileName: p.fileName, total: p.total, approving: p.approving, sentence, rules: (p.rules || []).map((r) => ({ name: r.name, state: r.state, owner: `account id ${r.owner} (no display name on record)`, actor: `runs as account id ${r.actor} (no display name on record)`, updated: r.updated ? new Date(r.updated).toISOString() : '' })) }, sentence: `${sentence} Ghost rows now list the rules that could have approved as the credited account: candidates, not proof.`, action: '' };
+    },
+    async clearRules() { await wait(200); rulesLoaded = false; return { ok: true, rules: { loaded: false }, sentence: 'The loaded Automation rules were removed from the app. Rows say “Not measured” for the rule again. Frozen populations keep what they recorded.', action: '' }; },
     async saveSettings(p) {
       await wait(300);
       const errors = [];

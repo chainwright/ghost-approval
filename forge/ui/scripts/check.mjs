@@ -144,7 +144,7 @@ const setupSrc = st9.slice(st9.indexOf('const SETUP = {'), st9.indexOf('/** No s
 if (!setupSrc || /fail|eboard\(/i.test(setupSrc) || !/Scan again/.test(setupSrc) || !/reproduceCard\(/.test(setupSrc)) bad('states.js: a site with nothing to scan yet (no Approvals field) must get a calm setup state: no "failed", no board, "Scan again" and the recipe kept');
 if (!/d\.scan\.setup && SETUP\[d\.scan\.setup\]\) return setupState/.test(st9)) bad('states.js: the setup state must be chosen before the failed state');
 if (/fingerprint of all of it/.test(aud)) bad('audit.js: "fingerprint of all of it" is back (P0 7: say exactly what is hashed)');
-if (!/the first 13 of the 22 columns of every row/.test(aud) || !/are not in the fingerprint/.test(aud)) bad('audit.js: the freeze box must say what the fingerprint covers and what it does not (P0 7)');
+if (!/the first 13 of the 26 columns of every row/.test(aud) || !/are not in the fingerprint/.test(aud)) bad('audit.js: the freeze box must say what the fingerprint covers and what it does not (P0 7)');
 for (const f of files(src)) {
   if (!f.pathname.endsWith('.js')) continue;
   const t = readFileSync(f, 'utf8');
@@ -254,5 +254,55 @@ if (!/d\.unreachable \? 'Could not reach Jira\.'/.test(st9)) bad('states.js: the
 if (!/hl\.stamp && hl\.stamp\.line \? hl\.stamp\.line/.test(lst)) bad('list.js: the footer must show the deploy stamp (build · commit · environment version) (D13)');
 const mock = readFileSync(new URL('mock.js', src), 'utf8');
 if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
+// D15 (r4 P0 9): the Automation export file is cut down in the browser; only approve/decline rules leave the page, with
+// eleven fields each. A made-up file in the export's real shape (top level cloud/rules/connections; actor.value; idUuid;
+// ruleScope.resources; an approve action nested inside a branch).
+{
+  const { slimRules, approveActions, HOW_TO_EXPORT, APPROVE_ACTION } = await import(new URL('../src/rules.js', import.meta.url));
+  const comp = (type, value, children = []) => ({ id: 'c', component: type.includes('condition') ? 'CONDITION' : 'ACTION', type, value, children, conditions: [], secret: 'https://hooks.example/abc' });
+  const mk = (n, o = {}) => ({ id: 437113738899263 + n, idUuid: `01a187cb-159d-768b-85fb-00000000000${n}`, name: `Rule ${n}`, state: 'ENABLED', description: 'smart value {{issue.reporter.emailAddress}}', authorAccountId: '712020:6739eb4e-8dc0-4b34-9910-37763e2ad56b', actor: { type: 'ACCOUNT_ID', value: '712020:0e31ef96-0e8c-47ea-82aa-c754cbad485f' }, created: 1793279595933, updated: 1793279656581, trigger: { component: 'TRIGGER', type: 'jira.issue.event.trigger:commented', value: { eventFilters: [] } }, components: [comp('jira.issue.edit', {})], ruleScope: { resources: ['ari:cloud:jira:0a60bf0b-0000-4000-8000-000000000000:project/10018'] }, labels: [], ...o });
+  const file = { cloud: true, connections: [{ id: 1, targetConfigJson: '{"token":"do-not-send"}' }], rules: [
+    mk(1),
+    mk(2, { components: [comp('jira.jql.condition', 'labels = x'), comp(APPROVE_ACTION, { approveAction: 'Approve' })] }),
+    mk(3, { components: [comp('jira.issue.related', {}, [comp('jira.condition.container.block', {}, [comp(APPROVE_ACTION, { approveAction: 'Decline' }), comp(APPROVE_ACTION, { approveAction: 'Approve' })])])] }),
+    mk(4, { state: 'DISABLED', components: [comp(APPROVE_ACTION, { approveAction: '{{smart}}' })] }),
+    { nonsense: true },
+  ] };
+  const r = slimRules(JSON.stringify(file), 'automation-rules-202612011758.json');
+  if (!r.ok) bad('rules.js: a file in the export shape was refused');
+  else {
+    const p = r.payload;
+    if (p.total !== 4 || p.approving !== 3 || p.rules.length !== 3) bad(`rules.js: expected 4 rules, 3 with an approve/decline action, got ${p.total}/${p.approving}/${p.rules.length}`);
+    if (p.rules.map((x) => x.actions.join('+')).join(',') !== 'Approve,Decline+Approve,Other') bad('rules.js: approve/decline values (also nested in a branch) are not read as written');
+    const keys = Object.keys(p.rules[0]).sort().join(',');
+    if (keys !== 'actions,actor,actorType,created,name,owner,scope,state,trigger,updated,uuid') bad(`rules.js: a kept rule must hold exactly the eleven fields, got ${keys}`);
+    if (/do-not-send|hooks\.example|emailAddress|labels = x|components|connections/.test(JSON.stringify(p))) bad('rules.js: conditions, connections or descriptions leave the page');
+    const a = p.rules[0];
+    if (a.uuid !== '01a187cb-159d-768b-85fb-000000000002' || a.owner !== '712020:6739eb4e-8dc0-4b34-9910-37763e2ad56b' || a.actorType !== 'ACCOUNT_ID' || a.actor !== '712020:0e31ef96-0e8c-47ea-82aa-c754cbad485f' || a.updated !== 1793279656581 || a.scope[0] !== 'ari:cloud:jira:0a60bf0b-0000-4000-8000-000000000000:project/10018' || a.trigger !== 'jira.issue.event.trigger:commented') bad('rules.js: uuid, owner, actor, last edit, scope or trigger are not taken from the export fields');
+    if (p.fileName !== 'automation-rules-202612011758.json') bad('rules.js: the file name is not kept');
+  }
+  if (approveActions({ components: 'x' }).length) bad('rules.js: a rule with no component list has no approve action');
+  // the REST API's own form of a rule (actor.actor, uuid, ruleScopeARIs) reads too
+  const api = slimRules(JSON.stringify([{ uuid: 'u-1', name: 'API form', state: 'ENABLED', authorAccountId: 'a', actor: { type: 'ACCOUNT_ID', actor: 'b' }, created: 1795950277.277, updated: 1795950277.277, trigger: { type: 't' }, components: [comp(APPROVE_ACTION, { approveAction: 'Approve' })], ruleScopeARIs: ['ari:x'] }]), 'x.json');
+  if (!api.ok || api.payload.rules[0].actor !== 'b' || api.payload.rules[0].uuid !== 'u-1' || api.payload.rules[0].scope[0] !== 'ari:x') bad('rules.js: the REST API form of a rule (actor.actor, uuid, ruleScopeARIs) must read too');
+  for (const [text, why] of [['', 'an empty file'], ['not json {', 'text that is not JSON'], ['{"data":[{"name":"x","uuid":"1"}]}', 'JSON with no rule list'], ['{"rules":[{"x":1}]}', 'entries that are not rules'], [JSON.stringify({ rules: [{ name: 'Summary only', uuid: 'u', state: 'ENABLED' }] }), 'a rule list with no actions (the API summary)']]) {
+    const x = slimRules(text, 'f.json');
+    if (x.ok || !x.sentence || !x.action || !/Nothing was loaded\.$/.test(x.action)) bad(`rules.js: ${why} must be refused with a sentence and an action`);
+  }
+  const empty = slimRules('{"cloud":true,"rules":[]}', 'f.json');
+  if (!empty.ok || empty.payload.total !== 0) bad('rules.js: an export with no rules is a valid (empty) file');
+  // one export path, said the same way on the page and by the server
+  const srv = readFileSync(new URL('../../src/rules.ts', import.meta.url), 'utf8');
+  if (!srv.includes(`export const HOW_TO_EXPORT = '${HOW_TO_EXPORT}';`)) bad('the export path differs between ui/src/rules.js and src/rules.ts');
+  const rb = readFileSync(new URL('rulebox.js', src), 'utf8');
+  const setjs = readFileSync(new URL('settings.js', src), 'utf8');
+  if (!/candidates, not proof/.test(rb) || !/not measured/.test(rb)) bad('rulebox.js: the box must say "candidates, not proof", or "not measured" when the app does not know');
+  if ((det.match(/ruleBox\(row\.rules\)/g) || []).length !== 2) bad('detail.js: the rule box must be on the ghost board view and on the calm card');
+  if (!/ruleBox\(r\.rules\)/.test(readFileSync(new URL('panel.js', src), 'utf8'))) bad('panel.js: the credited person must see the rule candidates too');
+  if (!/id: 'rulesinput', type: 'file'/.test(setjs) || !/Only rules with an approve or decline action are sent to the app/.test(setjs) || !/Atlassian does not let apps read rules or Automation’s audit log/.test(setjs)) bad('settings.js: the rules-file box must say why a file is needed and what leaves the browser');
+  if (/\.innerHTML|insertAdjacentHTML/.test(rb + setjs)) bad('rule names are text from a file: never HTML');
+  const { mockRules } = await import(new URL('../src/mock.js', import.meta.url));
+  for (const m of ['some', 'none', 'off']) { const f = mockRules(m, 'M. Lee'); if (!f.sentence || !f.action || !f.heading.endsWith('candidates, not proof')) bad(`mock.js: the "${m}" rule finding needs a sentence, an action and the candidates heading`); }
+}
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

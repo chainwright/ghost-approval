@@ -274,7 +274,7 @@ test('P0 10 + P0 9: the export carries account ids, every approver\'s decision, 
   const g: any = await getFreeze(d, guest, m.id);
   assert.equal(fingerprintOf(m, g.rows), m.fingerprint);
   assert.equal(g.sinceFreeze.changed, 0);
-  assert.ok(Array.isArray(g.columnNotes) && g.columnNotes.length === 4);
+  assert.ok(Array.isArray(g.columnNotes) && g.columnNotes.length === 5) /* D15: + the rule-candidate columns note */;
   // a disposition recorded after the freeze does not touch the frozen copy; it shows as a change since the freeze
   await setDisposition(d, manager, { key: 'ENGS-41', value: 'exception', reason: 'no approval evidence' });
   const g2: any = await getFreeze(d, guest, m.id);

@@ -61,7 +61,7 @@ test('P0 4: what the fingerprint covers is derived from the code: the credited d
   for (const f of HASHED) assert.notEqual(edit(f, 'edited'), base, `${f} is in the fingerprint`);
   assert.notEqual(edit('credited', 'Somebody Else'), base, 'editing the credited display name breaks the fingerprint');
   // not hashed: everything after column 13
-  const NOT: (keyof FrozenRow)[] = ['dispositionBy', 'approverNames', 'created', 'periodBasis', 'requestType', 'answer', 'howApproved', 'exceptionKey', 'sentence'];
+  const NOT: (keyof FrozenRow)[] = ['dispositionBy', 'approverNames', 'created', 'periodBasis', 'requestType', 'answer', 'howApproved', 'exceptionKey', 'sentence', 'ruleCandidates', 'ruleOwners', 'ruleActors', 'ruleLastEdited'];
   for (const f of NOT) assert.equal(edit(f, 'edited'), base, `${f} is not in the fingerprint`);
   assert.equal(HASHED.length, FP_COLUMNS.v4);
   assert.equal(HASHED.length + NOT.length, CSV_COLUMNS.length, 'every CSV column is on one of the two lists');
@@ -70,10 +70,10 @@ test('P0 4: what the fingerprint covers is derived from the code: the credited d
   const box = /h\('p', \{ class: 'fp' \}, `(A freeze first re-reads[^`]*)`\)/.exec(aud)?.[1] ?? '';
   const [covered, rest] = box.split('are not in the fingerprint');
   assert.ok(covered && rest !== undefined, 'the freeze box has both lists');
-  const inList = covered!.slice(covered!.indexOf('the first 13 of the 22 columns of every row'), covered!.lastIndexOf('. The scan time'));
+  const inList = covered!.slice(covered!.indexOf('the first 13 of the 26 columns of every row'), covered!.lastIndexOf('. The scan time'));
   const outList = covered!.slice(covered!.lastIndexOf('. The scan time'));
   for (const w of ['key', 'verdict', 'the credited person’s display name and account id', 'the recorded vote', 'when the approval completed', 'every approver’s decision by account id', 'the History entry id', 'the approval step id', 'the disposition (value, reason, who set it by account id, when)']) assert.ok(inList.includes(w), `covered list names "${w}"`);
-  for (const w of ['The scan time', 'approvers’ display names', 'the name of who set a disposition or froze the population', 'the created date', 'the request-type column', 'sentences', 'the linked exception key', 'self-attested answers']) assert.ok(outList.includes(w), `not-covered list names "${w}"`);
+  for (const w of ['The scan time', 'approvers’ display names', 'the name of who set a disposition or froze the population', 'the created date', 'the request-type column', 'sentences', 'the linked exception key', 'self-attested answers', 'the four rule-candidate columns']) assert.ok(outList.includes(w), `not-covered list names "${w}"`);
   assert.doesNotMatch(outList, /credited/, 'the credited name is not on the "not in the fingerprint" list');
   for (const f of ['period-closed', 'the account id that froze it']) assert.ok(covered!.includes(f), `header list names ${f}`);
   assert.doesNotMatch(aud, /The scan time, display names, sentences/);

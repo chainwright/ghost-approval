@@ -14,6 +14,7 @@ import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, an
 import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
 import { canDispose, dispositionsFor, getManagers, needsDisposition, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
+import { candidatesFor, ensureProjects, getRulesState, hasRuleQuestion, questionOf, type RuleFinding, type RulesState } from './rules.ts';
 export { ACCOUNT_ID };
 
 export interface Viewer { accountId?: string; isAdmin: () => Promise<boolean> }
@@ -49,6 +50,9 @@ export interface PageRow {
   creditedAccountId: string; transitionId: string; stepId: string; approverDecisions: string; approverNames: string;
   /** D9 (P0 9): the change manager's disposition, if one is recorded; needsDisposition = an exception row without one. */
   disposition: PublicDisposition | null; needsDisposition: boolean;
+  /** D15 (r4 P0 9): which Automation rules could have made this approval (candidates from the file a Jira admin loaded),
+   *  with owner, actor setting and last edit. null on rows with no such question (anything but a ghost or an app approval). */
+  rules: RuleFinding | null;
 }
 
 /** Every approver's decision as two cells: ids (fingerprinted) and names (for reading). One step:
@@ -61,7 +65,7 @@ export function approverCells(r: Pick<StoredRow, 'approvers'>): { ids: string; n
   return { ids: cell((v) => v.accountId), names: cell((v) => v.displayName || v.accountId) };
 }
 
-export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null, disposition: PublicDisposition | null = null): PageRow {
+export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null, disposition: PublicDisposition | null = null, rules: RulesState | undefined = undefined): PageRow {
   const ap = approverCells(r);
   const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === 'app' ? 'an app account' : 'a person')) + (r.credited.accountType === 'app' ? ' (app)' : '') : '—';
   const vote = r.recordedVote === null ? '—'
@@ -75,7 +79,16 @@ export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null, disp
     creditedAccountId: r.credited?.accountId ?? '', transitionId: r.evidence.approvalTransitionId ?? '', stepId: r.evidence.approvalStepId ?? '',
     approverDecisions: ap.ids, approverNames: ap.names,
     disposition, needsDisposition: needsDisposition(r.verdict) && !disposition,
+    rules: candidatesFor(questionOf(r), rules),
   };
+}
+
+/** D15: on the list a row carries only the short rule line (the candidates come with the row's own detail), so a page
+ *  of many app-approved rows does not grow by a rule list per row. */
+export function briefRow(p: PageRow): PageRow {
+  if (!p.rules) return p;
+  const f = p.rules;
+  return { ...p, rules: { status: f.status, line: f.line, heading: f.heading, sentence: '', action: '', candidates: [], more: f.candidates.length + f.more, file: null } };
 }
 
 export function sortRows(rows: PageRow[]): PageRow[] {
@@ -96,6 +109,7 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const disps = await dispositionsFor(deps, rows);
+  const ruleState = await getRulesState(deps);
   const health = (await deps.store.get<Health>(K.health)) ?? { build: APP_BUILD, mode: 'trigger snapshot + asApp re-read (scheduled hourly)' };
   health.build = APP_BUILD; // the running build, not the one that wrote the last scan (D6: one version string)
   // D13: and which deploy of it is answering (commit · environment version), for the footer.
@@ -108,7 +122,9 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     admin: acc.admin,
     countsLine: ledger ? countsLine(counts) : 'No scan yet.',
     counts,
-    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null))),
+    rows: sortRows(rows.map((r) => briefRow(toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)))),
+    // D15: is an Automation rules file loaded (the rows' "which rule?" lines come from it)?
+    rulesFile: ruleState ? { fileName: ruleState.fileName, loadedAt: ruleState.loadedAt, total: ruleState.total, approving: ruleState.approving } : null,
     // D9 (P0 9): who may record a disposition, and how many exception rows in view still have none.
     canDispose: acc.admin || await canDispose(deps, v),
     dispositions: { recorded: disps.size, needed: rows.filter((r) => needsDisposition(r.verdict) && !disps.has(r.key)).length },
@@ -214,7 +230,7 @@ export async function panelData(deps: Deps, v: Viewer, issueKey: string | undefi
   if (!row) return { show: true, sentence: 'Not scanned yet. The hourly re-check will classify this change if it is in the population.' };
   const stored = await deps.store.get<StoredAnswer>(K.answer(issueKey));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? 'unknown') ? toPublic(stored) : null;
-  const pr = toPageRow(row, answer, await dispositionOf(deps, row));
+  const pr = toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row));
   const askYou = isCredited && pr.red;
   return {
     show: true, row: pr,
@@ -227,6 +243,14 @@ export async function panelData(deps: Deps, v: Viewer, issueKey: string | undefi
     } : null,
     nextStep: pr.red && answer && answer.answer !== 'no' && !pr.disposition ? NEXT_STEP_MANAGER : null,
   };
+}
+
+/** D15: the loaded rules, with this row's project id read from Jira if the app does not hold it yet (one call per
+ *  project, then kept). Rows with no "which rule?" question never cause a read. */
+async function rulesFor(deps: Deps, row: StoredRow): Promise<RulesState | undefined> {
+  if (!hasRuleQuestion(row.verdict)) return undefined;
+  const st = await getRulesState(deps);
+  return st ? ensureProjects(deps, st, [row.key.split('-')[0]!]) : undefined;
 }
 
 async function dispositionOf(deps: Deps, row: StoredRow): Promise<PublicDisposition | null> {
@@ -256,7 +280,7 @@ export async function rowDetail(deps: Deps, v: Viewer, key: unknown) {
   const snap = (await snapshotsFor(deps, k)).find((s) => s.changelogId === row.evidence.approvalTransitionId) ?? null;
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
-    ok: true, row: toPageRow(row, answer, await dispositionOf(deps, row)),
+    ok: true, row: toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row)),
     canDispose: acc.admin || await canDispose(deps, v),
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,

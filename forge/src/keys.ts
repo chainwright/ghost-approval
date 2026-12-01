@@ -23,6 +23,7 @@ export const K = {
   people: 'people',              // D9: { names: { [accountId]: displayName } } names looked up for "frozen by" / "disposition by"
   disp: (key: string) => `disp:${key}`,        // D9: change-manager disposition of an exception row
   dispPrefix: 'disp:',
+  rules: 'cfg:rules',            // D15: RulesState, the rules a Jira admin loaded from Automation's export file (approve/decline rules only)
   freezeIndex: 'frz-index',      // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
   freezeChunk: (id: string, i: number) => `frz:${id}:${i}`, // D7: frozen rows, 400 per value (KVS value limit)
 } as const;

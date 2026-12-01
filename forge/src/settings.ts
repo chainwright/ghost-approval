@@ -1,6 +1,7 @@
 // Admin settings (global page → Settings tab, Jira admins only): scan period, which JSM request types are Change types,
 // the standard-change list, the exception project, the viewer allow-list. Validation is pure (validateSettings) and
 // tested without network; saveSettings adds the two live checks (catalogue, exception project) and stores the result.
+import { getRulesState, summaryOf } from './rules.ts';
 import type { Deps, HttpResult } from './ports.ts';
 import { K } from './keys.ts';
 import { ACCOUNT_ID } from './ids.ts';
@@ -246,6 +247,8 @@ export async function getSettings(deps: Deps, v: AdminViewer) {
     exceptionTypes,
     viewers,
     changeManagers: (await deps.store.get<{ accountIds: string[] }>(K.managers))?.accountIds ?? [],
+    // D15: the Automation rules file a Jira admin loaded, if any (rule candidates beside each ghost come from it).
+    rules: summaryOf(await getRulesState(deps)),
   };
 }
 

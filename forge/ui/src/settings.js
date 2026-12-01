@@ -2,6 +2,8 @@
 // every field labelled, errors shown under their field as sentences.
 import { h, mount } from './dom.js';
 import { call } from './api.js';
+import { slimRules, HOW_TO_EXPORT } from './rules.js';
+import { utc } from './rulebox.js';
 
 export async function settingsView(root, onSaved) {
   mount(root, h('p', { class: 'sub', role: 'status' }, 'Loading settings…'));
@@ -20,6 +22,27 @@ export async function settingsView(root, onSaved) {
     changeManagers: [...(s.changeManagers || [])],
   };
   let msg = null, saving = false;
+  // D15: the Automation rules file. Loaded and removed on its own, not with "Save settings".
+  let rules = s.rules || { loaded: false }, rmsg = null, rbusy = false;
+  async function pickRules(file) {
+    if (!file || rbusy) return;
+    rbusy = true; rmsg = null; render();
+    let text = '';
+    try { text = await file.text(); } catch (e) { text = ''; }
+    const cut = slimRules(text, file.name);
+    const r = cut.ok ? await call('loadRules', cut.payload) : cut;
+    if (r && r.ok && r.rules) rules = r.rules;
+    rmsg = r; rbusy = false; render();
+    const m = root.querySelector('#rulemsg'); m && m.focus();
+  }
+  async function dropRules() {
+    if (rbusy) return;
+    rbusy = true; rmsg = null; render();
+    const r = await call('clearRules');
+    if (r && r.ok && r.rules) rules = r.rules;
+    rmsg = r; rbusy = false; render();
+    const m = root.querySelector('#rulemsg'); m && m.focus();
+  }
   const errs = (f) => (msg && msg.errors ? msg.errors.filter((e) => e.field === f) : []).map((e) => h('p', { class: 'err', role: 'alert' }, e.sentence));
   const toggle = (list, id, on) => { const i = list.indexOf(id); if (on && i < 0) list.push(id); if (!on && i >= 0) list.splice(i, 1); };
   const isChange = (r) => (form.changeRequestTypes.length ? form.changeRequestTypes.includes(r.id) : (r.systemChange && r.changeLike));
@@ -77,6 +100,20 @@ export async function settingsView(root, onSaved) {
       h('label', { class: 'lbl', for: 'managers' }, 'Account ids'),
       h('textarea', { id: 'managers', rows: '3', oninput: (e) => { form.changeManagers = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); } }, form.changeManagers.join('\n')),
       errs('changeManagers')),
+    // D15 (r4 P0 9): the only way the app can learn rule names and owners: Automation's own export file, loaded by an admin.
+    h('fieldset', { id: 'rulesfile' }, h('legend', null, 'Automation rules file (which rule approved?)'),
+      h('p', { class: 'help' }, 'Jira’s History does not say which Automation rule made an approval, and Atlassian does not let apps read rules or Automation’s audit log. To see candidate rules beside each ghost, with owner, actor setting and last edit, export the rules from Automation and choose the file here.'),
+      h('p', { class: 'help' }, h('b', null, 'Export: '), `${HOW_TO_EXPORT}. Your browser saves a file named automation-rules-….json.`),
+      h('p', { class: 'help' }, 'The file is read in this browser. Only rules with an approve or decline action are sent to the app, cut down to name, state, owner and actor account ids, dates, scope, trigger type and that action. Conditions, connections and every other rule stay on your computer. A new file replaces the one before. Loading is immediate; “Save settings” is not needed.'),
+      h('p', { class: 'rnow', role: 'status' }, rules.loaded ? [h('b', null, 'Loaded. '), `${rules.sentence} By ${rules.loadedBy}.`] : [h('b', null, 'Nothing loaded. '), 'Ghost rows say “Which rule: Not measured”.']),
+      rules.loaded && (rules.rules || []).length ? h('details', { class: 'fold' }, h('summary', null, `The ${rules.rules.length} rule${rules.rules.length === 1 ? '' : 's'} kept`),
+        h('ul', { class: 'cnotes' }, rules.rules.map((r) => h('li', null, h('b', null, r.name), ` · ${r.state === 'ENABLED' ? 'enabled' : r.state === 'DISABLED' ? 'disabled' : 'state not in the file'} · owner ${r.owner} · ${r.actor} · last edited ${utc(r.updated)}`)))) : null,
+      h('label', { class: 'lbl', for: 'rulesinput' }, rules.loaded ? 'Replace with a newer export (automation-rules-….json)' : 'Automation’s export file (automation-rules-….json)'),
+      h('input', { id: 'rulesinput', type: 'file', accept: '.json,application/json', disabled: rbusy, onchange: (e) => pickRules(e.target.files && e.target.files[0]) }),
+      h('div', { class: 'acts' },
+        rbusy ? h('span', { class: 'help', role: 'status' }, 'Reading the file…') : null,
+        rules.loaded ? h('button', { class: 'btn', type: 'button', disabled: rbusy, onclick: dropRules }, 'Remove the loaded rules') : null),
+      rmsg && rmsg.sentence ? h('div', { id: 'rulemsg', tabindex: '-1', class: 'msg ' + (rmsg.ok ? 'ok' : 'warn'), role: 'status' }, rmsg.sentence, rmsg.action ? ' ' + rmsg.action : '') : null),
     h('div', { class: 'acts' }, h('button', { class: 'btn pri', type: 'submit', disabled: saving }, saving ? 'Saving…' : 'Save settings')),
     msg && msg.sentence ? h('div', { id: 'setmsg', tabindex: '-1', class: 'msg ' + (msg.ok ? 'ok' : 'warn'), role: 'status' }, msg.sentence, msg.action ? ' ' + msg.action : '') : null));
   }

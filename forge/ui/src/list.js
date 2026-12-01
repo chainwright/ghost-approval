@@ -168,7 +168,9 @@ function row(r, open) {
   const noPerson = !r.credited || r.credited === '—';
   // D9 (P0 9): every exception row says what the change manager decided, or that nothing is decided yet.
   const disp = r.disposition ? dispositionLine(r.disposition) : r.needsDisposition ? 'No disposition yet · open the row to record one' : '';
-  const label = `${r.key}, ${m.label}. Jira credits ${noPerson ? 'nobody' : r.credited}; vote recorded: ${r.recordedVote}. ${r.sentence}${r.answer ? ' ' + answerLine(r.answer) + '.' : ''}${disp ? ' ' + disp + '.' : ''}`;
+  // D15: the rule line. On a ghost always (also "not measured"); on an app-authored approval only when the loaded file names a candidate.
+  const rl = r.rules && (g || r.rules.status === 'some') ? r.rules.line : '';
+  const label = `${r.key}, ${m.label}. Jira credits ${noPerson ? 'nobody' : r.credited}; vote recorded: ${r.recordedVote}. ${r.sentence}${r.answer ? ' ' + answerLine(r.answer) + '.' : ''}${disp ? ' ' + disp + '.' : ''}${rl ? ' ' + rl + '.' : ''}`;
   const go = () => open(r.key);
   return h('div', { class: `lr${g ? ' g' : ''}${gap ? ' gap' : ''}`, role: 'link', tabindex: '0', 'aria-label': label,
     onclick: go, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } },
@@ -182,6 +184,7 @@ function row(r, open) {
       voteLabel(r.recordedVote).cap ? h('small', { class: 'src' }, voteLabel(r.recordedVote).cap) : r.verdict === 'GHOST_NO_SNAPSHOT' ? h('small', { class: 'src', title: 'The app was not watching when this approval happened, so it reads the records afterwards; Jira then lists only the approvers who decided.' }, 'read after the approval') : null]),
   h('span', { class: 'v' }, tag(r.verdict)),
   (g || gap || EXCEPTIONS.includes(r.verdict) || OPEN_QUESTIONS.includes(r.verdict)) ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
+  rl ? h('span', { class: 'ans rule' + (r.rules.status === 'some' ? '' : ' nm') }, rl) : null,
   r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null,
   disp ? h('span', { class: 'ans dsp' + (r.disposition ? '' : ' need') }, disp) : null);
 }

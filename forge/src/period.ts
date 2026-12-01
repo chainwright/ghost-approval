@@ -122,7 +122,7 @@ export const FP_V4 = 'ghost-approval-freeze-v4';
 /** The version new freezes are made with. */
 export const FP_VERSION = FP_V4;
 export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3 || v === FP_V4;
-/** v3 and v4 files share the 22-column layout and the 13 fingerprinted columns; v4 only adds period_closed to the header. */
+/** v3 and v4 files share the column layout (26 columns since D15: the four rule-candidate columns were added after the older 22) and the 13 fingerprinted columns; v4 only adds period_closed to the header. */
 export const has13Columns = (v: string | undefined) => v === FP_V3 || v === FP_V4;
 const isV4 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined && h.periodClosed !== undefined;
 const isV3 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined;
@@ -301,6 +301,9 @@ export interface FrozenRow extends FpRow {
   /** D9, not fingerprinted (for reading): approver names, who set the disposition by name, and the credited person's
    *  own answer to "How did you approve?" (self-attested). */
   approverNames?: string; dispositionBy?: string; howApproved?: string;
+  /** D15, not fingerprinted: the Automation rules that could have made this approval, from the file a Jira admin loaded
+   *  (candidates, not proof), with each one's owner, actor setting and last edit. Absent on rows frozen before D15. */
+  ruleCandidates?: string; ruleOwners?: string; ruleActors?: string; ruleLastEdited?: string;
 }
 
 export interface FreezeMeta {
@@ -327,6 +330,8 @@ export interface FreezeMeta {
   readFrom?: string;
   /** D13 (v4): was the period over at frozenAt? In the fingerprinted header line of a v4 freeze. Absent on older ones. */
   periodClosed?: boolean;
+  /** D15: where the rule columns came from, as one sentence. Absent on freezes made before D15 (no rule columns). */
+  rulesFile?: string;
 }
 
 /** The fingerprinted header of a v2 (D8) or v3 (D9) freeze; v3 adds who froze it and when. */
@@ -449,7 +454,17 @@ export const CSV_COLUMNS: Col[] = [
   { head: 'how_approved_self_attested', get: (r) => r.howApproved ?? '' },
   { head: 'exception', get: (r) => r.exceptionKey },
   { head: 'sentence', get: (r) => r.sentence },
+  // D15: after every older column, so column positions in files of earlier builds do not move. Not fingerprinted.
+  { head: 'rule_candidates', get: (r) => ruleCell(r, r.ruleCandidates) },
+  { head: 'rule_candidate_owners', get: (r) => ruleCell(r, r.ruleOwners) },
+  { head: 'rule_candidate_actor_settings', get: (r) => ruleCell(r, r.ruleActors) },
+  { head: 'rule_candidate_last_edited', get: (r) => ruleCell(r, r.ruleLastEdited) },
 ];
+/** A row frozen before D15 holds no rule cells: a ghost or app-approved row then says "Not measured", never an empty
+ *  cell that would read as "no rule". */
+const RULE_ROWS = ['GHOST', 'GHOST_NO_SNAPSHOT', 'AUTOMATION_APP'];
+const ruleCell = (r: FrozenRow, v: string | undefined): string => (v !== undefined ? v : RULE_ROWS.includes(r.verdict) ? 'Not measured' : '');
+export const RULE_COLUMNS_NOTE = "rule_candidate columns: Jira's History does not name the Automation rule behind an approval, and apps cannot read Automation rules or its audit log. These four cells list the rules, in the export file a Jira admin loaded into the app, that can approve or decline as the credited account in the change's project and existed at the approval: candidates, not proof (the file is a copy from the day it was exported; a rule deleted or edited since is not in it as it ran). Owner = the rule's author account in that file. Candidates are joined by \" | \" in the same order in each cell. Filled on ghost rows and on approvals authored by an app account; \"Not measured\" = no file was loaded, or the row was frozen before this column existed. Not fingerprinted";
 
 export const COLUMN_NOTES = [
   'identity: credited_account_id is the Atlassian account id of the History author Jira credits; approval_transition_id is the id of that History (changelog) entry; approval_step_id is the id of the approval step in the approvals record. Re-perform a row from Jira with GET /rest/api/3/issue/{key}/changelog and GET /rest/servicedeskapi/request/{key}/approval',
@@ -480,7 +495,8 @@ export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): st
     ...(hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(',') || 'none (issue types only)'}`] : []),
     `# jql: ${meta.jql}`,
     ...(hl ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ''}`] : []),
-    ...(v3 ? [`# frozen_by: ${who}`, `# frozen_at: ${meta.frozenAt}`, ...COLUMN_NOTES.map((n) => `# ${n}`)] : []),
+    ...(v3 ? [`# frozen_by: ${who}`, `# frozen_at: ${meta.frozenAt}`, ...COLUMN_NOTES.map((n) => `# ${n}`), `# ${RULE_COLUMNS_NOTE}`,
+      `# rules_file: ${meta.rulesFile ?? `not recorded: this population was frozen by build ${meta.build}, before the rule columns existed`}`] : []),
     `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} · frozen ${meta.frozenAt} by ${v3 ? `account id ${meta.frozenBy}` : meta.frozenBy} · build ${meta.build}`,
     ...(withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population, so it will not match this file until they are back`] : []),
     ...(hl ? recomputePy(v3 ? FP_COLUMNS.v3 : FP_COLUMNS.v2).map((l) => `# py| ${l}`) : []),

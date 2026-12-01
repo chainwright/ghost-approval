@@ -7,6 +7,7 @@ import { h, timeLocal, dateTimeLocal, copyText } from './dom.js';
 import { flap, fit, spin, still, later, cancelAll, seenOnce } from './flap.js';
 import { meta, isGhost, tag, answerLine, headline, voteKind, EXCEPTIONS, DISPOSITION_OPTIONS, who } from './verdict.js';
 import { openIssue } from './api.js';
+import { ruleBox } from './rulebox.js';
 
 const tileTime = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }); };
 const day = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
@@ -182,6 +183,8 @@ function ghostDetail(row, det, st, act) {
       ans.how && ans.how.text ? `How, in their words: “${ans.how.text}” ` : '',
       ans.status !== 'disputed' ? 'Self-attested: not approval evidence. ' : '',
       ans.exceptionKey ? h('button', { class: 'linkbtn', onclick: () => openIssue(ans.exceptionKey) }, `Open ${ans.exceptionKey}`) : null) : null,
+    // D15 (r4 P0 9): which rule could have made this approval, and who owns it (candidates from the loaded export file).
+    ruleBox(row.rules),
     dispositionBox(row, st, act),
     h('div', { class: 'acts', style: { 'margin-top': '20px' } },
       ans ? null : h('button', { class: 'btn pri', 'aria-expanded': String(!!st.ask), onclick: act.toggleAsk }, `Ask ${name} “Was this you?”`),
@@ -212,6 +215,7 @@ function calmDetail(row, det, st, act) {
       h('p', null, row.sentence),
       h('p', null, h('b', null, 'Next: '), row.action),
       nm ? h('p', { class: 'note' }, 'Grey, never red: a row the app could not read is never counted as a pass. Re-checked every hour.') : null,
+      ruleBox(row.rules),
       dispositionBox(row, st, act),
       h('div', { class: 'acts' },
         nm ? h('button', { class: 'btn pri', onclick: async (e) => { const ok = await copyText(`Ghost Approval can't read approvals for ${row.key}. ${row.action}`); e.target.textContent = ok ? 'Copied' : 'Copy failed: select the sentence above'; } }, 'Copy note for admin') : null,

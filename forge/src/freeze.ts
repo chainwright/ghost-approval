@@ -11,19 +11,20 @@ import { catchUp, getConfig, loadRows, type CatchUp, type Health, type ScanConfi
 import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts';
 import { answersFor, type PublicAnswer } from './loop.ts';
 import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposition.ts';
-import { displayNameOf, namesFromRows } from './people.ts';
+import { displayNameOf, namesFromRows, personWords } from './people.ts';
 import type { Catalog } from './settings.ts';
 import {
-  chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, has13Columns, completenessWords, periodClosedAt, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
+  chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, has13Columns, completenessWords, periodClosedAt, hasHeaderLine, COLUMN_NOTES, RULE_COLUMNS_NOTE, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
   fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
 import { discoverFields } from './fields.ts';
+import { ensureProjects, getRulesState, hasRuleQuestion, ruleCells, rulesFileWords, type RulesState } from './rules.ts';
 
 const ANSWER_WORDS: Record<PublicAnswer['status'], string> = { ratified: 'confirmed (self-attested)', disputed: 'disputed', rule: 'rule' };
 
-export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null, disposition: PublicDisposition | null = null): FrozenRow {
-  const p = toPageRow(r, answer, disposition);
+export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null, disposition: PublicDisposition | null = null, rules: RulesState | undefined = undefined): FrozenRow {
+  const p = toPageRow(r, answer, disposition, rules);
   const pd = periodDateOf(r);
   return {
     key: r.key, verdict: r.verdict, credited: p.credited, recordedVote: p.recordedVote, completedDate: r.completedAt ?? '',
@@ -36,6 +37,8 @@ export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null, dispositi
     dispositionBy: disposition ? `${disposition.by}${disposition.byIsCredited ? ' (also the person Jira credits)' : ''}`.trim() : '',
     approverNames: p.approverNames,
     howApproved: answer?.how ? `${answer.how.label}${answer.how.text ? `: ${answer.how.text}` : ''}` : '',
+    // D15: the rule candidates as they stood at the freeze (not fingerprinted).
+    ...ruleCells(p.rules),
   };
 }
 
@@ -48,8 +51,11 @@ async function currentPopulation(deps: Deps, p: Period | null) {
   const allowed = inPeriod.rows.filter((r) => projects.includes(projectOf(r.key)));
   const answers = await answersFor(deps, allowed);
   const disps = await dispositionsFor(deps, allowed);
-  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
-  return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod.rows.length, undated: inPeriod.undated, withheldProjects: inPeriod.rows.length - allowed.length };
+  // D15: the loaded Automation rules, with the project ids of the rows that ask "which rule?".
+  let ruleState = await getRulesState(deps);
+  if (ruleState) ruleState = await ensureProjects(deps, ruleState, allowed.filter((r) => hasRuleQuestion(r.verdict)).map((r) => projectOf(r.key)));
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)).sort((a, b) => compareKeys(a.key, b.key));
+  return { ledger, cfg, all, rows, projects, ruleState, outsidePeriod: all.length - inPeriod.rows.length, undated: inPeriod.undated, withheldProjects: inPeriod.rows.length - allowed.length };
 }
 
 const utcMinute = (iso: string) => `${String(iso).slice(0, 16).replace('T', ' ')} UTC`;
@@ -117,6 +123,8 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     complete: cov.complete, coverage: `${cov.sentence} ${fresh}`, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
     // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
     periodClosed: periodClosedAt(pp.period, at),
+    // D15: where the (not fingerprinted) rule columns of this freeze came from.
+    rulesFile: rulesFileWords(cur.ruleState ? { fileName: cur.ruleState.fileName, loadedAt: cur.ruleState.loadedAt, loadedBy: personWords(cur.ruleState.loadedByName, cur.ruleState.loadedBy), total: cur.ruleState.total, approving: cur.ruleState.approving } : null),
   };
   // Said once, as of the freeze: never a bare "Complete" over an open period (the JSON export carries this text too).
   const cw = completenessWords(meta);
@@ -153,7 +161,7 @@ export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
   const diff = diffRows(rows, cur.rows, 50, has13Columns(meta.fpVersion));
   return { ok: true, freeze: meta, rows, completeness: completenessWords(meta), sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
     ...(hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {}),
-    ...(has13Columns(meta.fpVersion) ? { columnNotes: COLUMN_NOTES } : {}) };
+    ...(has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE] } : {}) };
 }
 
 /** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */

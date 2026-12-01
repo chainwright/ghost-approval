@@ -157,9 +157,9 @@ test('P0 7: the freeze box says what the fingerprint covers, and the numbers it 
   const { readFileSync } = await import('node:fs');
   const { CSV_COLUMNS, FP_COLUMNS, FINGERPRINT_METHOD } = await import('../src/period.ts');
   const aud = readFileSync(new URL('../ui/src/audit.js', import.meta.url), 'utf8');
-  assert.equal(CSV_COLUMNS.length, 22);
+  assert.equal(CSV_COLUMNS.length, 26); // D15: + the four rule-candidate columns, after every older column
   assert.equal(FP_COLUMNS.v3, 13);
-  assert.match(aud, /the first 13 of the 22 columns of every row/);
+  assert.match(aud, /the first 13 of the 26 columns of every row/);
   assert.doesNotMatch(aud, /fingerprint of all of it/);
   // D13 (r4 P0 4): that sentence was false (the credited person's display name is column 3 of the 13); test/d13.test.ts checks the new one against the code.
   assert.doesNotMatch(aud, /The scan time, display names, sentences and self-attested answers are not in the fingerprint/);

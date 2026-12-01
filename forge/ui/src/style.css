@@ -440,3 +440,23 @@ button.lr.sum:hover b{color:var(--ink)}
 .note.watch.off{display:inline-block;padding:6px 10px;border-radius:6px;background:var(--amb-wash);color:var(--amb-text)}
 .note.watch.off .linkbtn{color:inherit;font-weight:600}
 .note.watch:focus{outline:none}
+/* D15 (r4 P0 9): "Which rule?" beside a ghost. Calm box, amber tag: candidates are not proof. */
+.rbox{margin-top:22px;padding:16px 18px;border:1px solid var(--rule2);border-radius:12px;background:var(--surf);max-width:820px}
+.rbox .fh{margin:0 0 8px}
+.rbox .rtag{display:inline-block;margin-left:6px;padding:2px 8px;border-radius:6px;background:var(--amb-wash);color:var(--amb-text);font:500 12px/1.5 "Plex Mono",monospace;vertical-align:middle}
+.rbox.nm .rtag{background:var(--page);color:var(--mut);border:1px solid var(--rule2)}
+.rbox .rhead{margin:0 0 6px;font-size:14px;font-weight:600;color:var(--ink)}
+.rbox .note{margin-top:12px;overflow-wrap:anywhere}
+.rlist{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:10px}
+.rcand{padding:10px 12px;border:1px solid var(--rule);border-radius:10px;background:var(--page);font-size:13.5px;color:var(--ink2)}
+.rname{margin:0;font-size:14.5px;color:var(--ink);overflow-wrap:anywhere}
+.rstate{font:500 11px/1.4 "Plex Mono",monospace;color:var(--mut);white-space:nowrap}
+.rstate.off{color:var(--amb-text)}
+.rfacts{margin-top:8px;grid-template-columns:minmax(96px,130px) 1fr}
+.rwarn{color:var(--amb-text);font-weight:600}
+.lr .ans.rule{color:var(--ink2)}.lr .ans.rule.nm{color:var(--mut)}
+.frule{display:block;margin-top:4px}
+.set .rnow{font-size:13.5px;color:var(--ink2);margin:8px 0;overflow-wrap:anywhere}
+.set input[type=file]{font:inherit;font-size:13.5px;max-width:100%}
+.pcard + .rbox{margin-top:12px}
+@media (max-width:560px){.rfacts{grid-template-columns:1fr;gap:2px 0}.rfacts dt{margin-top:6px}.rbox{padding:14px}}

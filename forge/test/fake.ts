@@ -76,7 +76,8 @@ export interface FakeJira {
  *  name an account without a user-read scope. */
 /** D11: updated / created = per-key times served by the population search (ISO). When `updated` holds any key, the
  *  search answers newest-updated first, as Jira does for ORDER BY updated DESC; the object may be changed after a scan. */
-export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string>; updated?: Record<string, string>; created?: Record<string, string> }
+export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string>; updated?: Record<string, string>; created?: Record<string, string>; projects?: Record<string, string> }
+export const FAKE_PROJECTS: Record<string, string> = { ENGS: '10018', ITO: '10003', HR: '10005' };
 export const lastStatusOf = (fx: Fx): string | undefined => [...(fx.changelog?.values ?? [])].reverse().flatMap((e: any) => e.items ?? []).find((i: any) => i.field === 'status')?.toString ?? undefined;
 export const FAKE_UPDATED_BASE = Date.parse('2026-11-29T11:00:00Z');
 export const fakeUpdated = (i: number) => new Date(FAKE_UPDATED_BASE - i * 86_400_000).toISOString();
@@ -92,6 +93,9 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
       if (fi >= 0) { const f = fj.faults[fi]!; if (f.once !== false) fj.faults.splice(fi, 1); return { status: f.status, body: f.body ?? null, ...(f.status === 429 ? { retryAfter: 1 } : {}) }; }
       let m0: RegExpExecArray | null;
       if (path === '/rest/api/3/field') return { status: 200, body: FIELDS };
+      // D15: project key → id (Automation rules are scoped by project id).
+      m0 = /^\/rest\/api\/3\/project\/([A-Z][A-Z0-9_]+)$/.exec(path);
+      if (m0) { const id = (opts.projects ?? FAKE_PROJECTS)[m0[1]!]; return id ? { status: 200, body: { id, key: m0[1] } } : { status: 404, body: { errorMessages: ['No project could be found with key'] } }; }
       if (path.startsWith('/rest/servicedeskapi/servicedesk?')) return { status: 200, body: { values: [{ id: '1', projectKey: 'ENGS' }, { id: '4', projectKey: 'HR' }], isLastPage: true } };
       if (path.startsWith('/rest/servicedeskapi/servicedesk/1/requesttype')) return { status: 200, body: { values: [{ id: '108', name: 'Request a change', issueTypeId: '10009' }, { id: '72', name: 'Decommission laptop', issueTypeId: '10009' }, { id: '102', name: 'Get support', issueTypeId: '10007' }], isLastPage: true } };
       if (path.startsWith('/rest/servicedeskapi/servicedesk/4/requesttype')) return { status: 200, body: { values: [{ id: '41', name: 'Change request', issueTypeId: '10012' }], isLastPage: true } };

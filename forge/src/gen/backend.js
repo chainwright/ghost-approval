@@ -122,7 +122,7 @@ var forgeDeps = {
   store: kvsStore,
   now: () => Date.now(),
   log: (msg, data) => console.log(`[ghost] ${msg}`, data === void 0 ? "" : JSON.stringify(data)),
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms))
+  sleep: (ms2) => new Promise((r) => setTimeout(r, ms2))
 };
 
 // src/keys.ts
@@ -165,6 +165,8 @@ var K = {
   disp: (key) => `disp:${key}`,
   // D9: change-manager disposition of an exception row
   dispPrefix: "disp:",
+  rules: "cfg:rules",
+  // D15: RulesState, the rules a Jira admin loaded from Automation's export file (approve/decline rules only)
   freezeIndex: "frz-index",
   // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
   freezeChunk: (id, i) => `frz:${id}:${i}`
@@ -351,8 +353,8 @@ function findFirstImplementation(changelog, stepNames = []) {
   }
   return best ? { at: best.at, status: best.status, changelogId: best.changelogId } : null;
 }
-function utcMinute(ms) {
-  return `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+function utcMinute(ms2) {
+  return `${new Date(ms2).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 function approvedAfterStart(input) {
   const fi = input.firstImplementation;
@@ -728,19 +730,291 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.13.0-d13";
+var APP_BUILD = "0.15.0-d15";
 var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
 function deployStamp(build, s) {
-  const clean2 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
-  const commit = clean2(s?.commit, /^[0-9a-f]{7,40}(\+dirty)?$/) || "commit unknown";
-  const envRaw = clean2(s?.env, /^[A-Za-z_-]{1,30}$/);
+  const clean3 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
+  const commit = clean3(s?.commit, /^[0-9a-f]{7,40}(\+dirty)?$/) || "commit unknown";
+  const envRaw = clean3(s?.env, /^[A-Za-z_-]{1,30}$/);
   const env = envRaw ? ENV_WORDS[envRaw.toUpperCase()] ?? envRaw.toLowerCase() : "environment unknown";
-  const version = clean2(s?.version, /^\d+\.\d+\.\d+$/) || "version unknown";
+  const version = clean3(s?.version, /^\d+\.\d+\.\d+$/) || "version unknown";
   return { commit, env, version, line: `${build} \xB7 ${commit} \xB7 ${env} ${version}` };
 }
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
+
+// src/people.ts
+function namesFromRows(rows) {
+  const m = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (r.credited?.accountId && r.credited.displayName) m.set(r.credited.accountId, r.credited.displayName);
+    for (const s of r.approvers ?? []) for (const v of s.votes) if (v.accountId && v.displayName && !m.has(v.accountId)) m.set(v.accountId, v.displayName);
+  }
+  return m;
+}
+async function displayNameOf(deps, accountId, known) {
+  if (!accountId || !ACCOUNT_ID.test(accountId)) return "";
+  const hit = known?.get(accountId);
+  if (hit) return hit;
+  const cache = await deps.store.get(K.people) ?? { names: {} };
+  if (cache.names[accountId]) return cache.names[accountId];
+  const jql = `reporter = "${accountId}" OR creator = "${accountId}" OR assignee = "${accountId}" ORDER BY updated DESC`;
+  const r = await deps.jira("POST", "/rest/api/3/search/jql", { jql, fields: ["reporter", "creator", "assignee"], maxResults: 5 });
+  if (r.status !== 200) return "";
+  for (const i of r.body?.issues ?? []) {
+    for (const f of ["reporter", "creator", "assignee"]) {
+      const u = i?.fields?.[f];
+      if (u?.accountId === accountId && typeof u.displayName === "string" && u.displayName) {
+        const names = Object.entries({ ...cache.names, [accountId]: u.displayName }).slice(-500);
+        await deps.store.set(K.people, { names: Object.fromEntries(names) });
+        return u.displayName;
+      }
+    }
+  }
+  return "";
+}
+function personWords(name, accountId) {
+  return name ? `${name} (account id ${accountId})` : `account id ${accountId} (no display name on record)`;
+}
+
+// src/rules.ts
+var MAX_RULES = 300;
+var MAX_SHOWN = 10;
+var NAME_MAX = 200;
+var RULE_VERDICTS = ["GHOST", "GHOST_NO_SNAPSHOT", "AUTOMATION_APP"];
+var hasRuleQuestion = (v) => RULE_VERDICTS.includes(v);
+var WHY_A_FILE = "Jira's History does not name the rule, and Atlassian does not let apps read Automation rules or Automation's audit log.";
+var HOW_TO_EXPORT = "Jira settings (\u2699) \u2192 System \u2192 Global automation \u2192 More actions \u2192 Export flows \u2192 Next \u2192 Done";
+var NOT_LOADED_ACTION = `A Jira admin can load Automation's export file in this app's Settings (${HOW_TO_EXPORT}).`;
+var clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+var ms = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n < 1e11 ? n * 1e3 : n);
+};
+function scopeOf(ari) {
+  const s = String(ari ?? "");
+  const p = /^ari:cloud:jira:[A-Za-z0-9-]*:project\/(\d{1,12})$/.exec(s);
+  if (p) return p[1];
+  if (/^ari:cloud:jira:[A-Za-z0-9-]*:site\/[A-Za-z0-9-]+$/.test(s)) return "*";
+  return "?";
+}
+function acceptRule(x) {
+  if (!x || typeof x !== "object") return null;
+  const uuid = clean(x.uuid, 64), name = clean(x.name, NAME_MAX);
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(uuid) || !name) return null;
+  const state = x.state === "ENABLED" || x.state === "DISABLED" ? x.state : "UNKNOWN";
+  const id = (v) => typeof v === "string" && ACCOUNT_ID.test(v) ? v : "";
+  const actorType = /^[A-Z][A-Z0-9_]{0,39}$/.test(String(x.actorType ?? "")) ? String(x.actorType) : "UNKNOWN";
+  const rawScope = Array.isArray(x.scope) ? x.scope.slice(0, 50) : [];
+  const scope = [...new Set(rawScope.map(scopeOf))];
+  const trigger = /^[A-Za-z0-9_.:-]{1,100}$/.test(String(x.trigger ?? "")) ? String(x.trigger) : "";
+  const rawActions = Array.isArray(x.actions) ? x.actions.slice(0, 20) : [];
+  const actions = [...new Set(rawActions.map((a) => a === "Approve" || a === "Decline" ? a : "Other"))];
+  return { uuid, name, state, owner: id(x.owner), actorType, actor: id(x.actor), created: ms(x.created), updated: ms(x.updated), scope: scope.length ? scope : ["?"], trigger, actions: actions.length ? actions : ["Other"] };
+}
+function acceptRules(input) {
+  if (!input || !Array.isArray(input.rules)) return { ok: false, sentence: "Nothing was loaded: the page did not send a list of rules.", action: `Choose the file Automation exported (${HOW_TO_EXPORT}).` };
+  const total = Number(input.total);
+  if (!Number.isInteger(total) || total < 0 || total > 1e5) return { ok: false, sentence: "Nothing was loaded: the rule count sent with the file is not a whole number.", action: "Reload the page and choose the file again." };
+  const seen = /* @__PURE__ */ new Set();
+  const rules = [];
+  let dropped = 0;
+  for (const x of input.rules.slice(0, MAX_RULES * 4)) {
+    const r = acceptRule(x);
+    if (!r || seen.has(r.uuid)) {
+      dropped += 1;
+      continue;
+    }
+    seen.add(r.uuid);
+    if (rules.length < MAX_RULES) rules.push(r);
+    else dropped += 1;
+  }
+  const approving = Number.isInteger(Number(input.approving)) ? Math.max(Number(input.approving), rules.length) : rules.length;
+  return { ok: true, fileName: clean(input.fileName, 120) || "a file with no name", total: Math.max(total, rules.length), approving, rules, dropped };
+}
+var ADMIN_ONLY_RULES = { ok: false, sentence: "Only a Jira admin can load or remove the Automation rules file.", action: "Ask a Jira admin to do it in Settings." };
+async function getRulesState(deps) {
+  const s = await deps.store.get(K.rules);
+  return s && Array.isArray(s.rules) ? s : void 0;
+}
+async function ensureProjects(deps, st, projectKeys) {
+  const missing = [...new Set(projectKeys)].filter((k) => /^[A-Z][A-Z0-9_]{1,49}$/.test(k) && !st.projects[k]).slice(0, 25);
+  if (!missing.length) return st;
+  let changed = false;
+  for (const k of missing) {
+    const r = await deps.jira("GET", `/rest/api/3/project/${k}`);
+    const id = String(r.body?.id ?? "");
+    if (r.status === 200 && /^\d{1,12}$/.test(id)) {
+      st.projects[k] = id;
+      changed = true;
+    } else deps.log("rules: project id not read", { project: k, status: r.status });
+  }
+  if (changed) await deps.store.set(K.rules, st).catch(() => void 0);
+  return st;
+}
+function summaryOf(st) {
+  if (!st) return { loaded: false, sentence: "No Automation rules file is loaded, so the app cannot list which rules could have made an approval.", why: WHY_A_FILE, how: HOW_TO_EXPORT };
+  return {
+    loaded: true,
+    loadedAt: st.loadedAt,
+    loadedBy: personWords(st.loadedByName, st.loadedBy),
+    fileName: st.fileName,
+    total: st.total,
+    approving: st.approving,
+    kept: st.rules.length,
+    sentence: `Loaded ${st.loadedAt.slice(0, 16).replace("T", " ")} UTC from ${st.fileName}: ${st.total} rule${st.total === 1 ? "" : "s"} in the file, ${st.approving} with an approve or decline action${st.rules.length < st.approving ? ` (the first ${st.rules.length} kept)` : ""}.`,
+    why: WHY_A_FILE,
+    how: HOW_TO_EXPORT,
+    rules: st.rules.map((r) => ({ name: r.name, state: r.state, owner: personWords(st.names[r.owner] ?? "", r.owner || "unknown"), actor: actorWords(r, st, void 0), updated: r.updated ? new Date(r.updated).toISOString() : "" }))
+  };
+}
+async function loadRules(deps, v, input) {
+  if (!await v.isAdmin().catch(() => false)) return ADMIN_ONLY_RULES;
+  const a = acceptRules(input);
+  if (!a.ok) return a;
+  const ledger = await deps.store.get(K.ledger);
+  const rows = await loadRows(deps, ledger?.keys).catch(() => []);
+  const known = namesFromRows(rows);
+  const names = {};
+  const ids = [...new Set(a.rules.flatMap((r) => [r.owner, r.actor]).filter(Boolean))].slice(0, 40);
+  for (const id of ids) {
+    const n = await displayNameOf(deps, id, known).catch(() => "");
+    if (n) names[id] = n;
+  }
+  const by = v.accountId && ACCOUNT_ID.test(v.accountId) ? v.accountId : "unknown";
+  let st = {
+    loadedAt: new Date(deps.now()).toISOString(),
+    loadedBy: by,
+    loadedByName: await displayNameOf(deps, v.accountId, known).catch(() => ""),
+    fileName: a.fileName,
+    total: a.total,
+    approving: a.approving,
+    rules: a.rules,
+    names,
+    projects: {}
+  };
+  try {
+    await deps.store.set(K.rules, st);
+  } catch (e) {
+    deps.log("rules: storage refused the rule list", { kept: a.rules.length, name: e?.name ?? "unknown" });
+    return { ok: false, sentence: `Nothing was loaded: the app's storage did not take the ${a.rules.length} rules.`, action: "Try again in a minute. The rules loaded before, if any, are unchanged." };
+  }
+  st = await ensureProjects(deps, st, [...new Set((ledger?.keys ?? []).map((k) => k.split("-")[0]))]);
+  deps.log("rules: loaded", { total: a.total, approving: a.approving, kept: a.rules.length, dropped: a.dropped });
+  const s = summaryOf(st);
+  return { ok: true, rules: s, sentence: `${s.sentence}${a.dropped ? ` ${a.dropped} entr${a.dropped === 1 ? "y was" : "ies were"} left out (no name, no id, a repeat, or over the limit of ${MAX_RULES}).` : ""} Ghost rows now list the rules that could have approved as the credited account: candidates, not proof.`, action: a.rules.length ? "" : "No rule in this file has an approve or decline action, so no row will list a candidate." };
+}
+async function clearRules(deps, v) {
+  if (!await v.isAdmin().catch(() => false)) return ADMIN_ONLY_RULES;
+  await deps.store.del(K.rules);
+  return { ok: true, rules: summaryOf(void 0), sentence: "The loaded Automation rules were removed from the app. Rows say \u201CNot measured\u201D for the rule again. Frozen populations keep what they recorded.", action: "" };
+}
+function actorWords(r, st, creditedId) {
+  if (r.actorType === "ACCOUNT_ID" && r.actor) {
+    const who = personWords(st.names[r.actor] ?? "", r.actor);
+    return creditedId && r.actor === creditedId ? `runs as ${who}: the account Jira credits` : `runs as ${who}`;
+  }
+  if (r.actorType === "ACCOUNT_ID") return "runs as one fixed account, which the app could not read from the file";
+  return `actor setting \u201C${r.actorType}\u201D: not one fixed account, so the rule can act as different people`;
+}
+var scopeWords = (r, pid, project) => r.scope.includes(pid) ? r.scope.length > 1 ? `${project} and ${r.scope.length - 1} more scope${r.scope.length === 2 ? "" : "s"}` : `${project} only` : r.scope.includes("*") ? "the whole site" : "a scope the app could not read";
+var utcMinute2 = (iso) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+function auditPointer(q) {
+  const t = Date.parse(q.completedAt ?? "");
+  return `Automation's audit log names the rule that ran: ${HOW_TO_EXPORT.split(" \u2192 More actions")[0]} \u2192 Audit log${Number.isFinite(t) ? `, the entries for ${q.key} around ${utcMinute2(new Date(t).toISOString())}` : `, the entries for ${q.key}`}. Apps cannot read that log.`;
+}
+function candidatesFor(q, st) {
+  if (!hasRuleQuestion(q.verdict)) return null;
+  const project = q.key.split("-")[0];
+  const who = q.creditedName || "the credited account";
+  const heading = `Rules that can approve as ${who} in ${project}: candidates, not proof`;
+  if (!st) {
+    return { status: "not_loaded", line: "Rule: not measured", heading, sentence: `Which rule: Not measured. ${WHY_A_FILE}`, action: `${NOT_LOADED_ACTION} ${auditPointer(q)}`, candidates: [], more: 0, file: null };
+  }
+  const file = { fileName: st.fileName, loadedAt: st.loadedAt, loadedBy: personWords(st.loadedByName, st.loadedBy), total: st.total, approving: st.approving };
+  const fileWords = `the loaded file (${st.fileName}, loaded ${utcMinute2(st.loadedAt)}: ${st.total} rule${st.total === 1 ? "" : "s"}, ${st.approving} with an approve or decline action)`;
+  const pid = st.projects[project];
+  if (!pid) {
+    return { status: "project_unknown", line: "Rule: not measured", heading, sentence: `Which rule: Not measured. Rules are scoped by project id, and the app has not read the id of project ${project} from Jira yet.`, action: `Open this change again in a minute; the app reads the id when a change of ${project} is opened. ${auditPointer(q)}`, candidates: [], more: 0, file };
+  }
+  const at = Date.parse(q.completedAt ?? "");
+  const known = Number.isFinite(at);
+  let tooNew = 0;
+  const hits = st.rules.filter((r) => {
+    if (!(r.scope.includes(pid) || r.scope.includes("*") || r.scope.includes("?"))) return false;
+    if (r.actorType === "ACCOUNT_ID" && r.actor && r.actor !== q.creditedAccountId) return false;
+    if (known && r.created && r.created > at) {
+      tooNew += 1;
+      return false;
+    }
+    return true;
+  }).sort((a, b) => Number(b.state === "ENABLED") - Number(a.state === "ENABLED") || Number(b.actor === q.creditedAccountId) - Number(a.actor === q.creditedAccountId) || a.name.localeCompare(b.name, "en"));
+  const candidates = hits.slice(0, MAX_SHOWN).map((r) => ({
+    name: r.name,
+    uuid: r.uuid,
+    state: r.state,
+    owner: r.owner ? personWords(st.names[r.owner] ?? "", r.owner) : "not in the file",
+    ownerAccountId: r.owner,
+    actor: actorWords(r, st, q.creditedAccountId),
+    actorIsCredited: !!r.actor && r.actor === q.creditedAccountId,
+    lastEdited: r.updated ? new Date(r.updated).toISOString() : "",
+    created: r.created ? new Date(r.created).toISOString() : "",
+    editedAfter: known && r.updated ? r.updated > at : null,
+    scope: scopeWords(r, pid, project),
+    actions: r.actions.join(" / "),
+    trigger: r.trigger
+  }));
+  const newer = tooNew ? ` ${tooNew} more ${tooNew === 1 ? "was" : "were"} created after this approval and ${tooNew === 1 ? "is" : "are"} left out.` : "";
+  if (!hits.length) {
+    return {
+      status: "none",
+      line: "Rule: none in the loaded file",
+      heading,
+      sentence: `No rule in ${fileWords} can approve as ${who} in ${project}.${newer} The rule that did may have been deleted or changed before the file was exported.`,
+      action: auditPointer(q),
+      candidates: [],
+      more: 0,
+      file
+    };
+  }
+  const n = hits.length;
+  return {
+    status: "some",
+    line: n === 1 ? `Rule (candidate): ${hits[0].name}` : `Rule: ${n} candidates`,
+    heading,
+    sentence: `${n} rule${n === 1 ? "" : "s"} in ${fileWords} can approve as ${who} in ${project}.${newer} ${n === 1 ? "It is a candidate" : "They are candidates"}, not proof: the file is a copy from the day it was exported, and Jira's History does not say which rule ran.`,
+    action: auditPointer(q),
+    candidates,
+    more: Math.max(0, n - candidates.length),
+    file
+  };
+}
+var questionOf = (r) => ({
+  key: r.key,
+  verdict: r.verdict,
+  ...r.credited?.accountId ? { creditedAccountId: r.credited.accountId } : {},
+  ...r.credited?.displayName ? { creditedName: r.credited.displayName } : {},
+  ...r.completedAt ? { completedAt: r.completedAt } : {}
+});
+var NOT_MEASURED_RULE = "Not measured";
+function ruleCells(f) {
+  if (!f) return { ruleCandidates: "", ruleOwners: "", ruleActors: "", ruleLastEdited: "" };
+  if (f.status === "not_loaded") return { ruleCandidates: `${NOT_MEASURED_RULE}: no Automation rules file was loaded`, ruleOwners: NOT_MEASURED_RULE, ruleActors: NOT_MEASURED_RULE, ruleLastEdited: NOT_MEASURED_RULE };
+  if (f.status === "project_unknown") return { ruleCandidates: `${NOT_MEASURED_RULE}: the project id was not read`, ruleOwners: NOT_MEASURED_RULE, ruleActors: NOT_MEASURED_RULE, ruleLastEdited: NOT_MEASURED_RULE };
+  if (f.status === "none") return { ruleCandidates: "none in the loaded file", ruleOwners: "", ruleActors: "", ruleLastEdited: "" };
+  const j = (g) => f.candidates.map(g).join(" | ") + (f.more ? ` | and ${f.more} more` : "");
+  return {
+    ruleCandidates: j((c) => `${c.name}${c.state === "ENABLED" ? "" : ` (${c.state === "DISABLED" ? "disabled" : "state unknown"} in the file)`}`),
+    ruleOwners: j((c) => c.owner),
+    ruleActors: j((c) => c.actor),
+    ruleLastEdited: j((c) => c.lastEdited ? `${c.lastEdited}${c.editedAfter ? " (after this approval)" : ""}` : NOT_MEASURED_RULE)
+  };
+}
+function rulesFileWords(file) {
+  return file ? `from Automation's export file ${file.fileName}, loaded ${file.loadedAt} by ${file.loadedBy}: ${file.total} rules, ${file.approving} with an approve or decline action` : "no Automation rules file was loaded when this population was frozen";
+}
 
 // src/settings.ts
 var HOUR = 36e5;
@@ -922,7 +1196,9 @@ async function getSettings(deps, v) {
     exception: cfg.exception ?? null,
     exceptionTypes,
     viewers,
-    changeManagers: (await deps.store.get(K.managers))?.accountIds ?? []
+    changeManagers: (await deps.store.get(K.managers))?.accountIds ?? [],
+    // D15: the Automation rules file a Jira admin loaded, if any (rule candidates beside each ghost come from it).
+    rules: summaryOf(await getRulesState(deps))
   };
 }
 async function saveSettings(deps, v, input) {
@@ -1272,8 +1548,16 @@ var CSV_COLUMNS = [
   { head: "was_this_you_self_attested", get: (r) => r.answer },
   { head: "how_approved_self_attested", get: (r) => r.howApproved ?? "" },
   { head: "exception", get: (r) => r.exceptionKey },
-  { head: "sentence", get: (r) => r.sentence }
+  { head: "sentence", get: (r) => r.sentence },
+  // D15: after every older column, so column positions in files of earlier builds do not move. Not fingerprinted.
+  { head: "rule_candidates", get: (r) => ruleCell(r, r.ruleCandidates) },
+  { head: "rule_candidate_owners", get: (r) => ruleCell(r, r.ruleOwners) },
+  { head: "rule_candidate_actor_settings", get: (r) => ruleCell(r, r.ruleActors) },
+  { head: "rule_candidate_last_edited", get: (r) => ruleCell(r, r.ruleLastEdited) }
 ];
+var RULE_ROWS = ["GHOST", "GHOST_NO_SNAPSHOT", "AUTOMATION_APP"];
+var ruleCell = (r, v) => v !== void 0 ? v : RULE_ROWS.includes(r.verdict) ? "Not measured" : "";
+var RULE_COLUMNS_NOTE = `rule_candidate columns: Jira's History does not name the Automation rule behind an approval, and apps cannot read Automation rules or its audit log. These four cells list the rules, in the export file a Jira admin loaded into the app, that can approve or decline as the credited account in the change's project and existed at the approval: candidates, not proof (the file is a copy from the day it was exported; a rule deleted or edited since is not in it as it ran). Owner = the rule's author account in that file. Candidates are joined by " | " in the same order in each cell. Filled on ghost rows and on approvals authored by an app account; "Not measured" = no file was loaded, or the row was frozen before this column existed. Not fingerprinted`;
 var COLUMN_NOTES = [
   "identity: credited_account_id is the Atlassian account id of the History author Jira credits; approval_transition_id is the id of that History (changelog) entry; approval_step_id is the id of the approval step in the approvals record. Re-perform a row from Jira with GET /rest/api/3/issue/{key}/changelog and GET /rest/servicedeskapi/request/{key}/approval",
   'approver_decisions: per approval step, "step <id> <final decision>: <account id>=<decision>; \u2026", steps joined by " | ". No mark = read from the approvals record at scan time; Jira records no time per approver there (approval_completed is when the step was decided). "@snapshot <time>" = read from the copy taken at the approval moment, with that moment. On a group step read later by the app, Jira lists only approvers who decided, so a pending approver appears only with @snapshot. approver_names repeats the cell with display names and is not fingerprinted',
@@ -1300,7 +1584,13 @@ function toCsv(meta, rows, withheld) {
     ...hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
     `# jql: ${meta.jql}`,
     ...hl ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ""}`] : [],
-    ...v3 ? [`# frozen_by: ${who}`, `# frozen_at: ${meta.frozenAt}`, ...COLUMN_NOTES.map((n) => `# ${n}`)] : [],
+    ...v3 ? [
+      `# frozen_by: ${who}`,
+      `# frozen_at: ${meta.frozenAt}`,
+      ...COLUMN_NOTES.map((n) => `# ${n}`),
+      `# ${RULE_COLUMNS_NOTE}`,
+      `# rules_file: ${meta.rulesFile ?? `not recorded: this population was frozen by build ${meta.build}, before the rule columns existed`}`
+    ] : [],
     `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} \xB7 frozen ${meta.frozenAt} by ${v3 ? `account id ${meta.frozenBy}` : meta.frozenBy} \xB7 build ${meta.build}`,
     ...withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population, so it will not match this file until they are back`] : [],
     ...hl ? recomputePy(v3 ? FP_COLUMNS.v3 : FP_COLUMNS.v2).map((l) => `# py| ${l}`) : []
@@ -1800,9 +2090,9 @@ function checkAnswer(row, viewer2, answer, note) {
   }
   if (answer !== "yes" && answer !== "no" && answer !== "rule") return { ok: false, sentence: "Choose one of the three answers.", action: 'Pick Yes, No, or "I set up this rule".' };
   const n = note === void 0 || note === null ? "" : String(note);
-  const clean2 = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
-  if (clean2.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
-  return { ok: true, answer, note: clean2 };
+  const clean3 = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (clean3.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
+  return { ok: true, answer, note: clean3 };
 }
 var marker = (a) => `ghost-approval:${a.key}:${a.transitionId}`;
 var howMarker = (a) => `${marker(a)}:how`;
@@ -1990,37 +2280,6 @@ async function answersFor(deps, rows) {
   return m;
 }
 
-// src/people.ts
-function namesFromRows(rows) {
-  const m = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    if (r.credited?.accountId && r.credited.displayName) m.set(r.credited.accountId, r.credited.displayName);
-    for (const s of r.approvers ?? []) for (const v of s.votes) if (v.accountId && v.displayName && !m.has(v.accountId)) m.set(v.accountId, v.displayName);
-  }
-  return m;
-}
-async function displayNameOf(deps, accountId, known) {
-  if (!accountId || !ACCOUNT_ID.test(accountId)) return "";
-  const hit = known?.get(accountId);
-  if (hit) return hit;
-  const cache = await deps.store.get(K.people) ?? { names: {} };
-  if (cache.names[accountId]) return cache.names[accountId];
-  const jql = `reporter = "${accountId}" OR creator = "${accountId}" OR assignee = "${accountId}" ORDER BY updated DESC`;
-  const r = await deps.jira("POST", "/rest/api/3/search/jql", { jql, fields: ["reporter", "creator", "assignee"], maxResults: 5 });
-  if (r.status !== 200) return "";
-  for (const i of r.body?.issues ?? []) {
-    for (const f of ["reporter", "creator", "assignee"]) {
-      const u = i?.fields?.[f];
-      if (u?.accountId === accountId && typeof u.displayName === "string" && u.displayName) {
-        const names = Object.entries({ ...cache.names, [accountId]: u.displayName }).slice(-500);
-        await deps.store.set(K.people, { names: Object.fromEntries(names) });
-        return u.displayName;
-      }
-    }
-  }
-  return "";
-}
-
 // src/disposition.ts
 var DISPOSITIONS = {
   exception: { label: "Exception", csv: "exception", help: "Record it as a change-approval exception." },
@@ -2043,7 +2302,7 @@ var needsDisposition = (verdict) => EXCEPTION_VERDICTS.includes(verdict);
 function toPublicDisposition(d) {
   return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName, byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
 }
-var clean = (s) => String(s ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+var clean2 = (s) => String(s ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
 async function setDisposition(deps, v, input) {
   const o = input ?? {};
   if (!await canDispose(deps, v)) return { ok: false, sentence: "Only a Jira admin or a change manager on the list in Settings can record a disposition.", action: 'Ask a Jira admin to add your account under "Change managers" in Ghost Approval Settings.' };
@@ -2053,7 +2312,7 @@ async function setDisposition(deps, v, input) {
   if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
   if (!needsDisposition(row.verdict)) return { ok: false, sentence: "A disposition is recorded only on exception rows (not attributable, went ahead without approval, approved after it went ahead, self-approved, implemented with no approval step).", action: "No action needed on this row." };
   if (o.value !== "exception" && o.value !== "control_documented" && o.value !== "standard_change") return { ok: false, sentence: "Choose one of the three dispositions.", action: "Pick Exception, Control documented, or Standard change (pre-approved)." };
-  const reason = clean(o.reason);
+  const reason = clean2(o.reason);
   if (reason.length < REASON_MIN) return { ok: false, sentence: "A short reason is needed, so the next reader knows why.", action: "Write one line: for example where the control or the standard-change entry is documented." };
   if (reason.length > REASON_MAX) return { ok: false, sentence: `The reason is longer than ${REASON_MAX} characters.`, action: "Shorten it and save again." };
   const at = new Date(deps.now()).toISOString();
@@ -2101,7 +2360,7 @@ function approverCells(r) {
   const cell = (who) => steps.map((s) => `step ${s.stepId} ${s.finalDecision}: ${s.votes.map((v) => `${who(v)}=${v.decision}${v.source === "snapshot" ? `@snapshot ${v.at ?? ""}`.trimEnd() : ""}`).join("; ") || "no approver listed"}`).join(" | ");
   return { ids: cell((v) => v.accountId), names: cell((v) => v.displayName || v.accountId) };
 }
-function toPageRow(r, answer = null, disposition = null) {
+function toPageRow(r, answer = null, disposition = null, rules = void 0) {
   const ap = approverCells(r);
   const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === "app" ? "an app account" : "a person")) + (r.credited.accountType === "app" ? " (app)" : "") : "\u2014";
   const vote = r.recordedVote === null ? "\u2014" : r.recordedVote === "absent" ? "no vote recorded" : r.recordedVote === "not-visible" ? "not visible on this read" : `${r.recordedVote}${r.voteSource === "snapshot" ? " (approval-time snapshot)" : ""}`;
@@ -2125,8 +2384,14 @@ function toPageRow(r, answer = null, disposition = null) {
     approverDecisions: ap.ids,
     approverNames: ap.names,
     disposition,
-    needsDisposition: needsDisposition(r.verdict) && !disposition
+    needsDisposition: needsDisposition(r.verdict) && !disposition,
+    rules: candidatesFor(questionOf(r), rules)
   };
+}
+function briefRow(p) {
+  if (!p.rules) return p;
+  const f = p.rules;
+  return { ...p, rules: { status: f.status, line: f.line, heading: f.heading, sentence: "", action: "", candidates: [], more: f.candidates.length + f.more, file: null } };
 }
 function sortRows(rows) {
   return [...rows].sort((a, b) => SEVERITY2[b.verdict] - SEVERITY2[a.verdict] || a.key.localeCompare(b.key, "en", { numeric: true }));
@@ -2144,6 +2409,7 @@ async function pageData(deps, v, payload) {
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
   const disps = await dispositionsFor(deps, rows);
+  const ruleState = await getRulesState(deps);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
   health.build = APP_BUILD;
   const stamp = deployStamp(APP_BUILD, (() => {
@@ -2161,7 +2427,9 @@ async function pageData(deps, v, payload) {
     admin: acc.admin,
     countsLine: ledger ? countsLine(counts) : "No scan yet.",
     counts,
-    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null))),
+    rows: sortRows(rows.map((r) => briefRow(toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)))),
+    // D15: is an Automation rules file loaded (the rows' "which rule?" lines come from it)?
+    rulesFile: ruleState ? { fileName: ruleState.fileName, loadedAt: ruleState.loadedAt, total: ruleState.total, approving: ruleState.approving } : null,
     // D9 (P0 9): who may record a disposition, and how many exception rows in view still have none.
     canDispose: acc.admin || await canDispose(deps, v),
     dispositions: { recorded: disps.size, needed: rows.filter((r) => needsDisposition(r.verdict) && !disps.has(r.key)).length },
@@ -2241,7 +2509,7 @@ async function panelData(deps, v, issueKey) {
   if (!row) return { show: true, sentence: "Not scanned yet. The hourly re-check will classify this change if it is in the population." };
   const stored = await deps.store.get(K.answer(issueKey));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
-  const pr = toPageRow(row, answer, await dispositionOf(deps, row));
+  const pr = toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row));
   const askYou = isCredited && pr.red;
   return {
     show: true,
@@ -2255,6 +2523,11 @@ async function panelData(deps, v, issueKey) {
     } : null,
     nextStep: pr.red && answer && answer.answer !== "no" && !pr.disposition ? NEXT_STEP_MANAGER : null
   };
+}
+async function rulesFor(deps, row) {
+  if (!hasRuleQuestion(row.verdict)) return void 0;
+  const st = await getRulesState(deps);
+  return st ? ensureProjects(deps, st, [row.key.split("-")[0]]) : void 0;
 }
 async function dispositionOf(deps, row) {
   if (!needsDisposition(row.verdict)) return null;
@@ -2280,7 +2553,7 @@ async function rowDetail(deps, v, key) {
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
     ok: true,
-    row: toPageRow(row, answer, await dispositionOf(deps, row)),
+    row: toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row)),
     canDispose: acc.admin || await canDispose(deps, v),
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,
@@ -2354,8 +2627,8 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
 
 // src/freeze.ts
 var ANSWER_WORDS = { ratified: "confirmed (self-attested)", disputed: "disputed", rule: "rule" };
-function frozenRowOf(r, answer, disposition = null) {
-  const p = toPageRow(r, answer, disposition);
+function frozenRowOf(r, answer, disposition = null, rules = void 0) {
+  const p = toPageRow(r, answer, disposition, rules);
   const pd = periodDateOf(r);
   return {
     key: r.key,
@@ -2380,7 +2653,9 @@ function frozenRowOf(r, answer, disposition = null) {
     dispositionAt: disposition?.at ?? "",
     dispositionBy: disposition ? `${disposition.by}${disposition.byIsCredited ? " (also the person Jira credits)" : ""}`.trim() : "",
     approverNames: p.approverNames,
-    howApproved: answer?.how ? `${answer.how.label}${answer.how.text ? `: ${answer.how.text}` : ""}` : ""
+    howApproved: answer?.how ? `${answer.how.label}${answer.how.text ? `: ${answer.how.text}` : ""}` : "",
+    // D15: the rule candidates as they stood at the freeze (not fingerprinted).
+    ...ruleCells(p.rules)
   };
 }
 async function currentPopulation(deps, p) {
@@ -2392,13 +2667,15 @@ async function currentPopulation(deps, p) {
   const allowed = inPeriod2.rows.filter((r) => projects.includes(projectOf(r.key)));
   const answers = await answersFor(deps, allowed);
   const disps = await dispositionsFor(deps, allowed);
-  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
-  return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod2.rows.length, undated: inPeriod2.undated, withheldProjects: inPeriod2.rows.length - allowed.length };
+  let ruleState = await getRulesState(deps);
+  if (ruleState) ruleState = await ensureProjects(deps, ruleState, allowed.filter((r) => hasRuleQuestion(r.verdict)).map((r) => projectOf(r.key)));
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)).sort((a, b) => compareKeys(a.key, b.key));
+  return { ledger, cfg, all, rows, projects, ruleState, outsidePeriod: all.length - inPeriod2.rows.length, undated: inPeriod2.undated, withheldProjects: inPeriod2.rows.length - allowed.length };
 }
-var utcMinute2 = (iso) => `${String(iso).slice(0, 16).replace("T", " ")} UTC`;
+var utcMinute3 = (iso) => `${String(iso).slice(0, 16).replace("T", " ")} UTC`;
 function staleRefusal(cu, last, maxIssues) {
   const action = 'A Jira admin presses "Scan now" on this page (the hourly re-check also catches up), then freeze again.';
-  const scan = `the last scan (finished ${utcMinute2(last.finishedAt)})`;
+  const scan = `the last scan (finished ${utcMinute3(last.finishedAt)})`;
   const eg = cu.example ? `, for example ${cu.example}` : "";
   if (cu.reason === "search_failed") return { ok: false, sentence: `Not frozen: Jira did not answer when the app checked for changes newer than ${scan}, so it cannot say this population is complete.`, action: "Nothing was frozen. Try again in a minute." };
   if (cu.reason === "too_many") return { ok: false, sentence: `Scan now first: ${cu.more ? "more than 100" : cu.newer} changes were created or updated after ${scan}${eg}. A freeze now would miss them or hold their old rows, so nothing was frozen.`, action };
@@ -2466,7 +2743,9 @@ async function freezePopulation(deps, v, input) {
     coverage: `${cov.sentence} ${fresh}`,
     ...cov.readFrom ? { readFrom: cov.readFrom } : {},
     // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
-    periodClosed: periodClosedAt(pp.period, at)
+    periodClosed: periodClosedAt(pp.period, at),
+    // D15: where the (not fingerprinted) rule columns of this freeze came from.
+    rulesFile: rulesFileWords(cur.ruleState ? { fileName: cur.ruleState.fileName, loadedAt: cur.ruleState.loadedAt, loadedBy: personWords(cur.ruleState.loadedByName, cur.ruleState.loadedBy), total: cur.ruleState.total, approving: cur.ruleState.approving } : null)
   };
   const cw = completenessWords(meta);
   meta.coverage = cw.text;
@@ -2502,7 +2781,7 @@ async function getFreeze(deps, v, id) {
     completeness: completenessWords(meta),
     sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff },
     ...hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {},
-    ...has13Columns(meta.fpVersion) ? { columnNotes: COLUMN_NOTES } : {}
+    ...has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE] } : {}
   };
 }
 async function latestFreezeSummary(deps) {
@@ -2573,6 +2852,8 @@ page.define("saveSettings", (req) => safe("saveSettings", () => saveSettings(for
 page.define("getPulse", (req) => safe("getPulse", () => pulse(forgeDeps, viewer(req.context))));
 page.define("setDisposition", (req) => safe("setDisposition", () => setDisposition(forgeDeps, viewer(req.context), req.payload ?? {})));
 page.define("getRow", (req) => safe("getRow", () => rowDetail(forgeDeps, viewer(req.context), req.payload?.key)));
+page.define("loadRules", (req) => safe("loadRules", () => loadRules(forgeDeps, viewer(req.context), req.payload ?? {})));
+page.define("clearRules", (req) => safe("clearRules", () => clearRules(forgeDeps, viewer(req.context))));
 var pageResolver = page.getDefinitions();
 var panel = new Resolver();
 panel.define("getPanel", (req) => safe("getPanel", () => panelData(forgeDeps, viewer(req.context), req.context?.extension?.issue?.key)));
