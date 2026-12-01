@@ -45,7 +45,7 @@ Wording follows PLAN §9.2. "Lee's own vote is still pending" appears when the r
 - It does not guess step type from the project. It uses the caller's value, or falls back to which approver field (`Approver groups` / `Approvers`) was set in History.
 - It treats `accountType: customer` as a person. No fixture has a customer approver.
 
-## Auditor population (Forge layer, D7–D8)
+## Auditor population (Forge layer, D7–D9)
 
 The core stays per change. The Forge page adds what an auditor keeps:
 
@@ -57,26 +57,26 @@ The core stays per change. The Forge page adds what an auditor keeps:
 - **Export.** CSV (fingerprint, method, header line, worked example and a 9-line Python recompute in the header) or JSON of a frozen population, one click, for admins and the viewer list. Only frozen data, only projects on the app's allow-list. Live rows are never exported. If projects leave the allow-list after a freeze, their rows are withheld from the file and the header says the fingerprint will not match until they are back.
 - Freezing populations per period is not new: NexusGRC Compliance for Jira 2.0.0 freezes JQL keys, count and a fingerprint. What is new here is the per-row ghost verdict inside the frozen population.
 
-### Fingerprint method (D8, freezes made by build 0.8.0-d8 and later)
+### Fingerprint method (v3, D9, freezes made by build 0.9.0-d9 and later)
 
 SHA-256, hex, of the UTF-8 bytes of N + 1 lines joined by LF (`\n`), no final newline.
 
-1. Line 1, the header: `["ghost-approval-freeze-v2", period_from, period_to, jql, request_type_ids, count, truncated, complete]`. The CSV prints it as `# fingerprint_header_line:`, and each value also has its own header line, so editing the period, JQL, ids, count or flags breaks the hash.
-2. Then one line per row, sorted by key (project in code-point order, then the number): `[key, verdict, credited, recorded_vote, approval_completed]`, from those CSV columns.
+1. Line 1, the header: `["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]`. The CSV prints it as `# fingerprint_header_line:`, and each value also has its own header line, so editing the period, JQL, ids, count, flags, who froze it or when breaks the hash.
+2. Then one line per row, sorted by key (project in code-point order, then the number): the first 13 CSV columns in file order, `[key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]`.
 3. Every line is compact JSON: no space after `,` or `:`; non-ASCII characters (for example `—`, `ü`) written as themselves, not as `\u` escapes; every value a string; an empty cell is `""`, never `null`.
 4. Undo the spreadsheet guard first: a cell that starts with `= + - @`, tab, CR or `'` got one extra leading `'`; remove that one character.
 
 In Python: `json.dumps(cells, separators=(",", ":"), ensure_ascii=False)` per line. Python's defaults (`", "` separators, `\u2014` escapes) give a different hash.
 
-**Worked example.** Header `["ghost-approval-freeze-v2","2026-10-01","2026-12-31","issuetype in (10009) ORDER BY key ASC","108","2","false","true"]` and two rows give these 3 lines (CHG-9 sorts before CHG-10):
+**Worked example** (made-up account ids; CHG-9 sorts before CHG-10):
 
 ```
-["ghost-approval-freeze-v2","2026-10-01","2026-12-31","issuetype in (10009) ORDER BY key ASC","108","2","false","true"]
-["CHG-9","NO_APPROVAL_RECORD","—","—",""]
-["CHG-10","GHOST","Lee Müller","pending (approval-time snapshot)","2026-11-03T09:15:00.000Z"]
+["ghost-approval-freeze-v3","2026-10-01","2026-12-31","issuetype in (10009) ORDER BY key ASC","108","2","false","true","712020:00000000-0000-4000-8000-0000000000a1","2027-01-04T10:00:00.000Z"]
+["CHG-9","NO_APPROVAL_RECORD","—","","—","","","","","","","",""]
+["CHG-10","GHOST","Lee Müller","712020:00000000-0000-4000-8000-0000000001ee","pending (approval-time snapshot)","2026-11-03T09:15:00.000Z","step 7 approved: 712020:00000000-0000-4000-8000-0000000001ee=pending@snapshot 2026-11-03T09:15:01.000Z","10457","7","exception","Rule “CAB auto-approve” ran as Lee; no CAB minute.","712020:00000000-0000-4000-8000-0000000000c3","2026-11-04T08:00:00.000Z"]
 ```
 
-SHA-256: `17c3361ae15923fedc281808c12f57277a9754223791cc1c31d9b06f6cc4c362` (a forge test recomputes it; so does plain Python with the line above). Freezes made by build 0.7.0-d7 hash the rows only, with the same line format; their stored method says so.
+SHA-256: `01797f4b04c527b6eb3576bce24d64c984a204547e568331c97bec13b50644d8` (a forge test recomputes it; so does plain Python with the line above).
 
 Recompute from a CSV alone (the same lines are printed in the file, prefixed `# py| `):
 
@@ -88,11 +88,21 @@ line1 = next(l for l in head if l.startswith('# fingerprint_header_line: ')).spl
 body = '\r\n'.join(l for l in text.split('\r\n') if not l.startswith('#'))
 rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file
 u = lambda c: c[1:] if c.startswith("'") else c  # undo the spreadsheet guard
-lines = [line1] + [json.dumps([u(c) for c in r[:5]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]
+lines = [line1] + [json.dumps([u(c) for c in r[:13]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]
 print(hashlib.sha256('\n'.join(lines).encode('utf-8')).hexdigest())
 ```
 
-On the dev and prod Q4 freezes of 29 Nov (build 0.8.0-d8, 6 rows each) this printed the stored fingerprint (`d9/export/`). The fingerprint is an unkeyed hash kept next to the data: it shows a change, not who made it. Keep your own copy of it at freeze time.
+On four Q4 freezes of build 0.9.0-d9 (dev as admin, viewer and Guest; prod as admin; 6 rows each) this printed the stored fingerprint (`d9/export/b0.9.0-d9_*`). The fingerprint is an unkeyed hash kept next to the data: it shows a change, not who made it. Keep your own copy of it at freeze time.
+
+**Older freezes still verify.** A freeze made by build 0.8.0-d8 (v2) hashes an 8-value header (no frozen-by) and the 5 columns `[key, verdict, credited, recorded_vote, approval_completed]`; its CSV keeps the 5-column layout, its own method text, the v2 worked example (`17c3361ae15923fedc281808c12f57277a9754223791cc1c31d9b06f6cc4c362`) and `r[:5]` in the Python. A 0.7.0-d7 freeze hashes the rows only. A test builds a v2 freeze and recomputes it from its file.
+
+### Identity columns, disposition and the follow-up question (D9)
+
+- **Identity (P0 10).** Each exported row carries `credited_account_id`, `approval_transition_id` (the History entry), `approval_step_id` and `approver_decisions`: per step, `step <id> <final decision>: <account id>=<decision>; …`. No mark means the app's read of the approvals record at scan time; Jira's approvals record has no time per approver, so the only time there is the step's `approval_completed`. `@snapshot <time>` means the vote was read from the copy taken at the approval moment. On a group step read later by the app only approvers who decided are listed, so a pending approver appears only with `@snapshot`. `approver_names` repeats the cell with display names (not fingerprinted).
+- **Frozen by.** The freeze stores the account id (in the fingerprinted header line) and a display name. The app has no user-read scope: the name comes from records it already read (History authors, approvers) or from one work-item search for a change that account reported, created or is assigned to. No hit → "no display name on record", with the id.
+- **Disposition (P0 9).** On every exception row (ghost, ghost without snapshot, went ahead, self-approved) a Jira admin or an account on the admin-set change-manager list records one of: exception, control documented, standard change (pre-approved), with a reason of 3–300 characters. The app stores who and when, keeps earlier dispositions when one is changed, and says so when the setter is the person Jira credits. It is tied to the approval transition, so a later approval needs its own. Stored in app storage only; nothing is written to Jira. A population frozen earlier keeps what it held; the frozen view lists a later disposition under "changed since freeze".
+- **"How did you approve?"** After "Yes, this was me" or "I set up this rule" the credited person picks one of five answers and may add a line (required for "Another way"). It is stored, written to the change as a second internal comment that says self-attested, and exported in `how_approved_self_attested` (not fingerprinted). It never changes the verdict. The answer then names the change manager's next step: record a disposition.
+- **First screen with no ghost (P0 11).** The "Reproduce it here" card hangs on the whole site's ghost count, so it shows in any period and before the first scan. After a scan it plays the two boards on one of the site's own approved changes (the viewer's own latest approval if there is one; otherwise the newest whose approver is not a deleted account) and lists up to 5 changes whose approval step is pending. A scan that failed shows "The scan failed." with its reason.
 
 ## Result on the 45 real records
 
@@ -206,4 +216,4 @@ npm run report       # the per-record table above
 
 `test/d8.test.ts` (core, D8) derives every case from the real records: approver = reporter on the 22 hand records → SELF_APPROVED, another reporter → PERSON; ghosts and app authors never relabelled; every step of the 40 approved records set back to pending (or declined) with the change's own last status (Awaiting implementation) → PROCEEDED_UNAPPROVED, and no flag in the approval status, Declined, Canceled or an unknown status; with real statuses and an unrelated reporter the 45 verdicts are unchanged; the GHOST_NO_SNAPSHOT sentence never says a later answer clears it.
 
-Forge (`app/forge`, `npm test`): 64 tests at build 0.8.0-d8. `test/d8.test.ts` adds the worked example, header tampering, an auditor's own recompute of a real export (undated rows, `—`, a guarded `'` and `=`), the reproducible JQL, no eviction (the 21st freeze refused, nothing deleted), the newest-first cap with per-period completeness, and Exceptions = ghost + went ahead + self-approved end to end. The UI check (`app/forge/ui`, `npm run check`) also asserts the reveal budget (a line ≤ ~400 ms, ≠ and headline at 810 ms, done 1,010 ms), no looping animation, no side stripe, no overshoot easing, and the banned copy.
+Forge (`app/forge`, `npm test`): 75 tests at build 0.9.0-d9. `test/d9.test.ts` (11) covers the disposition (who may set it, refusals, history, the credited setter), "How did you approve?" (refusals, a failed comment retried without a duplicate, the manager's next step), the v3 worked example and every new field breaking the hash, approver decisions merged from re-read and snapshot, an auditor's recompute of a real export with the 13 columns, a v2 freeze that still verifies, the change-manager setting, and the first-screen facts (site-wide, period-independent, failed scan). `test/d8.test.ts` adds the worked example, header tampering, an auditor's own recompute of a real export (undated rows, `—`, a guarded `'` and `=`), the reproducible JQL, no eviction (the 21st freeze refused, nothing deleted), the newest-first cap with per-period completeness, and Exceptions = ghost + went ahead + self-approved end to end. The UI check (`app/forge/ui`, `npm run check`) asserts the D9 rules too (card not tied to the period or a finished scan, failed-scan wording, disposition control, self-attested wording in the panel, identity in the frozen view). It also asserts the reveal budget (a line ≤ ~400 ms, ≠ and headline at 810 ms, done 1,010 ms), no looping animation, no side stripe, no overshoot easing, and the banned copy.

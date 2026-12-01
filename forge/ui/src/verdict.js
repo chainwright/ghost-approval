@@ -33,9 +33,23 @@ export function answerLine(a) {
   if (!a) return '';
   const t = timeLocal(a.at);
   // D6 (hound B4): the credited person's own after-the-fact answer is a self-attestation, not an approval.
-  if (a.status === 'ratified') return `Confirmed by ${a.by} (self-attested) ${t}`;
-  if (a.status === 'rule') return `Rule confirmed by ${a.by} ${t}`;
+  // D9 (P0 9): the follow-up "How did you approve?" rides on the same line, still as the person's own statement.
+  const how = a.how ? ` · how, in their words: ${a.how.label}` : '';
+  if (a.status === 'ratified') return `Confirmed by ${a.by} (self-attested) ${t}${how}`;
+  if (a.status === 'rule') return `Rule confirmed by ${a.by} (self-attested) ${t}${how}`;
   return a.exceptionKey ? `Disputed by ${a.by} ${t} → ${a.exceptionKey}` : `Disputed by ${a.by} ${t} · no exception item yet`;
+}
+
+// D9 (P0 9): the change manager's disposition of an exception row (src/disposition.ts DISPOSITIONS).
+export const DISPOSITION_OPTIONS = [
+  { value: 'exception', label: 'Exception', help: 'Record it as a change-approval exception.' },
+  { value: 'control_documented', label: 'Control documented', help: 'Another control approved it, and that control is documented. Say where.' },
+  { value: 'standard_change', label: 'Standard change (pre-approved)', help: 'This kind of change is on the approved standard-change list. Say which entry.' },
+];
+export const who = (name, accountId) => (name ? `${name} (account id ${accountId})` : `account id ${accountId} (no display name on record)`);
+export function dispositionLine(x) {
+  if (!x) return '';
+  return `Disposition: ${x.label} · “${x.reason}” · ${x.by || 'account id ' + x.byAccountId}${x.byIsCredited ? ' (also the person Jira credits)' : ''} · ${dateTimeLocal(x.at)}`;
 }
 
 /** Vote kind from the row's recordedVote text (page.ts toPageRow). */

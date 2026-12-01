@@ -19,7 +19,7 @@ const TYPES = [{ id: '10002', name: 'Task', subtask: false }, { id: '10003', nam
 test('settings: empty input is valid = defaults (all time, [System] Change types, no exception project, no viewers)', () => {
   const r = validateSettings({}, CAT);
   assert.ok(r.ok);
-  assert.deepEqual(r.value, { periodDays: null, changeRequestTypes: [], standardRequestTypes: [], exception: null, viewers: [] });
+  assert.deepEqual(r.value, { periodDays: null, changeRequestTypes: [], standardRequestTypes: [], exception: null, viewers: [], changeManagers: [] });
   assert.deepEqual(effectiveChangeTypes({ changeRequestTypes: [] }, CAT).map((x) => x.id), ['108'], 'laptop op (72) and HR "Change request" (other issue type) excluded by default');
   assert.deepEqual(effectiveChangeTypes({ changeRequestTypes: ['41'] }, CAT).map((x) => x.id), ['41'], '…but counts when chosen');
 });

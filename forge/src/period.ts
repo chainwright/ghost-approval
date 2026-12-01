@@ -2,8 +2,11 @@
 // needs. A period is a calendar range in UTC on the date the approval step was decided (JSM completedDate), not
 // "created in the last N days". A change with no decided step is placed by its created date, and the page says so.
 // The fingerprint (D8, P0 7) is SHA-256 over one header line (period, JQL, request-type ids, count, truncation) plus the
-// sorted rows (key, verdict, credited, recorded vote, approval completed), each written as compact JSON. The CSV prints
-// the method, the exact header line and a worked example, so an auditor can recompute it from the file alone.
+// sorted rows, each written as compact JSON. The CSV prints the method, the exact header line and a worked example, so an
+// auditor can recompute it from the file alone. D9 (P0 10), version v3: the header line also carries who froze it and
+// when, and a row is the first 13 CSV columns: the D8 five plus the credited account id, every approver's decision, the
+// History entry id, the approval step id and the change manager's disposition (value, reason, who, when). Freezes made
+// by D8 (v2) and D7 (rows only) still verify by their own stored method.
 import { createHash } from 'node:crypto';
 import type { Deps } from './ports.ts';
 import { K } from './keys.ts';
@@ -87,8 +90,13 @@ export const projectOf = (key: string) => key.split('-')[0]!;
 
 // ---- fingerprint ----
 
-/** The five fingerprinted columns, as text, exactly as they appear in the CSV. */
-export interface FpRow { key: string; verdict: string; credited: string; recordedVote: string; completedDate: string }
+/** The fingerprinted columns, as text, exactly as they appear in the CSV: five in v2, thirteen in v3 (D9). */
+export interface FpRow {
+  key: string; verdict: string; credited: string; recordedVote: string; completedDate: string;
+  /** v3 (D9, P0 10 + P0 9). Absent on rows frozen by D7/D8. */
+  creditedAccountId?: string; approverDecisions?: string; transitionId?: string; stepId?: string;
+  disposition?: string; dispositionReason?: string; dispositionByAccountId?: string; dispositionAt?: string;
+}
 
 /** Key order that does not depend on locale: project code points, then the number. */
 export function compareKeys(a: string, b: string): number {
@@ -100,33 +108,61 @@ export function compareKeys(a: string, b: string): number {
 }
 
 /** D8 (P0 7): the header the fingerprint covers. Every value is a string; an empty value is "" (never null). */
-export interface FpHeader { periodFrom: string; periodTo: string; jql: string; requestTypeIds: string; count: string; truncated: 'true' | 'false'; complete: 'true' | 'false' }
-export const FP_VERSION = 'ghost-approval-freeze-v2';
+export interface FpHeader {
+  periodFrom: string; periodTo: string; jql: string; requestTypeIds: string; count: string; truncated: 'true' | 'false'; complete: 'true' | 'false';
+  /** v3 (D9): the account id that froze the population and the freeze time. Present = a v3 header. */
+  frozenBy?: string; frozenAt?: string;
+}
+export const FP_V2 = 'ghost-approval-freeze-v2';
+export const FP_V3 = 'ghost-approval-freeze-v3';
+/** The version new freezes are made with. */
+export const FP_VERSION = FP_V3;
+export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3;
+const isV3 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined;
+/** How many leading CSV columns a row's fingerprint line holds. */
+export const FP_COLUMNS = { v2: 5, v3: 13 } as const;
 
 /** One line of the canonical text: a JSON array of strings, compact (no spaces), non-ASCII left as UTF-8, "" for empty. */
 export const fpLine = (cells: string[]): string => JSON.stringify(cells.map((c) => (c === null || c === undefined ? '' : String(c))));
-export const headerLine = (h: FpHeader): string => fpLine([FP_VERSION, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
-export const rowLine = (r: FpRow): string => fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
+export const headerLine = (h: FpHeader): string => isV3(h)
+  ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy!, h.frozenAt ?? ''])
+  : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
+/** v3 = the first 13 CSV columns, in CSV order; otherwise the D8 five. */
+export const rowLine = (r: FpRow, v3 = false): string => v3
+  ? fpLine([r.key, r.verdict, r.credited, r.creditedAccountId ?? '', r.recordedVote, r.completedDate, r.approverDecisions ?? '', r.transitionId ?? '', r.stepId ?? '',
+    r.disposition ?? '', r.dispositionReason ?? '', r.dispositionByAccountId ?? '', r.dispositionAt ?? ''])
+  : fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
 
-export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+/** D8 freezes carry this text in their own stored `method`; kept for the tests and the README. */
+export const FINGERPRINT_METHOD_V2 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
   + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v2", period_from, period_to, jql, request_type_ids, count, truncated, complete]. '
   + 'Then one line per row, sorted by key (project in code-point order, then the number), each the array [key, verdict, credited, recorded_vote, approval_completed] taken from those CSV columns. '
   + 'Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example —) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). '
   + "Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. "
   + 'In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).';
 
+export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+  + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. '
+  + 'Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: '
+  + '[key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. '
+  + 'Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example —) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). '
+  + "Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. "
+  + 'In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).';
+
 export function canonical(rows: FpRow[], header?: FpHeader): string {
-  const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map(rowLine);
+  const v3 = isV3(header);
+  const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => rowLine(r, v3));
   return (header ? [headerLine(header), ...body] : body).join('\n');
 }
 
-/** header given = v2 (D8); without it, the D7 rows-only form (kept so freezes made before D8 still verify). */
+/** A header with frozenBy = v3 (D9, 13 columns per row); a header without = v2 (D8, 5 columns); no header = the D7
+ *  rows-only form. Older freezes still verify by the form they were made with. */
 export function fingerprint(rows: FpRow[], header?: FpHeader): string {
   return createHash('sha256').update(canonical(rows, header), 'utf8').digest('hex');
 }
 
-/** The worked example printed in the CSV header, the frozen view and the README. A test recomputes it. */
-export const WORKED_EXAMPLE = {
+/** The D8 (v2) worked example: still printed in the CSV of a freeze made by build 0.8.0-d8. A test recomputes it. */
+export const WORKED_EXAMPLE_V2 = {
   header: { periodFrom: '2026-10-01', periodTo: '2026-12-31', jql: 'issuetype in (10009) ORDER BY key ASC', requestTypeIds: '108', count: '2', truncated: 'false', complete: 'true' } as FpHeader,
   rows: [
     { key: 'CHG-9', verdict: 'NO_APPROVAL_RECORD', credited: '—', recordedVote: '—', completedDate: '' },
@@ -134,9 +170,27 @@ export const WORKED_EXAMPLE = {
   ] as FpRow[],
   sha256: '',
 };
+WORKED_EXAMPLE_V2.sha256 = fingerprint(WORKED_EXAMPLE_V2.rows, WORKED_EXAMPLE_V2.header);
+
+/** The worked example printed in the CSV header, the frozen view and the README (v3, D9). A test recomputes it. The
+ *  account ids are made up. */
+export const WORKED_EXAMPLE = {
+  header: { ...WORKED_EXAMPLE_V2.header, frozenBy: '712020:00000000-0000-4000-8000-0000000000a1', frozenAt: '2027-01-04T10:00:00.000Z' } as FpHeader,
+  rows: [
+    { key: 'CHG-9', verdict: 'NO_APPROVAL_RECORD', credited: '—', creditedAccountId: '', recordedVote: '—', completedDate: '', approverDecisions: '', transitionId: '', stepId: '',
+      disposition: '', dispositionReason: '', dispositionByAccountId: '', dispositionAt: '' },
+    { key: 'CHG-10', verdict: 'GHOST', credited: 'Lee Müller', creditedAccountId: '712020:00000000-0000-4000-8000-0000000001ee', recordedVote: 'pending (approval-time snapshot)', completedDate: '2026-11-03T09:15:00.000Z',
+      approverDecisions: 'step 7 approved: 712020:00000000-0000-4000-8000-0000000001ee=pending@snapshot 2026-11-03T09:15:01.000Z', transitionId: '10457', stepId: '7',
+      disposition: 'exception', dispositionReason: 'Rule “CAB auto-approve” ran as Lee; no CAB minute.', dispositionByAccountId: '712020:00000000-0000-4000-8000-0000000000c3', dispositionAt: '2026-11-04T08:00:00.000Z' },
+  ] as FpRow[],
+  sha256: '',
+};
 WORKED_EXAMPLE.sha256 = fingerprint(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
-export const WORKED_EXAMPLE_TEXT = (): string => `Example: the 2 rows CHG-10 (GHOST, "Lee Müller", pending, dated) and CHG-9 (NO_APPROVAL_RECORD, "—", "—", no date) under the header ${headerLine(WORKED_EXAMPLE.header)} give the 3 lines `
-  + `${canonical(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header).split('\n').join(' | ')} (CHG-9 sorts before CHG-10) and the SHA-256 ${WORKED_EXAMPLE.sha256}.`;
+export const WORKED_EXAMPLE_TEXT = (version: string = FP_V3): string => {
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : WORKED_EXAMPLE;
+  return `Example: the 2 rows CHG-10 (GHOST, "Lee Müller", pending, dated${version === FP_V2 ? '' : ', disposition exception'}) and CHG-9 (NO_APPROVAL_RECORD, "—", "—", no date${version === FP_V2 ? '' : ', no disposition'}) under the header ${headerLine(ex.header)} give the 3 lines `
+    + `${canonical(ex.rows, ex.header).split('\n').join(' | ')} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
+};
 
 // ---- coverage (D8, P0 8) ----
 
@@ -193,10 +247,15 @@ export interface FrozenRow extends FpRow {
   requestType: string; created: string; periodBasis: PeriodBasis; sentence: string;
   /** "Was this you?" outcome at freeze time: confirmed (self-attested) / disputed / rule, or ''. */
   answer: string; exceptionKey: string;
+  /** D9, not fingerprinted (for reading): approver names, who set the disposition by name, and the credited person's
+   *  own answer to "How did you approve?" (self-attested). */
+  approverNames?: string; dispositionBy?: string; howApproved?: string;
 }
 
 export interface FreezeMeta {
   id: string; frozenAt: string; frozenBy: string; build: string;
+  /** D9 (P0 10): display name of the account in frozenBy, when the app holds one ('' = none on record). */
+  frozenByName?: string;
   period: { from: string; to: string; label: string } | null;
   basis: string;
   jql: string; population: string;
@@ -217,17 +276,18 @@ export interface FreezeMeta {
   readFrom?: string;
 }
 
-/** The fingerprinted header of a v2 freeze (D8). */
-export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'>): FpHeader {
+/** The fingerprinted header of a v2 (D8) or v3 (D9) freeze; v3 adds who froze it and when. */
+export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'> & Partial<Pick<FreezeMeta, 'fpVersion' | 'frozenBy' | 'frozenAt'>>): FpHeader {
   return {
     periodFrom: m.period?.from ?? '', periodTo: m.period?.to ?? '', jql: m.jql, requestTypeIds: (m.requestTypeIds ?? []).join(','),
     count: String(m.count), truncated: m.truncated ? 'true' : 'false', complete: m.complete ? 'true' : 'false',
+    ...(m.fpVersion === FP_V3 ? { frozenBy: m.frozenBy ?? '', frozenAt: m.frozenAt ?? '' } : {}),
   };
 }
 
 /** Recompute a stored freeze's fingerprint from its rows, the way its own method says (v2 with header, D7 rows only). */
 export function fingerprintOf(m: FreezeMeta, rows: FpRow[]): string {
-  return m.fpVersion === FP_VERSION ? fingerprint(rows, fpHeaderOf(m)) : fingerprint(rows);
+  return hasHeaderLine(m.fpVersion) ? fingerprint(rows, fpHeaderOf(m)) : fingerprint(rows);
 }
 
 export const CHUNK = 400;
@@ -247,17 +307,21 @@ export async function loadFrozenRows(deps: Deps, meta: FreezeMeta): Promise<Froz
 
 export interface DiffItem { key: string; kind: 'added' | 'removed' | 'changed'; changes: { field: string; from: string; to: string }[] }
 
-const FIELDS: (keyof FpRow)[] = ['verdict', 'credited', 'recordedVote', 'completedDate'];
-const FIELD_WORDS: Record<string, string> = { verdict: 'verdict', credited: 'Jira credits', recordedVote: 'vote recorded', completedDate: 'approval completed' };
+const FIELDS_V2: (keyof FpRow)[] = ['verdict', 'credited', 'recordedVote', 'completedDate'];
+/** D9: a v3 freeze also shows a disposition recorded or changed after the freeze, and a vote that arrived later. */
+const FIELDS_V3: (keyof FpRow)[] = [...FIELDS_V2, 'creditedAccountId', 'approverDecisions', 'disposition', 'dispositionReason'];
+const FIELD_WORDS: Record<string, string> = { verdict: 'verdict', credited: 'Jira credits', recordedVote: 'vote recorded', completedDate: 'approval completed',
+  creditedAccountId: 'credited account id', approverDecisions: 'approver decisions', disposition: 'disposition', dispositionReason: 'disposition reason' };
 
 /** Frozen rows vs the same period on the latest scan. Every changed row is counted; the list is capped. */
-export function diffRows(frozen: FpRow[], now: FpRow[], cap = 50): { changed: number; items: DiffItem[] } {
+export function diffRows(frozen: FpRow[], now: FpRow[], cap = 50, v3 = false): { changed: number; items: DiffItem[] } {
+  const FIELDS = v3 ? FIELDS_V3 : FIELDS_V2;
   const a = new Map(frozen.map((r) => [r.key, r])), b = new Map(now.map((r) => [r.key, r]));
   const items: DiffItem[] = [];
   for (const [k, r] of a) {
     const n = b.get(k);
     if (!n) { items.push({ key: k, kind: 'removed', changes: [] }); continue; }
-    const changes = FIELDS.filter((f) => r[f] !== n[f]).map((f) => ({ field: FIELD_WORDS[f]!, from: r[f], to: n[f] }));
+    const changes = FIELDS.filter((f) => (r[f] ?? '') !== (n[f] ?? '')).map((f) => ({ field: FIELD_WORDS[f]!, from: r[f] ?? '', to: n[f] ?? '' }));
     if (changes.length) items.push({ key: k, kind: 'changed', changes });
   }
   for (const k of b.keys()) if (!a.has(k)) items.push({ key: k, kind: 'added', changes: [] });
@@ -275,7 +339,9 @@ export function csvCell(v: unknown): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export const CSV_COLUMNS: { head: string; get: (r: FrozenRow) => string }[] = [
+type Col = { head: string; get: (r: FrozenRow) => string };
+/** D8 files (v2 freezes): the first 5 columns are the fingerprinted ones. */
+export const CSV_COLUMNS_V2: Col[] = [
   { head: 'key', get: (r) => r.key },
   { head: 'verdict', get: (r) => r.verdict },
   { head: 'credited', get: (r) => r.credited },
@@ -288,32 +354,69 @@ export const CSV_COLUMNS: { head: string; get: (r: FrozenRow) => string }[] = [
   { head: 'exception', get: (r) => r.exceptionKey },
   { head: 'sentence', get: (r) => r.sentence },
 ];
+/** D9 files (v3 freezes): the first 13 columns are the fingerprinted ones, in the order the method lists them. */
+export const CSV_COLUMNS: Col[] = [
+  { head: 'key', get: (r) => r.key },
+  { head: 'verdict', get: (r) => r.verdict },
+  { head: 'credited', get: (r) => r.credited },
+  { head: 'credited_account_id', get: (r) => r.creditedAccountId ?? '' },
+  { head: 'recorded_vote', get: (r) => r.recordedVote },
+  { head: 'approval_completed', get: (r) => r.completedDate },
+  { head: 'approver_decisions', get: (r) => r.approverDecisions ?? '' },
+  { head: 'approval_transition_id', get: (r) => r.transitionId ?? '' },
+  { head: 'approval_step_id', get: (r) => r.stepId ?? '' },
+  { head: 'disposition', get: (r) => r.disposition ?? '' },
+  { head: 'disposition_reason', get: (r) => r.dispositionReason ?? '' },
+  { head: 'disposition_by_account_id', get: (r) => r.dispositionByAccountId ?? '' },
+  { head: 'disposition_at', get: (r) => r.dispositionAt ?? '' },
+  { head: 'disposition_by', get: (r) => r.dispositionBy ?? '' },
+  { head: 'approver_names', get: (r) => r.approverNames ?? '' },
+  { head: 'created', get: (r) => r.created },
+  { head: 'period_basis', get: (r) => r.periodBasis },
+  { head: 'request_type', get: (r) => r.requestType },
+  { head: 'was_this_you_self_attested', get: (r) => r.answer },
+  { head: 'how_approved_self_attested', get: (r) => r.howApproved ?? '' },
+  { head: 'exception', get: (r) => r.exceptionKey },
+  { head: 'sentence', get: (r) => r.sentence },
+];
+
+export const COLUMN_NOTES = [
+  'identity: credited_account_id is the Atlassian account id of the History author Jira credits; approval_transition_id is the id of that History (changelog) entry; approval_step_id is the id of the approval step in the approvals record. Re-perform a row from Jira with GET /rest/api/3/issue/{key}/changelog and GET /rest/servicedeskapi/request/{key}/approval',
+  'approver_decisions: per approval step, "step <id> <final decision>: <account id>=<decision>; …", steps joined by " | ". No mark = read from the approvals record at scan time; Jira records no time per approver there (approval_completed is when the step was decided). "@snapshot <time>" = read from the copy taken at the approval moment, with that moment. On a group step read later by the app, Jira lists only approvers who decided, so a pending approver appears only with @snapshot. approver_names repeats the cell with display names and is not fingerprinted',
+  'disposition: set by a Jira admin or a change manager in the app (exception / control documented / standard change (pre-approved)), with a reason, the account id that set it and the time; empty = none recorded when the population was frozen. disposition_by is the display name and is not fingerprinted',
+  "self_attested: was_this_you_self_attested and how_approved_self_attested are the credited person's own statements after the fact. They are not approval evidence and are not fingerprinted",
+];
 
 export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): string {
-  const v2 = meta.fpVersion === FP_VERSION;
+  const hl = hasHeaderLine(meta.fpVersion);
+  const v3 = meta.fpVersion === FP_V3;
+  const cols = v3 ? CSV_COLUMNS : CSV_COLUMNS_V2;
+  const who = v3 ? `${meta.frozenByName ? `${meta.frozenByName} (account id ${meta.frozenBy})` : `account id ${meta.frozenBy} (no display name on record)`}` : meta.frozenBy;
   const head = [
     `# Ghost Approval frozen population ${meta.id}`,
     `# fingerprint_sha256: ${meta.fingerprint}`,
     `# fingerprint_method: ${meta.method}`,
-    ...(v2 ? [`# fingerprint_header_line: ${meta.headerLine ?? headerLine(fpHeaderOf(meta))}`, `# fingerprint_example: ${WORKED_EXAMPLE_TEXT()}`] : []),
+    ...(hl ? [`# fingerprint_header_line: ${meta.headerLine ?? headerLine(fpHeaderOf(meta))}`, `# fingerprint_example: ${WORKED_EXAMPLE_TEXT(meta.fpVersion)}`] : []),
     "# spreadsheet safety: a cell that starts with = + - @ tab CR or ' carries one extra leading ' in this file; remove that one character before recomputing",
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : 'all dates'}`,
     `# period_basis: ${meta.basis}`,
-    `# rows: ${meta.count}${meta.truncated ? ` · truncated: the scan stopped at ${meta.maxIssues} changes` : ' · not truncated'}${v2 ? ` · ${meta.complete ? 'complete' : 'INCOMPLETE'}: ${meta.coverage ?? ''}` : ''}`,
+    `# rows: ${meta.count}${meta.truncated ? ` · truncated: the scan stopped at ${meta.maxIssues} changes` : ' · not truncated'}${hl ? ` · ${meta.complete ? 'complete' : 'INCOMPLETE'}: ${meta.coverage ?? ''}` : ''}`,
     `# population: ${meta.population}`,
-    ...(v2 ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(',') || 'none (issue types only)'}`] : []),
+    ...(hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(',') || 'none (issue types only)'}`] : []),
     `# jql: ${meta.jql}`,
-    ...(v2 ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ''}`] : []),
-    `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} · frozen ${meta.frozenAt} by ${meta.frozenBy} · build ${meta.build}`,
+    ...(hl ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ''}`] : []),
+    ...(v3 ? [`# frozen_by: ${who}`, `# frozen_at: ${meta.frozenAt}`, ...COLUMN_NOTES.map((n) => `# ${n}`)] : []),
+    `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} · frozen ${meta.frozenAt} by ${v3 ? `account id ${meta.frozenBy}` : meta.frozenBy} · build ${meta.build}`,
     ...(withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population, so it will not match this file until they are back`] : []),
-    ...(v2 ? RECOMPUTE_PY.map((l) => `# py| ${l}`) : []),
+    ...(hl ? recomputePy(v3 ? FP_COLUMNS.v3 : FP_COLUMNS.v2).map((l) => `# py| ${l}`) : []),
   ].map((l) => l.replace(/[\r\n]+/g, ' '));
-  const lines = [CSV_COLUMNS.map((c) => c.head).join(','), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => CSV_COLUMNS.map((c) => csvCell(c.get(r))).join(','))];
+  const lines = [cols.map((c) => c.head).join(','), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => cols.map((c) => csvCell(c.get(r))).join(','))];
   return [...head, ...lines].join('\r\n') + '\r\n';
 }
 
-/** Ten lines of Python 3 (standard library) that recompute the fingerprint from this file alone; printed in the CSV. */
-export const RECOMPUTE_PY = [
+/** Nine lines of Python 3 (standard library) that recompute the fingerprint from this file alone; printed in the CSV.
+ *  n = how many leading columns a row line holds (13 for v3 files, 5 for D8 files). */
+export const recomputePy = (n: number): string[] => [
   'import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>',
   "text = open(sys.argv[1], encoding='utf-8', newline='').read()",
   "head = [l for l in text.split('\\r\\n') if l.startswith('# ')]",
@@ -321,9 +424,10 @@ export const RECOMPUTE_PY = [
   "body = '\\r\\n'.join(l for l in text.split('\\r\\n') if not l.startswith('#'))",
   'rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file',
   "u = lambda c: c[1:] if c.startswith(\"'\") else c  # undo the spreadsheet guard",
-  "lines = [line1] + [json.dumps([u(c) for c in r[:5]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]",
+  `lines = [line1] + [json.dumps([u(c) for c in r[:${n}]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]`,
   "print(hashlib.sha256('\\n'.join(lines).encode('utf-8')).hexdigest())",
 ];
+export const RECOMPUTE_PY = recomputePy(FP_COLUMNS.v3);
 
 /** The population rule in plain words: which request types are in, what was left out, what the admin narrowed. */
 export function populationWords(cfg: ScanConfig, catalog: Catalog | undefined, last: Health['lastScan'] | undefined): string {

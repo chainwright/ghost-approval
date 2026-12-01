@@ -18,6 +18,22 @@ export const ANSWERS: Record<Answer, { label: string; said: string; status: 'rat
 };
 export const EXCEPTION_LABEL = 'ghost-approval-exception';
 
+// D9 (build-r2 P0 9): after "Yes" or "I set up this rule" the credited person is asked one more thing, "How did you
+// approve?": one short choice plus a line in their own words. It is kept as self-attested, never as approval evidence.
+export type HowChoice = 'meeting' | 'message' | 'verbal' | 'rule' | 'other';
+export const HOW_QUESTION = 'How did you approve?';
+export const HOW_CHOICES: Record<HowChoice, string> = {
+  meeting: 'In a CAB or change meeting',
+  message: 'In chat or email',
+  verbal: 'In person or on a call',
+  rule: 'The rule itself is the approval',
+  other: 'Another way',
+};
+export const HOW_TEXT_MAX = 300;
+/** What the credited person and the change manager read once an answer leaves no exception item behind it. */
+export const NEXT_STEP_MANAGER = 'Next step, for the change manager: record a disposition for this change on the Ghost Approval page (exception, control documented, or standard change).';
+export const SELF_ATTESTED = 'Self-attested: the credited person\'s own statement after the fact, not approval evidence.';
+
 type Step = 'done' | 'failed' | 'not_configured' | 'not_needed';
 export interface StoredAnswer {
   key: string;
@@ -30,6 +46,8 @@ export interface StoredAnswer {
   verdict: string;
   comment: { step: Step; id?: string };
   exception: { step: Step; key?: string; linked?: boolean };
+  /** D9: the answer to "How did you approve?" (only after yes / rule). Self-attested. */
+  how?: { choice: HowChoice; text: string; at: string; comment: { step: Step; id?: string } };
   updatedAt: string;
 }
 
@@ -41,12 +59,18 @@ export type AnswerResult =
 export interface PublicAnswer {
   answer: Answer; status: 'ratified' | 'disputed' | 'rule'; by: string; at: string; note: string;
   exceptionKey: string | null; commentWritten: boolean; complete: boolean;
+  /** D9: "How did you approve?" — the choice in words, the person's own line, when; null = not answered (or not asked). */
+  how: { choice: HowChoice; label: string; text: string; at: string; commentWritten: boolean } | null;
+  /** D9: true when the follow-up applies (yes / rule) and has no answer yet. */
+  howOpen: boolean;
 }
 
 export function toPublic(a: StoredAnswer): PublicAnswer {
   return {
     answer: a.answer, status: ANSWERS[a.answer].status, by: a.by.displayName || 'the credited person', at: a.at, note: a.note,
     exceptionKey: a.exception.key ?? null, commentWritten: a.comment.step === 'done', complete: isComplete(a),
+    how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === 'done' } : null,
+    howOpen: a.answer !== 'no' && !a.how,
   };
 }
 
@@ -69,6 +93,19 @@ export function checkAnswer(row: StoredRow | undefined, viewer: AnswerViewer, an
 }
 
 const marker = (a: StoredAnswer) => `ghost-approval:${a.key}:${a.transitionId}`;
+const howMarker = (a: StoredAnswer) => `${marker(a)}:how`;
+
+export function howCommentText(a: StoredAnswer): string[] {
+  const who = a.by.displayName || 'The credited person';
+  const h = a.how!;
+  return [
+    `Ghost Approval: after answering "${ANSWERS[a.answer].said}", ${who} was asked "${HOW_QUESTION}".`,
+    `Answer: "${HOW_CHOICES[h.choice]}", ${utc(h.at)}.`,
+    h.text ? `In ${who}'s words: "${h.text}"` : '',
+    `Self-attested: ${who}'s own statement after the fact, not approval evidence. ${NEXT_STEP_MANAGER}`,
+    `Approval transition ${a.transitionId}. [${howMarker(a)}]`,
+  ];
+}
 
 function adf(paragraphs: string[]) {
   return { type: 'doc', version: 1, content: paragraphs.filter(Boolean).map((t) => ({ type: 'paragraph', content: [{ type: 'text', text: t }] })) };
@@ -95,18 +132,24 @@ async function call(deps: Deps, method: 'GET' | 'POST', path: string, body?: unk
 
 /** Internal comment (JSM: sd.public.comment internal=true). Looks for its own marker first. */
 async function writeComment(deps: Deps, a: StoredAnswer): Promise<void> {
-  const m = marker(a);
-  const existing = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment?orderBy=-created&maxResults=100`);
+  a.comment = await postInternal(deps, a.key, `${marker(a)}]`, commentText(a));
+}
+
+/** One internal comment, found again by its marker (closing bracket included, so the answer's marker never matches the
+ *  follow-up's longer one). */
+async function postInternal(deps: Deps, key: string, m: string, paragraphs: string[]): Promise<{ step: Step; id?: string }> {
+  const existing = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=100`);
   if (existing.status === 200) {
     const found = (existing.body?.comments ?? []).find((c: any) => JSON.stringify(c?.body ?? '').includes(m));
-    if (found) { a.comment = { step: 'done', id: String(found.id) }; return; }
+    if (found) return { step: 'done', id: String(found.id) };
   }
-  const r = await call(deps, 'POST', `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment`, {
-    body: adf(commentText(a)),
+  const r = await call(deps, 'POST', `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
+    body: adf(paragraphs),
     properties: [{ key: 'sd.public.comment', value: { internal: true } }],
   });
-  if (r.status === 201 || r.status === 200) a.comment = { step: 'done', id: String(r.body?.id ?? '') };
-  else { a.comment = { step: 'failed' }; deps.log('loop: comment not written', { key: a.key, status: r.status }); }
+  if (r.status === 201 || r.status === 200) return { step: 'done', id: String(r.body?.id ?? '') };
+  deps.log('loop: comment not written', { key, status: r.status });
+  return { step: 'failed' };
 }
 
 export function exceptionSummary(a: StoredAnswer): string {
@@ -186,7 +229,10 @@ export async function answerGhost(deps: Deps, viewer: AnswerViewer, issueKey: un
     await deps.store.set(K.answer(key), a);
     const pub = toPublic(a);
     if (isComplete(a)) {
-      return { ok: true, answer: pub, sentence: a.answer === 'no' ? `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.` : 'Recorded. An internal comment on this change records your answer and its time.', action: '' };
+      // D9 (P0 9): "Yes" and "I set up this rule" used to end here with nothing for the change manager to do.
+      return a.answer === 'no'
+        ? { ok: true, answer: pub, sentence: `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.`, action: '' }
+        : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ''}${NEXT_STEP_MANAGER}` };
     }
     if (a.answer === 'no' && a.exception.step === 'not_configured') {
       return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === 'done' ? ' and written to the change as an internal comment' : ''}. No exception project is set, so no exception item was opened.`, action: 'Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again.' };
@@ -195,6 +241,41 @@ export async function answerGhost(deps: Deps, viewer: AnswerViewer, issueKey: un
   } finally {
     await deps.store.del(K.answerLock(key));
   }
+}
+
+/**
+ * D9 (P0 9): the follow-up "How did you approve?" for a credited person who answered "Yes" or "I set up this rule".
+ * One choice plus an optional line (required for "Another way"). Stored first, then written to the change as a second
+ * internal comment that says it is self-attested. The first answer is the record; the same answer again only retries
+ * the comment.
+ */
+export async function answerHow(deps: Deps, viewer: AnswerViewer, issueKey: unknown, choice: unknown, text: unknown): Promise<AnswerResult> {
+  const key = String(issueKey ?? '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: 'No work item in view.', action: 'Open the change and answer from its panel.' };
+  const row = await deps.store.get<StoredRow>(K.row(key));
+  const a = await deps.store.get<StoredAnswer>(K.answer(key));
+  if (!row || !viewer.accountId || !row.credited || row.credited.accountId !== viewer.accountId) return { ok: false, sentence: 'Only the person Jira credits with this approval can answer.', action: 'Ask that person to open this change.' };
+  if (!a || a.transitionId !== (row.evidence.approvalTransitionId ?? 'unknown')) return { ok: false, sentence: 'Answer "Was this you?" first.', action: 'Pick Yes, No, or "I set up this rule".' };
+  if (a.answer === 'no') return { ok: false, sentence: 'You answered that this was not you, so there is nothing to describe.', action: 'No action needed.', answer: toPublic(a) };
+  if (typeof choice !== 'string' || !Object.prototype.hasOwnProperty.call(HOW_CHOICES, choice)) return { ok: false, sentence: 'Choose one of the answers.', action: 'Pick how you approved, then send.', answer: toPublic(a) };
+  // eslint-disable-next-line no-control-regex
+  const words = String(text ?? '').replace(/[\u0000-\u001F\u007F]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (words.length > HOW_TEXT_MAX) return { ok: false, sentence: `That line is longer than ${HOW_TEXT_MAX} characters.`, action: 'Shorten it and send again.', answer: toPublic(a) };
+  if (choice === 'other' && !words) return { ok: false, sentence: 'Say in a few words how you approved.', action: 'Write one line, then send.', answer: toPublic(a) };
+  if (a.how && (a.how.choice !== choice || a.how.text !== words)) {
+    return { ok: false, sentence: `You already answered "${HOW_CHOICES[a.how.choice]}" on ${utc(a.how.at)}. That answer is on the record.`, action: 'If it was wrong, add a comment on this change explaining why.', answer: toPublic(a) };
+  }
+  if (!a.how) {
+    a.how = { choice: choice as HowChoice, text: words, at: new Date(deps.now()).toISOString(), comment: { step: 'failed' } };
+    await deps.store.set(K.answer(key), a); // on record before the Jira write
+  }
+  if (a.how.comment.step !== 'done') a.how.comment = await postInternal(deps, a.key, `${howMarker(a)}]`, howCommentText(a));
+  a.updatedAt = new Date(deps.now()).toISOString();
+  await deps.store.set(K.answer(key), a);
+  const pub = toPublic(a);
+  return a.how.comment.step === 'done'
+    ? { ok: true, answer: pub, sentence: 'Recorded as your own statement (self-attested), and added to this change as an internal comment. It is not approval evidence.', action: NEXT_STEP_MANAGER }
+    : { ok: true, answer: pub, sentence: 'Your answer is recorded, but Jira did not accept the internal comment yet.', action: 'Send the same answer again in a minute; nothing is written twice.' };
 }
 
 /** Answers for these rows, only where the answer is about the row's current approval transition. */

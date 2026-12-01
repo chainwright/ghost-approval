@@ -137,6 +137,13 @@ var K = {
   answerPrefix: "ans:",
   row: (key) => `row:${key}`,
   rowPrefix: "row:",
+  managers: "cfg:managers",
+  // D9: { accountIds: string[] } change managers who may record dispositions (admin-set)
+  people: "people",
+  // D9: { names: { [accountId]: displayName } } names looked up for "frozen by" / "disposition by"
+  disp: (key) => `disp:${key}`,
+  // D9: change-manager disposition of an exception row
+  dispPrefix: "disp:",
   freezeIndex: "frz-index",
   // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
   freezeChunk: (id, i) => `frz:${id}:${i}`
@@ -641,7 +648,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.8.0-d8";
+var APP_BUILD = "0.9.0-d9";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -764,7 +771,16 @@ function validateSettings(input, catalog, exceptionTypes) {
     viewers = [...new Set(v.filter((x) => ACCOUNT_ID.test(x)))];
     if (viewers.length > 200) errors.push({ field: "viewers", sentence: "The viewer list holds at most 200 accounts." });
   }
-  return errors.length ? { ok: false, errors } : { ok: true, value: { periodDays, changeRequestTypes, standardRequestTypes, exception, viewers } };
+  const cm = strList(input.changeManagers);
+  let changeManagers = [];
+  if (cm === null) errors.push({ field: "changeManagers", sentence: "The change-manager list must be a list of Atlassian account ids." });
+  else {
+    const bad = cm.filter((x) => !ACCOUNT_ID.test(x));
+    if (bad.length) errors.push({ field: "changeManagers", sentence: `${bad.length} entr${bad.length === 1 ? "y is" : "ies are"} not an Atlassian account id. An id looks like 712020:0e31ef96-\u2026; copy it from the person's profile URL.` });
+    changeManagers = [...new Set(cm.filter((x) => ACCOUNT_ID.test(x)))];
+    if (changeManagers.length > 50) errors.push({ field: "changeManagers", sentence: "The change-manager list holds at most 50 accounts." });
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, value: { periodDays, changeRequestTypes, standardRequestTypes, exception, viewers, changeManagers } };
 }
 async function exceptionTypesFor(deps, projectKey) {
   if (!PROJECT_KEY.test(projectKey)) return null;
@@ -798,7 +814,8 @@ async function getSettings(deps, v) {
     standardRequestTypes: cfg.standardRequestTypes ?? [],
     exception: cfg.exception ?? null,
     exceptionTypes,
-    viewers
+    viewers,
+    changeManagers: (await deps.store.get(K.managers))?.accountIds ?? []
   };
 }
 async function saveSettings(deps, v, input) {
@@ -821,6 +838,7 @@ async function saveSettings(deps, v, input) {
   delete next.issueTypeIds;
   await deps.store.set(K.config, next);
   await deps.store.set(K.viewers, { accountIds: res.value.viewers });
+  if (input.changeManagers !== void 0) await deps.store.set(K.managers, { accountIds: res.value.changeManagers });
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true,
@@ -832,6 +850,30 @@ async function saveSettings(deps, v, input) {
 
 // src/scan.ts
 var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
+var MAX_STEPS = 10;
+var MAX_VOTES = 50;
+function approverVotes(approvals, snapshot) {
+  const out = /* @__PURE__ */ new Map();
+  if (approvals && approvals.kind === "ok") {
+    for (const s of approvals.steps.slice(0, MAX_STEPS)) {
+      out.set(s.id, { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: s.approvers.slice(0, MAX_VOTES).map((a) => ({
+        accountId: a.approver.accountId,
+        ...a.approver.displayName ? { displayName: a.approver.displayName } : {},
+        decision: a.approverDecision,
+        source: "reread"
+      })) });
+    }
+  }
+  for (const s of (snapshot?.steps ?? []).slice(0, MAX_STEPS)) {
+    const cur = out.get(s.id) ?? { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: [] };
+    for (const a of s.approvers.slice(0, MAX_VOTES)) {
+      if (cur.votes.some((v) => v.accountId === a.approver.accountId) || cur.votes.length >= MAX_VOTES) continue;
+      cur.votes.push({ accountId: a.approver.accountId, ...a.approver.displayName ? { displayName: a.approver.displayName } : {}, decision: a.approverDecision, source: "snapshot", at: snapshot.at });
+    }
+    out.set(s.id, cur);
+  }
+  return [...out.values()].filter((s) => s.stepId);
+}
 var SEARCH_FIELDS = (f) => ["summary", "created", "updated", "status", "reporter", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
 var LEASE_MS = 6e4;
 var RESCAN_AFTER_MS = 55 * 6e4;
@@ -949,6 +991,8 @@ async function classifyKey(deps, entry, cfg, scanId) {
     if (done) stored.completedAt = done;
   }
   if (created) stored.createdAt = created;
+  const votes = approverVotes(approvals, snapshot);
+  if (votes.length) stored.approvers = votes;
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -1115,6 +1159,16 @@ var ANSWERS = {
   rule: { label: "I set up this rule", said: "I set up the rule that approved it", status: "rule" }
 };
 var EXCEPTION_LABEL = "ghost-approval-exception";
+var HOW_QUESTION = "How did you approve?";
+var HOW_CHOICES = {
+  meeting: "In a CAB or change meeting",
+  message: "In chat or email",
+  verbal: "In person or on a call",
+  rule: "The rule itself is the approval",
+  other: "Another way"
+};
+var HOW_TEXT_MAX = 300;
+var NEXT_STEP_MANAGER = "Next step, for the change manager: record a disposition for this change on the Ghost Approval page (exception, control documented, or standard change).";
 function toPublic(a) {
   return {
     answer: a.answer,
@@ -1124,7 +1178,9 @@ function toPublic(a) {
     note: a.note,
     exceptionKey: a.exception.key ?? null,
     commentWritten: a.comment.step === "done",
-    complete: isComplete(a)
+    complete: isComplete(a),
+    how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === "done" } : null,
+    howOpen: a.answer !== "no" && !a.how
   };
 }
 var isComplete = (a) => a.comment.step === "done" && (a.answer !== "no" || a.exception.step === "done" && a.exception.linked === true);
@@ -1136,11 +1192,23 @@ function checkAnswer(row, viewer2, answer, note) {
   }
   if (answer !== "yes" && answer !== "no" && answer !== "rule") return { ok: false, sentence: "Choose one of the three answers.", action: 'Pick Yes, No, or "I set up this rule".' };
   const n = note === void 0 || note === null ? "" : String(note);
-  const clean = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
-  if (clean.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
-  return { ok: true, answer, note: clean };
+  const clean2 = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (clean2.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
+  return { ok: true, answer, note: clean2 };
 }
 var marker = (a) => `ghost-approval:${a.key}:${a.transitionId}`;
+var howMarker = (a) => `${marker(a)}:how`;
+function howCommentText(a) {
+  const who = a.by.displayName || "The credited person";
+  const h = a.how;
+  return [
+    `Ghost Approval: after answering "${ANSWERS[a.answer].said}", ${who} was asked "${HOW_QUESTION}".`,
+    `Answer: "${HOW_CHOICES[h.choice]}", ${utc(h.at)}.`,
+    h.text ? `In ${who}'s words: "${h.text}"` : "",
+    `Self-attested: ${who}'s own statement after the fact, not approval evidence. ${NEXT_STEP_MANAGER}`,
+    `Approval transition ${a.transitionId}. [${howMarker(a)}]`
+  ];
+}
 function adf(paragraphs) {
   return { type: "doc", version: 1, content: paragraphs.filter(Boolean).map((t) => ({ type: "paragraph", content: [{ type: "text", text: t }] })) };
 }
@@ -1166,24 +1234,21 @@ async function call3(deps, method, path, body) {
   return r;
 }
 async function writeComment(deps, a) {
-  const m = marker(a);
-  const existing = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment?orderBy=-created&maxResults=100`);
+  a.comment = await postInternal(deps, a.key, `${marker(a)}]`, commentText(a));
+}
+async function postInternal(deps, key, m, paragraphs) {
+  const existing = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=100`);
   if (existing.status === 200) {
     const found = (existing.body?.comments ?? []).find((c) => JSON.stringify(c?.body ?? "").includes(m));
-    if (found) {
-      a.comment = { step: "done", id: String(found.id) };
-      return;
-    }
+    if (found) return { step: "done", id: String(found.id) };
   }
-  const r = await call3(deps, "POST", `/rest/api/3/issue/${encodeURIComponent(a.key)}/comment`, {
-    body: adf(commentText(a)),
+  const r = await call3(deps, "POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
+    body: adf(paragraphs),
     properties: [{ key: "sd.public.comment", value: { internal: true } }]
   });
-  if (r.status === 201 || r.status === 200) a.comment = { step: "done", id: String(r.body?.id ?? "") };
-  else {
-    a.comment = { step: "failed" };
-    deps.log("loop: comment not written", { key: a.key, status: r.status });
-  }
+  if (r.status === 201 || r.status === 200) return { step: "done", id: String(r.body?.id ?? "") };
+  deps.log("loop: comment not written", { key, status: r.status });
+  return { step: "failed" };
 }
 function exceptionSummary(a) {
   return `Approval exception: ${a.key} credited to ${a.by.displayName || "a person"}, who says it was not them`;
@@ -1274,7 +1339,7 @@ async function answerGhost(deps, viewer2, issueKey, answer, note) {
     await deps.store.set(K.answer(key), a);
     const pub = toPublic(a);
     if (isComplete(a)) {
-      return { ok: true, answer: pub, sentence: a.answer === "no" ? `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.` : "Recorded. An internal comment on this change records your answer and its time.", action: "" };
+      return a.answer === "no" ? { ok: true, answer: pub, sentence: `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.`, action: "" } : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ""}${NEXT_STEP_MANAGER}` };
     }
     if (a.answer === "no" && a.exception.step === "not_configured") {
       return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception project is set, so no exception item was opened.`, action: "Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again." };
@@ -1283,6 +1348,31 @@ async function answerGhost(deps, viewer2, issueKey, answer, note) {
   } finally {
     await deps.store.del(K.answerLock(key));
   }
+}
+async function answerHow(deps, viewer2, issueKey, choice, text) {
+  const key = String(issueKey ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
+  const row = await deps.store.get(K.row(key));
+  const a = await deps.store.get(K.answer(key));
+  if (!row || !viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
+  if (!a || a.transitionId !== (row.evidence.approvalTransitionId ?? "unknown")) return { ok: false, sentence: 'Answer "Was this you?" first.', action: 'Pick Yes, No, or "I set up this rule".' };
+  if (a.answer === "no") return { ok: false, sentence: "You answered that this was not you, so there is nothing to describe.", action: "No action needed.", answer: toPublic(a) };
+  if (typeof choice !== "string" || !Object.prototype.hasOwnProperty.call(HOW_CHOICES, choice)) return { ok: false, sentence: "Choose one of the answers.", action: "Pick how you approved, then send.", answer: toPublic(a) };
+  const words = String(text ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+  if (words.length > HOW_TEXT_MAX) return { ok: false, sentence: `That line is longer than ${HOW_TEXT_MAX} characters.`, action: "Shorten it and send again.", answer: toPublic(a) };
+  if (choice === "other" && !words) return { ok: false, sentence: "Say in a few words how you approved.", action: "Write one line, then send.", answer: toPublic(a) };
+  if (a.how && (a.how.choice !== choice || a.how.text !== words)) {
+    return { ok: false, sentence: `You already answered "${HOW_CHOICES[a.how.choice]}" on ${utc(a.how.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
+  }
+  if (!a.how) {
+    a.how = { choice, text: words, at: new Date(deps.now()).toISOString(), comment: { step: "failed" } };
+    await deps.store.set(K.answer(key), a);
+  }
+  if (a.how.comment.step !== "done") a.how.comment = await postInternal(deps, a.key, `${howMarker(a)}]`, howCommentText(a));
+  a.updatedAt = new Date(deps.now()).toISOString();
+  await deps.store.set(K.answer(key), a);
+  const pub = toPublic(a);
+  return a.how.comment.step === "done" ? { ok: true, answer: pub, sentence: "Recorded as your own statement (self-attested), and added to this change as an internal comment. It is not approval evidence.", action: NEXT_STEP_MANAGER } : { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept the internal comment yet.", action: "Send the same answer again in a minute; nothing is written twice." };
 }
 async function answersFor(deps, rows) {
   const all = await deps.store.list(K.answerPrefix);
@@ -1361,19 +1451,39 @@ function compareKeys(a, b) {
   const na = ma ? Number(ma[2]) : 0, nb = mb ? Number(mb[2]) : 0;
   return na - nb || (a < b ? -1 : a > b ? 1 : 0);
 }
-var FP_VERSION = "ghost-approval-freeze-v2";
+var FP_V2 = "ghost-approval-freeze-v2";
+var FP_V3 = "ghost-approval-freeze-v3";
+var FP_VERSION = FP_V3;
+var hasHeaderLine = (v) => v === FP_V2 || v === FP_V3;
+var isV3 = (h) => !!h && h.frozenBy !== void 0;
+var FP_COLUMNS = { v2: 5, v3: 13 };
 var fpLine = (cells) => JSON.stringify(cells.map((c) => c === null || c === void 0 ? "" : String(c)));
-var headerLine = (h) => fpLine([FP_VERSION, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
-var rowLine = (r) => fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
-var FINGERPRINT_METHOD = `SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v2", period_from, period_to, jql, request_type_ids, count, truncated, complete]. Then one line per row, sorted by key (project in code-point order, then the number), each the array [key, verdict, credited, recorded_vote, approval_completed] taken from those CSV columns. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
+var headerLine = (h) => isV3(h) ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy, h.frozenAt ?? ""]) : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
+var rowLine = (r, v3 = false) => v3 ? fpLine([
+  r.key,
+  r.verdict,
+  r.credited,
+  r.creditedAccountId ?? "",
+  r.recordedVote,
+  r.completedDate,
+  r.approverDecisions ?? "",
+  r.transitionId ?? "",
+  r.stepId ?? "",
+  r.disposition ?? "",
+  r.dispositionReason ?? "",
+  r.dispositionByAccountId ?? "",
+  r.dispositionAt ?? ""
+]) : fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
+var FINGERPRINT_METHOD = `SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: [key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
 function canonical(rows, header) {
-  const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map(rowLine);
+  const v3 = isV3(header);
+  const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => rowLine(r, v3));
   return (header ? [headerLine(header), ...body] : body).join("\n");
 }
 function fingerprint(rows, header) {
   return (0, import_node_crypto.createHash)("sha256").update(canonical(rows, header), "utf8").digest("hex");
 }
-var WORKED_EXAMPLE = {
+var WORKED_EXAMPLE_V2 = {
   header: { periodFrom: "2026-10-01", periodTo: "2026-12-31", jql: "issuetype in (10009) ORDER BY key ASC", requestTypeIds: "108", count: "2", truncated: "false", complete: "true" },
   rows: [
     { key: "CHG-9", verdict: "NO_APPROVAL_RECORD", credited: "\u2014", recordedVote: "\u2014", completedDate: "" },
@@ -1381,8 +1491,48 @@ var WORKED_EXAMPLE = {
   ],
   sha256: ""
 };
+WORKED_EXAMPLE_V2.sha256 = fingerprint(WORKED_EXAMPLE_V2.rows, WORKED_EXAMPLE_V2.header);
+var WORKED_EXAMPLE = {
+  header: { ...WORKED_EXAMPLE_V2.header, frozenBy: "712020:00000000-0000-4000-8000-0000000000a1", frozenAt: "2027-01-04T10:00:00.000Z" },
+  rows: [
+    {
+      key: "CHG-9",
+      verdict: "NO_APPROVAL_RECORD",
+      credited: "\u2014",
+      creditedAccountId: "",
+      recordedVote: "\u2014",
+      completedDate: "",
+      approverDecisions: "",
+      transitionId: "",
+      stepId: "",
+      disposition: "",
+      dispositionReason: "",
+      dispositionByAccountId: "",
+      dispositionAt: ""
+    },
+    {
+      key: "CHG-10",
+      verdict: "GHOST",
+      credited: "Lee M\xFCller",
+      creditedAccountId: "712020:00000000-0000-4000-8000-0000000001ee",
+      recordedVote: "pending (approval-time snapshot)",
+      completedDate: "2026-11-03T09:15:00.000Z",
+      approverDecisions: "step 7 approved: 712020:00000000-0000-4000-8000-0000000001ee=pending@snapshot 2026-11-03T09:15:01.000Z",
+      transitionId: "10457",
+      stepId: "7",
+      disposition: "exception",
+      dispositionReason: "Rule \u201CCAB auto-approve\u201D ran as Lee; no CAB minute.",
+      dispositionByAccountId: "712020:00000000-0000-4000-8000-0000000000c3",
+      dispositionAt: "2026-11-04T08:00:00.000Z"
+    }
+  ],
+  sha256: ""
+};
 WORKED_EXAMPLE.sha256 = fingerprint(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
-var WORKED_EXAMPLE_TEXT = () => `Example: the 2 rows CHG-10 (GHOST, "Lee M\xFCller", pending, dated) and CHG-9 (NO_APPROVAL_RECORD, "\u2014", "\u2014", no date) under the header ${headerLine(WORKED_EXAMPLE.header)} give the 3 lines ${canonical(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header).split("\n").join(" | ")} (CHG-9 sorts before CHG-10) and the SHA-256 ${WORKED_EXAMPLE.sha256}.`;
+var WORKED_EXAMPLE_TEXT = (version = FP_V3) => {
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : WORKED_EXAMPLE;
+  return `Example: the 2 rows CHG-10 (GHOST, "Lee M\xFCller", pending, dated${version === FP_V2 ? "" : ", disposition exception"}) and CHG-9 (NO_APPROVAL_RECORD, "\u2014", "\u2014", no date${version === FP_V2 ? "" : ", no disposition"}) under the header ${headerLine(ex.header)} give the 3 lines ${canonical(ex.rows, ex.header).split("\n").join(" | ")} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
+};
 function coverage(last, p) {
   if (!last) return { complete: false, truncated: false, sentence: "No finished scan yet." };
   const truncated = !!last.truncated;
@@ -1423,7 +1573,8 @@ function fpHeaderOf(m) {
     requestTypeIds: (m.requestTypeIds ?? []).join(","),
     count: String(m.count),
     truncated: m.truncated ? "true" : "false",
-    complete: m.complete ? "true" : "false"
+    complete: m.complete ? "true" : "false",
+    ...m.fpVersion === FP_V3 ? { frozenBy: m.frozenBy ?? "", frozenAt: m.frozenAt ?? "" } : {}
   };
 }
 var CHUNK = 400;
@@ -1436,9 +1587,20 @@ async function loadFrozenRows(deps, meta) {
   for (let i = 0; i < meta.chunks; i++) out.push(...await deps.store.get(K.freezeChunk(meta.id, i)) ?? []);
   return out;
 }
-var FIELDS = ["verdict", "credited", "recordedVote", "completedDate"];
-var FIELD_WORDS = { verdict: "verdict", credited: "Jira credits", recordedVote: "vote recorded", completedDate: "approval completed" };
-function diffRows(frozen, now, cap = 50) {
+var FIELDS_V2 = ["verdict", "credited", "recordedVote", "completedDate"];
+var FIELDS_V3 = [...FIELDS_V2, "creditedAccountId", "approverDecisions", "disposition", "dispositionReason"];
+var FIELD_WORDS = {
+  verdict: "verdict",
+  credited: "Jira credits",
+  recordedVote: "vote recorded",
+  completedDate: "approval completed",
+  creditedAccountId: "credited account id",
+  approverDecisions: "approver decisions",
+  disposition: "disposition",
+  dispositionReason: "disposition reason"
+};
+function diffRows(frozen, now, cap = 50, v3 = false) {
+  const FIELDS = v3 ? FIELDS_V3 : FIELDS_V2;
   const a = new Map(frozen.map((r) => [r.key, r])), b = new Map(now.map((r) => [r.key, r]));
   const items = [];
   for (const [k, r] of a) {
@@ -1447,7 +1609,7 @@ function diffRows(frozen, now, cap = 50) {
       items.push({ key: k, kind: "removed", changes: [] });
       continue;
     }
-    const changes = FIELDS.filter((f) => r[f] !== n[f]).map((f) => ({ field: FIELD_WORDS[f], from: r[f], to: n[f] }));
+    const changes = FIELDS.filter((f) => (r[f] ?? "") !== (n[f] ?? "")).map((f) => ({ field: FIELD_WORDS[f], from: r[f] ?? "", to: n[f] ?? "" }));
     if (changes.length) items.push({ key: k, kind: "changed", changes });
   }
   for (const k of b.keys()) if (!a.has(k)) items.push({ key: k, kind: "added", changes: [] });
@@ -1459,7 +1621,7 @@ function csvCell(v) {
   if (/^[=+\-@\t\r']/.test(s)) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
-var CSV_COLUMNS = [
+var CSV_COLUMNS_V2 = [
   { head: "key", get: (r) => r.key },
   { head: "verdict", get: (r) => r.verdict },
   { head: "credited", get: (r) => r.credited },
@@ -1472,29 +1634,63 @@ var CSV_COLUMNS = [
   { head: "exception", get: (r) => r.exceptionKey },
   { head: "sentence", get: (r) => r.sentence }
 ];
+var CSV_COLUMNS = [
+  { head: "key", get: (r) => r.key },
+  { head: "verdict", get: (r) => r.verdict },
+  { head: "credited", get: (r) => r.credited },
+  { head: "credited_account_id", get: (r) => r.creditedAccountId ?? "" },
+  { head: "recorded_vote", get: (r) => r.recordedVote },
+  { head: "approval_completed", get: (r) => r.completedDate },
+  { head: "approver_decisions", get: (r) => r.approverDecisions ?? "" },
+  { head: "approval_transition_id", get: (r) => r.transitionId ?? "" },
+  { head: "approval_step_id", get: (r) => r.stepId ?? "" },
+  { head: "disposition", get: (r) => r.disposition ?? "" },
+  { head: "disposition_reason", get: (r) => r.dispositionReason ?? "" },
+  { head: "disposition_by_account_id", get: (r) => r.dispositionByAccountId ?? "" },
+  { head: "disposition_at", get: (r) => r.dispositionAt ?? "" },
+  { head: "disposition_by", get: (r) => r.dispositionBy ?? "" },
+  { head: "approver_names", get: (r) => r.approverNames ?? "" },
+  { head: "created", get: (r) => r.created },
+  { head: "period_basis", get: (r) => r.periodBasis },
+  { head: "request_type", get: (r) => r.requestType },
+  { head: "was_this_you_self_attested", get: (r) => r.answer },
+  { head: "how_approved_self_attested", get: (r) => r.howApproved ?? "" },
+  { head: "exception", get: (r) => r.exceptionKey },
+  { head: "sentence", get: (r) => r.sentence }
+];
+var COLUMN_NOTES = [
+  "identity: credited_account_id is the Atlassian account id of the History author Jira credits; approval_transition_id is the id of that History (changelog) entry; approval_step_id is the id of the approval step in the approvals record. Re-perform a row from Jira with GET /rest/api/3/issue/{key}/changelog and GET /rest/servicedeskapi/request/{key}/approval",
+  'approver_decisions: per approval step, "step <id> <final decision>: <account id>=<decision>; \u2026", steps joined by " | ". No mark = read from the approvals record at scan time; Jira records no time per approver there (approval_completed is when the step was decided). "@snapshot <time>" = read from the copy taken at the approval moment, with that moment. On a group step read later by the app, Jira lists only approvers who decided, so a pending approver appears only with @snapshot. approver_names repeats the cell with display names and is not fingerprinted',
+  "disposition: set by a Jira admin or a change manager in the app (exception / control documented / standard change (pre-approved)), with a reason, the account id that set it and the time; empty = none recorded when the population was frozen. disposition_by is the display name and is not fingerprinted",
+  "self_attested: was_this_you_self_attested and how_approved_self_attested are the credited person's own statements after the fact. They are not approval evidence and are not fingerprinted"
+];
 function toCsv(meta, rows, withheld) {
-  const v2 = meta.fpVersion === FP_VERSION;
+  const hl = hasHeaderLine(meta.fpVersion);
+  const v3 = meta.fpVersion === FP_V3;
+  const cols = v3 ? CSV_COLUMNS : CSV_COLUMNS_V2;
+  const who = v3 ? `${meta.frozenByName ? `${meta.frozenByName} (account id ${meta.frozenBy})` : `account id ${meta.frozenBy} (no display name on record)`}` : meta.frozenBy;
   const head = [
     `# Ghost Approval frozen population ${meta.id}`,
     `# fingerprint_sha256: ${meta.fingerprint}`,
     `# fingerprint_method: ${meta.method}`,
-    ...v2 ? [`# fingerprint_header_line: ${meta.headerLine ?? headerLine(fpHeaderOf(meta))}`, `# fingerprint_example: ${WORKED_EXAMPLE_TEXT()}`] : [],
+    ...hl ? [`# fingerprint_header_line: ${meta.headerLine ?? headerLine(fpHeaderOf(meta))}`, `# fingerprint_example: ${WORKED_EXAMPLE_TEXT(meta.fpVersion)}`] : [],
     "# spreadsheet safety: a cell that starts with = + - @ tab CR or ' carries one extra leading ' in this file; remove that one character before recomputing",
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : "all dates"}`,
     `# period_basis: ${meta.basis}`,
-    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${v2 ? ` \xB7 ${meta.complete ? "complete" : "INCOMPLETE"}: ${meta.coverage ?? ""}` : ""}`,
+    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${hl ? ` \xB7 ${meta.complete ? "complete" : "INCOMPLETE"}: ${meta.coverage ?? ""}` : ""}`,
     `# population: ${meta.population}`,
-    ...v2 ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
+    ...hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
     `# jql: ${meta.jql}`,
-    ...v2 ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ""}`] : [],
-    `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} \xB7 frozen ${meta.frozenAt} by ${meta.frozenBy} \xB7 build ${meta.build}`,
+    ...hl ? [`# jql_note: ${JQL_NOTE}`, `# scan_jql: ${meta.scanJql ?? ""}`] : [],
+    ...v3 ? [`# frozen_by: ${who}`, `# frozen_at: ${meta.frozenAt}`, ...COLUMN_NOTES.map((n) => `# ${n}`)] : [],
+    `# scan: ${meta.scanId} finished ${meta.scanFinishedAt} \xB7 frozen ${meta.frozenAt} by ${v3 ? `account id ${meta.frozenBy}` : meta.frozenBy} \xB7 build ${meta.build}`,
     ...withheld ? [`# withheld: ${withheld} row(s) of projects no longer on the app's allow-list; the fingerprint covers the full frozen population, so it will not match this file until they are back`] : [],
-    ...v2 ? RECOMPUTE_PY.map((l) => `# py| ${l}`) : []
+    ...hl ? recomputePy(v3 ? FP_COLUMNS.v3 : FP_COLUMNS.v2).map((l) => `# py| ${l}`) : []
   ].map((l) => l.replace(/[\r\n]+/g, " "));
-  const lines = [CSV_COLUMNS.map((c) => c.head).join(","), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => CSV_COLUMNS.map((c) => csvCell(c.get(r))).join(","))];
+  const lines = [cols.map((c) => c.head).join(","), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => cols.map((c) => csvCell(c.get(r))).join(","))];
   return [...head, ...lines].join("\r\n") + "\r\n";
 }
-var RECOMPUTE_PY = [
+var recomputePy = (n) => [
   "import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>",
   "text = open(sys.argv[1], encoding='utf-8', newline='').read()",
   "head = [l for l in text.split('\\r\\n') if l.startswith('# ')]",
@@ -1502,9 +1698,10 @@ var RECOMPUTE_PY = [
   "body = '\\r\\n'.join(l for l in text.split('\\r\\n') if not l.startswith('#'))",
   "rows = list(csv.reader(io.StringIO(body)))[1:]  # rows are already sorted by key in this file",
   `u = lambda c: c[1:] if c.startswith("'") else c  # undo the spreadsheet guard`,
-  "lines = [line1] + [json.dumps([u(c) for c in r[:5]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]",
+  `lines = [line1] + [json.dumps([u(c) for c in r[:${n}]], separators=(',', ':'), ensure_ascii=False) for r in rows if r]`,
   "print(hashlib.sha256('\\n'.join(lines).encode('utf-8')).hexdigest())"
 ];
+var RECOMPUTE_PY = recomputePy(FP_COLUMNS.v3);
 function populationWords(cfg, catalog, last) {
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
   const ids = last?.requestTypeIds ?? effectiveChangeTypes(cfg, catalog?.requestTypes ?? []).map((r) => r.id);
@@ -1519,6 +1716,97 @@ function populationWords(cfg, catalog, last) {
   return parts.join(" ");
 }
 
+// src/people.ts
+function namesFromRows(rows) {
+  const m = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (r.credited?.accountId && r.credited.displayName) m.set(r.credited.accountId, r.credited.displayName);
+    for (const s of r.approvers ?? []) for (const v of s.votes) if (v.accountId && v.displayName && !m.has(v.accountId)) m.set(v.accountId, v.displayName);
+  }
+  return m;
+}
+async function displayNameOf(deps, accountId, known) {
+  if (!accountId || !ACCOUNT_ID.test(accountId)) return "";
+  const hit = known?.get(accountId);
+  if (hit) return hit;
+  const cache = await deps.store.get(K.people) ?? { names: {} };
+  if (cache.names[accountId]) return cache.names[accountId];
+  const jql = `reporter = "${accountId}" OR creator = "${accountId}" OR assignee = "${accountId}" ORDER BY updated DESC`;
+  const r = await deps.jira("POST", "/rest/api/3/search/jql", { jql, fields: ["reporter", "creator", "assignee"], maxResults: 5 });
+  if (r.status !== 200) return "";
+  for (const i of r.body?.issues ?? []) {
+    for (const f of ["reporter", "creator", "assignee"]) {
+      const u = i?.fields?.[f];
+      if (u?.accountId === accountId && typeof u.displayName === "string" && u.displayName) {
+        const names = Object.entries({ ...cache.names, [accountId]: u.displayName }).slice(-500);
+        await deps.store.set(K.people, { names: Object.fromEntries(names) });
+        return u.displayName;
+      }
+    }
+  }
+  return "";
+}
+
+// src/disposition.ts
+var DISPOSITIONS = {
+  exception: { label: "Exception", csv: "exception", help: "Record it as a change-approval exception." },
+  control_documented: { label: "Control documented", csv: "control documented", help: "Another control approved it, and that control is documented (say where)." },
+  standard_change: { label: "Standard change (pre-approved)", csv: "standard change (pre-approved)", help: "This kind of change is on the approved standard-change list (say which entry)." }
+};
+var REASON_MIN = 3;
+var REASON_MAX = 300;
+var HISTORY_MAX = 20;
+async function getManagers(deps) {
+  return (await deps.store.get(K.managers))?.accountIds ?? [];
+}
+async function canDispose(deps, v) {
+  if (!v.accountId) return false;
+  if (await v.isAdmin().catch(() => false)) return true;
+  return (await getManagers(deps)).includes(v.accountId);
+}
+var transitionOf = (r) => r.evidence.approvalTransitionId ?? "none";
+var needsDisposition = (verdict) => EXCEPTION_VERDICTS.includes(verdict);
+function toPublicDisposition(d) {
+  return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName, byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
+}
+var clean = (s) => String(s ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+async function setDisposition(deps, v, input) {
+  const o = input ?? {};
+  if (!await canDispose(deps, v)) return { ok: false, sentence: "Only a Jira admin or a change manager on the list in Settings can record a disposition.", action: 'Ask a Jira admin to add your account under "Change managers" in Ghost Approval Settings.' };
+  const key = String(o.key ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "That is not a work item key.", action: "Open an exception row from the list." };
+  const row = await deps.store.get(K.row(key));
+  if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
+  if (!needsDisposition(row.verdict)) return { ok: false, sentence: "A disposition is recorded only on exception rows (not attributable, went ahead without approval, self-approved).", action: "No action needed on this row." };
+  if (o.value !== "exception" && o.value !== "control_documented" && o.value !== "standard_change") return { ok: false, sentence: "Choose one of the three dispositions.", action: "Pick Exception, Control documented, or Standard change (pre-approved)." };
+  const reason = clean(o.reason);
+  if (reason.length < REASON_MIN) return { ok: false, sentence: "A short reason is needed, so the next reader knows why.", action: "Write one line: for example where the control or the standard-change entry is documented." };
+  if (reason.length > REASON_MAX) return { ok: false, sentence: `The reason is longer than ${REASON_MAX} characters.`, action: "Shorten it and save again." };
+  const at = new Date(deps.now()).toISOString();
+  const displayName = await displayNameOf(deps, v.accountId, namesFromRows([row]));
+  const entry = { value: o.value, reason, by: { accountId: v.accountId, displayName }, byIsCredited: !!row.credited && row.credited.accountId === v.accountId, at };
+  const prev = await deps.store.get(K.disp(key));
+  const sameRow = prev && prev.transitionId === transitionOf(row);
+  if (sameRow && prev.value === entry.value && prev.reason === entry.reason) return { ok: true, disposition: toPublicDisposition(prev), sentence: "That disposition is already recorded.", action: "" };
+  const { key: _k, transitionId: _t, verdict: _v, history: _h, ...prevEntry } = prev ?? {};
+  const stored = { ...entry, key, transitionId: transitionOf(row), verdict: row.verdict, history: sameRow ? [prevEntry, ...prev.history].slice(0, HISTORY_MAX) : [] };
+  await deps.store.set(K.disp(key), stored);
+  deps.log("disposition: stored", { key, value: stored.value, changes: stored.history.length });
+  return {
+    ok: true,
+    disposition: toPublicDisposition(stored),
+    sentence: `Disposition recorded: ${DISPOSITIONS[stored.value].label}.${entry.byIsCredited ? " You are also the person Jira credits on this change; the record says so." : ""}`,
+    action: "It shows on the row and goes into the next frozen population and its CSV. A population frozen earlier keeps what it held."
+  };
+}
+async function dispositionsFor(deps, rows) {
+  const all = await deps.store.list(K.dispPrefix);
+  const want = new Map(rows.filter((r) => needsDisposition(r.verdict)).map((r) => [r.key, transitionOf(r)]));
+  const m = /* @__PURE__ */ new Map();
+  for (const { value } of all) if (value && want.get(value.key) === value.transitionId) m.set(value.key, toPublicDisposition(value));
+  return m;
+}
+
 // src/page.ts
 async function getViewers(deps) {
   return (await deps.store.get(K.viewers))?.accountIds ?? [];
@@ -1526,14 +1814,21 @@ async function getViewers(deps) {
 async function access(deps, v) {
   const list = await getViewers(deps);
   const admin = await v.isAdmin().catch(() => false);
-  return { allowed: admin || !!v.accountId && list.includes(v.accountId), admin };
+  const manager = !admin && !!v.accountId && (await getManagers(deps)).includes(v.accountId);
+  return { allowed: admin || manager || !!v.accountId && list.includes(v.accountId), admin };
 }
 var NOT_ALLOWED = {
   allowed: false,
   sentence: "You're not on this app's viewer list.",
   action: "Ask a Jira admin to add your account on the Ghost Approval page."
 };
-function toPageRow(r, answer = null) {
+function approverCells(r) {
+  const steps = r.approvers ?? [];
+  const cell = (who) => steps.map((s) => `step ${s.stepId} ${s.finalDecision}: ${s.votes.map((v) => `${who(v)}=${v.decision}${v.source === "snapshot" ? `@snapshot ${v.at ?? ""}`.trimEnd() : ""}`).join("; ") || "no approver listed"}`).join(" | ");
+  return { ids: cell((v) => v.accountId), names: cell((v) => v.displayName || v.accountId) };
+}
+function toPageRow(r, answer = null, disposition = null) {
+  const ap = approverCells(r);
   const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === "app" ? "an app account" : "a person")) + (r.credited.accountType === "app" ? " (app)" : "") : "\u2014";
   const vote = r.recordedVote === null ? "\u2014" : r.recordedVote === "absent" ? "no vote recorded" : r.recordedVote === "not-visible" ? "not visible on this read" : `${r.recordedVote}${r.voteSource === "snapshot" ? " (approval-time snapshot)" : ""}`;
   return {
@@ -1549,7 +1844,14 @@ function toPageRow(r, answer = null) {
     scannedAt: r.scannedAt,
     answer,
     completedAt: r.completedAt ?? "",
-    createdAt: r.createdAt ?? ""
+    createdAt: r.createdAt ?? "",
+    creditedAccountId: r.credited?.accountId ?? "",
+    transitionId: r.evidence.approvalTransitionId ?? "",
+    stepId: r.evidence.approvalStepId ?? "",
+    approverDecisions: ap.ids,
+    approverNames: ap.names,
+    disposition,
+    needsDisposition: needsDisposition(r.verdict) && !disposition
   };
 }
 function sortRows(rows) {
@@ -1567,6 +1869,7 @@ async function pageData(deps, v, payload) {
   const rows = fp.rows;
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
+  const disps = await dispositionsFor(deps, rows);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
   health.build = APP_BUILD;
   health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
@@ -1577,7 +1880,12 @@ async function pageData(deps, v, payload) {
     admin: acc.admin,
     countsLine: ledger ? countsLine(counts) : "No scan yet.",
     counts,
-    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null))),
+    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null))),
+    // D9 (P0 9): who may record a disposition, and how many exception rows in view still have none.
+    canDispose: acc.admin || await canDispose(deps, v),
+    dispositions: { recorded: disps.size, needed: rows.filter((r) => needsDisposition(r.verdict) && !disps.has(r.key)).length },
+    // D9 (P0 11): site-wide facts for the "Reproduce it here" card, whatever period is picked.
+    site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === "ratified").length, disputed: [...answers.values()].filter((a) => a.status === "disputed").length, rule: [...answers.values()].filter((a) => a.status === "rule").length },
     health,
     scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
@@ -1593,6 +1901,16 @@ async function pageData(deps, v, payload) {
     coverage: health.lastScan ? covOf(health.lastScan, period) : null,
     viewers: acc.admin ? await getViewers(deps) : []
   };
+}
+function siteFacts(scanned, viewerAccountId) {
+  let ghost = 0;
+  for (const r of scanned) if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") ghost += 1;
+  const newest = (a, b) => (b ?? "").localeCompare(a ?? "");
+  const waiting = scanned.filter((r) => r.reason === "step_pending").sort((a, b) => newest(a.createdAt, b.createdAt)).slice(0, 5).map((r) => ({ key: r.key, requestType: r.requestTypeName ?? "", createdAt: r.createdAt ?? "" }));
+  const byHand = scanned.filter((r) => (r.verdict === "PERSON" || r.verdict === "SELF_APPROVED") && r.completedAt && r.credited?.displayName).sort((a, b) => newest(a.completedAt, b.completedAt));
+  const first = (viewerAccountId ? byHand.find((r) => r.credited.accountId === viewerAccountId) : void 0) ?? byHand.find((r) => r.credited.displayName !== "Former user") ?? byHand[0];
+  const approved = (first ? [first, ...byHand.filter((r) => r !== first)] : []).slice(0, 3).map((r) => ({ key: r.key, credited: r.credited.displayName, completedAt: r.completedAt, requestType: r.requestTypeName ?? "", mine: !!viewerAccountId && r.credited.accountId === viewerAccountId, newest: r === byHand[0] }));
+  return { total: scanned.length, ghost, waiting, approved };
 }
 function covOf(last, period) {
   const c = coverage(last, period);
@@ -1634,7 +1952,7 @@ async function panelData(deps, v, issueKey) {
   if (!row) return { show: true, sentence: "Not scanned yet. The hourly re-check will classify this change if it is in the population." };
   const stored = await deps.store.get(K.answer(issueKey));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
-  const pr = toPageRow(row, answer);
+  const pr = toPageRow(row, answer, await dispositionOf(deps, row));
   const askYou = isCredited && pr.red;
   return {
     show: true,
@@ -1642,9 +1960,17 @@ async function panelData(deps, v, issueKey) {
     wasThisYou: askYou ? {
       question: "Jira credits you with this approval, but your own vote is not recorded as approved. Was this you?",
       options: Object.keys(ANSWERS).map((k) => ({ value: k, label: ANSWERS[k].label })),
-      answered: answer
-    } : null
+      answered: answer,
+      // D9 (P0 9): the follow-up after "Yes" / "I set up this rule".
+      how: answer && answer.howOpen ? { question: HOW_QUESTION, options: Object.keys(HOW_CHOICES).map((k) => ({ value: k, label: HOW_CHOICES[k] })), max: HOW_TEXT_MAX } : null
+    } : null,
+    nextStep: pr.red && answer && answer.answer !== "no" && !pr.disposition ? NEXT_STEP_MANAGER : null
   };
+}
+async function dispositionOf(deps, row) {
+  if (!needsDisposition(row.verdict)) return null;
+  const d = await deps.store.get(K.disp(row.key));
+  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d) : null;
 }
 function isoOf(d) {
   if (!d) return null;
@@ -1665,7 +1991,8 @@ async function rowDetail(deps, v, key) {
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
     ok: true,
-    row: toPageRow(row, answer),
+    row: toPageRow(row, answer, await dispositionOf(deps, row)),
+    canDispose: acc.admin || await canDispose(deps, v),
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,
       // Event time of the approval transition (≈ History created, measured 0.8–2.7 s later in spike 1).
@@ -1738,8 +2065,8 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
 
 // src/freeze.ts
 var ANSWER_WORDS = { ratified: "confirmed (self-attested)", disputed: "disputed", rule: "rule" };
-function frozenRowOf(r, answer) {
-  const p = toPageRow(r, answer);
+function frozenRowOf(r, answer, disposition = null) {
+  const p = toPageRow(r, answer, disposition);
   const pd = periodDateOf(r);
   return {
     key: r.key,
@@ -1752,7 +2079,19 @@ function frozenRowOf(r, answer) {
     periodBasis: pd.basis,
     sentence: r.sentence,
     answer: answer ? ANSWER_WORDS[answer.status] : "",
-    exceptionKey: answer?.exceptionKey ?? ""
+    exceptionKey: answer?.exceptionKey ?? "",
+    // D9 (P0 10 + P0 9): identity and disposition, fingerprinted; names and the self-attested "how" for reading.
+    creditedAccountId: p.creditedAccountId,
+    approverDecisions: p.approverDecisions,
+    transitionId: p.transitionId,
+    stepId: p.stepId,
+    disposition: disposition ? DISPOSITIONS[disposition.value].csv : "",
+    dispositionReason: disposition?.reason ?? "",
+    dispositionByAccountId: disposition?.byAccountId ?? "",
+    dispositionAt: disposition?.at ?? "",
+    dispositionBy: disposition ? `${disposition.by}${disposition.byIsCredited ? " (also the person Jira credits)" : ""}`.trim() : "",
+    approverNames: p.approverNames,
+    howApproved: answer?.how ? `${answer.how.label}${answer.how.text ? `: ${answer.how.text}` : ""}` : ""
   };
 }
 async function currentPopulation(deps, p) {
@@ -1763,7 +2102,8 @@ async function currentPopulation(deps, p) {
   const inPeriod2 = filterPeriod(all, p);
   const allowed = inPeriod2.rows.filter((r) => projects.includes(projectOf(r.key)));
   const answers = await answersFor(deps, allowed);
-  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
+  const disps = await dispositionsFor(deps, allowed);
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
   return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod2.rows.length, undated: inPeriod2.undated, withheldProjects: inPeriod2.rows.length - allowed.length };
 }
 async function freezePopulation(deps, v, input) {
@@ -1794,6 +2134,8 @@ async function freezePopulation(deps, v, input) {
     frozenAt: at,
     frozenBy: v.accountId ?? "unknown",
     build: APP_BUILD,
+    // D9 (P0 10): the name beside the account id, from the records the app already read or one work-item search.
+    frozenByName: await displayNameOf(deps, v.accountId, namesFromRows(cur.all)),
     period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
     basis: PERIOD_BASIS_WORDS,
     jql: reproducibleJql({ issueTypeIds, requestTypeNames: rtIds.length && rtNames.length === rtIds.length ? rtNames : [], ...fields.requestType ? { requestTypeField: fields.requestType } : {}, period: pp.period }),
@@ -1837,13 +2179,14 @@ async function getFreeze(deps, v, id) {
   if (!meta) return { ok: false, sentence: "That frozen population was not found.", action: "Open one from the list of frozen populations." };
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
-  const diff = diffRows(rows, cur.rows);
+  const diff = diffRows(rows, cur.rows, 50, meta.fpVersion === FP_V3);
   return {
     ok: true,
     freeze: meta,
     rows,
     sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff },
-    ...meta.fpVersion === FP_VERSION ? { example: WORKED_EXAMPLE_TEXT(), jqlNote: JQL_NOTE } : {}
+    ...hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {},
+    ...meta.fpVersion === FP_V3 ? { columnNotes: COLUMN_NOTES } : {}
   };
 }
 async function latestFreezeSummary(deps) {
@@ -1852,7 +2195,7 @@ async function latestFreezeSummary(deps) {
   if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
-  const diff = diffRows(rows, cur.rows, 20);
+  const diff = diffRows(rows, cur.rows, 20, m.fpVersion === FP_V3);
   return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 async function exportFreeze(deps, v, input) {
@@ -1912,11 +2255,13 @@ page.define("setPeriod", (req) => safe("setPeriod", () => setPeriod(forgeDeps, v
 page.define("getSettings", (req) => safe("getSettings", () => getSettings(forgeDeps, viewer(req.context))));
 page.define("saveSettings", (req) => safe("saveSettings", () => saveSettings(forgeDeps, viewer(req.context), req.payload ?? {})));
 page.define("getPulse", (req) => safe("getPulse", () => pulse(forgeDeps, viewer(req.context))));
+page.define("setDisposition", (req) => safe("setDisposition", () => setDisposition(forgeDeps, viewer(req.context), req.payload ?? {})));
 page.define("getRow", (req) => safe("getRow", () => rowDetail(forgeDeps, viewer(req.context), req.payload?.key)));
 var pageResolver = page.getDefinitions();
 var panel = new Resolver();
 panel.define("getPanel", (req) => safe("getPanel", () => panelData(forgeDeps, viewer(req.context), req.context?.extension?.issue?.key)));
 panel.define("answer", (req) => safe("answer", () => answerGhost(forgeDeps, { accountId: req.context?.accountId }, req.context?.extension?.issue?.key, req.payload?.answer, req.payload?.note)));
+panel.define("answerHow", (req) => safe("answerHow", () => answerHow(forgeDeps, { accountId: req.context?.accountId }, req.context?.extension?.issue?.key, req.payload?.choice, req.payload?.text)));
 var panelResolver = panel.getDefinitions();
 async function onIssueUpdated(event) {
   const r = await handleUpdated(event, forgeDeps);

@@ -17,6 +17,7 @@ export async function settingsView(root, onSaved) {
     exceptionProjectKey: s.exception ? s.exception.projectKey : '',
     exceptionIssueTypeId: s.exception ? s.exception.issueTypeId : '',
     viewers: [...(s.viewers || [])],
+    changeManagers: [...(s.changeManagers || [])],
   };
   let msg = null, saving = false;
   const errs = (f) => (msg && msg.errors ? msg.errors.filter((e) => e.field === f) : []).map((e) => h('p', { class: 'err', role: 'alert' }, e.sentence));
@@ -68,6 +69,12 @@ export async function settingsView(root, onSaved) {
       h('label', { class: 'lbl', for: 'viewers' }, 'Account ids'),
       h('textarea', { id: 'viewers', rows: '4', oninput: (e) => { form.viewers = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); } }, form.viewers.join('\n')),
       errs('viewers')),
+    // D9 (P0 9): who may record a disposition on an exception row, besides Jira admins.
+    h('fieldset', null, h('legend', null, 'Change managers'),
+      h('p', { class: 'help' }, 'Jira admins can always record a disposition on an exception row (exception, control documented, standard change). Add change managers who are not Jira admins by Atlassian account id, one per line. They can open this page too. The person Jira credits on a row can still record its disposition if they are listed, and the record then says so.'),
+      h('label', { class: 'lbl', for: 'managers' }, 'Account ids'),
+      h('textarea', { id: 'managers', rows: '3', oninput: (e) => { form.changeManagers = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); } }, form.changeManagers.join('\n')),
+      errs('changeManagers')),
     h('div', { class: 'acts' }, h('button', { class: 'btn pri', type: 'submit', disabled: saving }, saving ? 'Saving…' : 'Save settings')),
     msg && msg.sentence ? h('div', { id: 'setmsg', tabindex: '-1', class: 'msg ' + (msg.ok ? 'ok' : 'warn'), role: 'status' }, msg.sentence, msg.action ? ' ' + msg.action : '') : null));
   }

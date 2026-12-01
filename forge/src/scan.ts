@@ -10,7 +10,7 @@ import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { effectiveChangeTypes, loadCatalog } from './settings.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
-  type ChangelogEntry, type Row, type StepType, type VerdictClass,
+  type ApprovalsRead, type ChangelogEntry, type Row, type Snapshot, type StepType, type VerdictClass,
 } from './core-adapter.ts';
 
 export interface ScanConfig {
@@ -71,6 +71,37 @@ export interface StoredRow extends Row {
   completedAt?: string;
   /** D7: when the change was created (ISO). Used for the period only when no approval was decided. */
   createdAt?: string;
+  /** D9 (P0 10): every approver Jira names on each approval step, with the decision and where it was read. */
+  approvers?: StepVotes[];
+}
+
+/** D9 (P0 10). source 'reread' = the app's own read of the approvals record at scan time (Jira gives no time per
+ *  approver); 'snapshot' = the copy taken at the approval moment, with that moment as `at`. */
+export interface ApproverVote { accountId: string; displayName?: string; decision: 'approved' | 'declined' | 'pending'; source: 'reread' | 'snapshot'; at?: string }
+export interface StepVotes { stepId: string; stepName: string; finalDecision: 'approved' | 'declined' | 'pending'; votes: ApproverVote[] }
+
+const MAX_STEPS = 10, MAX_VOTES = 50;
+
+/** Every approver's decision per step. The re-read wins for an approver it lists; an approver only the approval-time
+ *  snapshot lists (a pending vote on a group step, which a later read by the app leaves out) is added from the snapshot. */
+export function approverVotes(approvals: ApprovalsRead | undefined, snapshot: Snapshot | undefined): StepVotes[] {
+  const out = new Map<string, StepVotes>();
+  if (approvals && approvals.kind === 'ok') {
+    for (const s of approvals.steps.slice(0, MAX_STEPS)) {
+      out.set(s.id, { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: s.approvers.slice(0, MAX_VOTES).map((a) => ({
+        accountId: a.approver.accountId, ...(a.approver.displayName ? { displayName: a.approver.displayName } : {}), decision: a.approverDecision, source: 'reread' as const,
+      })) });
+    }
+  }
+  for (const s of (snapshot?.steps ?? []).slice(0, MAX_STEPS)) {
+    const cur = out.get(s.id) ?? { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: [] };
+    for (const a of s.approvers.slice(0, MAX_VOTES)) {
+      if (cur.votes.some((v) => v.accountId === a.approver.accountId) || cur.votes.length >= MAX_VOTES) continue;
+      cur.votes.push({ accountId: a.approver.accountId, ...(a.approver.displayName ? { displayName: a.approver.displayName } : {}), decision: a.approverDecision, source: 'snapshot', at: snapshot!.at });
+    }
+    out.set(s.id, cur);
+  }
+  return [...out.values()].filter((s) => s.stepId);
 }
 
 /** exceptions (D8, P0 8): ghosts + went ahead without approval + self-approved, the same set the page's Exceptions
@@ -215,6 +246,8 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
     if (done) stored.completedAt = done;
   }
   if (created) stored.createdAt = created;
+  const votes = approverVotes(approvals, snapshot);
+  if (votes.length) stored.approvers = votes;
   await deps.store.set(K.row(key), stored);
   return stored;
 }

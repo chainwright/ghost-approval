@@ -10,9 +10,10 @@ import { countRows, countsLine, getConfig, loadRows, runScan, type Health, type 
 import { SEVERITY, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
-import { ANSWERS, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
+import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
 import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
+import { canDispose, dispositionsFor, getManagers, needsDisposition, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
 export { ACCOUNT_ID };
 
 export interface Viewer { accountId?: string; isAdmin: () => Promise<boolean> }
@@ -25,7 +26,9 @@ export async function getViewers(deps: Deps): Promise<string[]> {
 export async function access(deps: Deps, v: Viewer): Promise<{ allowed: boolean; admin: boolean }> {
   const list = await getViewers(deps);
   const admin = await v.isAdmin().catch(() => false);
-  return { allowed: admin || (!!v.accountId && list.includes(v.accountId)), admin };
+  // D9: a change manager on the admin-set list may open the page too (they record dispositions there).
+  const manager = !admin && !!v.accountId && (await getManagers(deps)).includes(v.accountId);
+  return { allowed: admin || manager || (!!v.accountId && list.includes(v.accountId)), admin };
 }
 
 export const NOT_ALLOWED = {
@@ -41,9 +44,25 @@ export interface PageRow {
   answer: PublicAnswer | null;
   /** D7: when the approval step was decided, and when the change was created (ISO, '' if unknown). */
   completedAt: string; createdAt: string;
+  /** D9 (P0 10): identity facts an auditor re-performs from: the credited account id, the History entry and the
+   *  approval step the row is about, and every approver's decision as "accountId=decision" (see approverCells). */
+  creditedAccountId: string; transitionId: string; stepId: string; approverDecisions: string; approverNames: string;
+  /** D9 (P0 9): the change manager's disposition, if one is recorded; needsDisposition = an exception row without one. */
+  disposition: PublicDisposition | null; needsDisposition: boolean;
 }
 
-export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null): PageRow {
+/** Every approver's decision as two cells: ids (fingerprinted) and names (for reading). One step:
+ *  "step 7 approved: 712020:aaa=approved; 712020:bbb=pending@snapshot 2026-11-29T12:06:14.000Z". Steps are joined by
+ *  " | ". "@snapshot <time>" = read from the copy taken at the approval moment; no mark = the app's read at scan time. */
+export function approverCells(r: Pick<StoredRow, 'approvers'>): { ids: string; names: string } {
+  const steps = r.approvers ?? [];
+  const cell = (who: (v: NonNullable<StoredRow['approvers']>[number]['votes'][number]) => string) => steps.map((s) =>
+    `step ${s.stepId} ${s.finalDecision}: ${s.votes.map((v) => `${who(v)}=${v.decision}${v.source === 'snapshot' ? `@snapshot ${v.at ?? ''}`.trimEnd() : ''}`).join('; ') || 'no approver listed'}`).join(' | ');
+  return { ids: cell((v) => v.accountId), names: cell((v) => v.displayName || v.accountId) };
+}
+
+export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null, disposition: PublicDisposition | null = null): PageRow {
+  const ap = approverCells(r);
   const credited = r.credited ? (r.credited.displayName || (r.credited.accountType === 'app' ? 'an app account' : 'a person')) + (r.credited.accountType === 'app' ? ' (app)' : '') : '—';
   const vote = r.recordedVote === null ? '—'
     : r.recordedVote === 'absent' ? 'no vote recorded'
@@ -53,6 +72,9 @@ export function toPageRow(r: StoredRow, answer: PublicAnswer | null = null): Pag
     key: r.key, verdict: r.verdict, label: r.label, red: r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT',
     credited, recordedVote: vote, sentence: r.sentence, action: r.action, requestType: r.requestTypeName ?? r.evidence.requestType ?? '—', scannedAt: r.scannedAt,
     answer, completedAt: r.completedAt ?? '', createdAt: r.createdAt ?? '',
+    creditedAccountId: r.credited?.accountId ?? '', transitionId: r.evidence.approvalTransitionId ?? '', stepId: r.evidence.approvalStepId ?? '',
+    approverDecisions: ap.ids, approverNames: ap.names,
+    disposition, needsDisposition: needsDisposition(r.verdict) && !disposition,
   };
 }
 
@@ -73,6 +95,7 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
   const rows = fp.rows;
   const counts = countRows(rows);
   const answers = await answersFor(deps, rows);
+  const disps = await dispositionsFor(deps, rows);
   const health = (await deps.store.get<Health>(K.health)) ?? { build: APP_BUILD, mode: 'trigger snapshot + asApp re-read (scheduled hourly)' };
   health.build = APP_BUILD; // the running build, not the one that wrote the last scan (D6: one version string)
   health.trigger = (await deps.store.get<TriggerHealth>(K.trigger)) ?? { events: 0, snapshots: 0 };
@@ -83,7 +106,12 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     admin: acc.admin,
     countsLine: ledger ? countsLine(counts) : 'No scan yet.',
     counts,
-    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null))),
+    rows: sortRows(rows.map((r) => toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null))),
+    // D9 (P0 9): who may record a disposition, and how many exception rows in view still have none.
+    canDispose: acc.admin || await canDispose(deps, v),
+    dispositions: { recorded: disps.size, needed: rows.filter((r) => needsDisposition(r.verdict) && !disps.has(r.key)).length },
+    // D9 (P0 11): site-wide facts for the "Reproduce it here" card, whatever period is picked.
+    site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === 'ratified').length, disputed: [...answers.values()].filter((a) => a.status === 'disputed').length, rule: [...answers.values()].filter((a) => a.status === 'rule').length },
     health,
     scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null } : null,
@@ -99,6 +127,27 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     coverage: health.lastScan ? covOf(health.lastScan, period) : null,
     viewers: acc.admin ? await getViewers(deps) : [],
   };
+}
+
+/**
+ * D9 (P0 11, seats WOW + 01): what the first screen offers on a site with no ghost yet, from this site's own scan and
+ * nothing else: changes waiting for approval right now (step 1 of the recipe), and the latest changes a person approved
+ * by hand (the board plays on the first of them). Counted over the whole scan, not the period in view. The first one is
+ * the viewer's own latest approval when the scan holds one ("land on your own name"); otherwise the newest whose
+ * approver still has a name in Jira (a deleted account reads "Former user"); otherwise simply the newest.
+ */
+export function siteFacts(scanned: StoredRow[], viewerAccountId?: string) {
+  let ghost = 0;
+  for (const r of scanned) if (r.verdict === 'GHOST' || r.verdict === 'GHOST_NO_SNAPSHOT') ghost += 1;
+  const newest = (a?: string, b?: string) => (b ?? '').localeCompare(a ?? '');
+  const waiting = scanned.filter((r) => r.reason === 'step_pending').sort((a, b) => newest(a.createdAt, b.createdAt)).slice(0, 5)
+    .map((r) => ({ key: r.key, requestType: r.requestTypeName ?? '', createdAt: r.createdAt ?? '' }));
+  const byHand = scanned.filter((r) => (r.verdict === 'PERSON' || r.verdict === 'SELF_APPROVED') && r.completedAt && r.credited?.displayName)
+    .sort((a, b) => newest(a.completedAt, b.completedAt));
+  const first = (viewerAccountId ? byHand.find((r) => r.credited!.accountId === viewerAccountId) : undefined) ?? byHand.find((r) => r.credited!.displayName !== 'Former user') ?? byHand[0];
+  const approved = (first ? [first, ...byHand.filter((r) => r !== first)] : []).slice(0, 3)
+    .map((r) => ({ key: r.key, credited: r.credited!.displayName!, completedAt: r.completedAt!, requestType: r.requestTypeName ?? '', mine: !!viewerAccountId && r.credited!.accountId === viewerAccountId, newest: r === byHand[0] }));
+  return { total: scanned.length, ghost, waiting, approved };
 }
 
 /** D6: the open page polls this every few seconds; one KVS read, no Jira call. */
@@ -150,7 +199,7 @@ export async function panelData(deps: Deps, v: Viewer, issueKey: string | undefi
   if (!row) return { show: true, sentence: 'Not scanned yet. The hourly re-check will classify this change if it is in the population.' };
   const stored = await deps.store.get<StoredAnswer>(K.answer(issueKey));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? 'unknown') ? toPublic(stored) : null;
-  const pr = toPageRow(row, answer);
+  const pr = toPageRow(row, answer, await dispositionOf(deps, row));
   const askYou = isCredited && pr.red;
   return {
     show: true, row: pr,
@@ -158,8 +207,17 @@ export async function panelData(deps: Deps, v: Viewer, issueKey: string | undefi
       question: 'Jira credits you with this approval, but your own vote is not recorded as approved. Was this you?',
       options: (Object.keys(ANSWERS) as (keyof typeof ANSWERS)[]).map((k) => ({ value: k, label: ANSWERS[k].label })),
       answered: answer,
+      // D9 (P0 9): the follow-up after "Yes" / "I set up this rule".
+      how: answer && answer.howOpen ? { question: HOW_QUESTION, options: (Object.keys(HOW_CHOICES) as (keyof typeof HOW_CHOICES)[]).map((k) => ({ value: k, label: HOW_CHOICES[k] })), max: HOW_TEXT_MAX } : null,
     } : null,
+    nextStep: pr.red && answer && answer.answer !== 'no' && !pr.disposition ? NEXT_STEP_MANAGER : null,
   };
+}
+
+async function dispositionOf(deps: Deps, row: StoredRow): Promise<PublicDisposition | null> {
+  if (!needsDisposition(row.verdict)) return null;
+  const d = await deps.store.get<StoredDisposition>(K.disp(row.key));
+  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d) : null;
 }
 
 /** JiraDate {iso8601, epochMillis} → ISO string for the UI (it parses strings only). */
@@ -183,7 +241,8 @@ export async function rowDetail(deps: Deps, v: Viewer, key: unknown) {
   const snap = (await snapshotsFor(deps, k)).find((s) => s.changelogId === row.evidence.approvalTransitionId) ?? null;
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
-    ok: true, row: toPageRow(row, answer),
+    ok: true, row: toPageRow(row, answer, await dispositionOf(deps, row)),
+    canDispose: acc.admin || await canDispose(deps, v),
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,
       // Event time of the approval transition (≈ History created, measured 0.8–2.7 s later in spike 1).

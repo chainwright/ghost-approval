@@ -104,5 +104,22 @@ if (!/Download blocked\? Copy the file instead/.test(aud.slice(aud.indexOf('expo
 const vj = await import(new URL('../src/verdict.js', import.meta.url));
 for (const v of ['PROCEEDED_UNAPPROVED', 'SELF_APPROVED']) if (!vj.META[v] || !vj.EXCEPTIONS.includes(v)) bad(`${v} must have a label and count as an exception (P0 5)`);
 for (const v of ['CANNOT_DETERMINE', 'NOT_MEASURED']) if (vj.EXCEPTIONS.includes(v)) bad(`${v} must not count as an exception (P0 8)`);
+// D9 (build-r2 P0 9, 10, 11): disposition on exception rows, the follow-up question, identity in the frozen view, and a
+// first screen that does not depend on the period or on a finished scan and never calls a failed scan "not scanned".
+const st9 = readFileSync(new URL('states.js', src), 'utf8');
+if (!/export const showReproduce = \(d\) => \(d\.site \? d\.site\.ghost === 0/.test(lst)) bad('the reproduce card must hang on the whole site (d.site), not on the period in view (P0 11)');
+if (/c\.ghost === 0 && c\.total > 0 && !d\.period \? reproduceCard/.test(lst)) bad('the reproduce card is hidden again when a period is picked (P0 11)');
+if (/!never \? reproduceCard/.test(st9)) bad('the reproduce card is hidden again before the first scan (P0 11)');
+if (!/phase === 'failed'/.test(st9) || !/The scan failed\./.test(st9)) bad('a failed scan must say it failed on the empty state (P0 11, ADV-01-9)');
+if (!/'Your latest approved change, '/.test(lst) || !/latest\.mine \?/.test(lst)) bad('"Your latest approved change" must be said only when the change is the viewer\'s own (P0 11)');
+if (!/site\.waiting/.test(lst) || !/site\.approved/.test(lst) || !/matchBoard\(/.test(lst)) bad('the card must list the site\'s own waiting and approved changes and play the board (P0 11)');
+if (!/function dispositionBox/.test(det) || !/DISPOSITION_OPTIONS/.test(det)) bad('detail view lost the disposition control (P0 9)');
+if (!/dispositionLine\(r\.disposition\)/.test(lst) || !/No disposition yet/.test(lst)) bad('list rows must show the disposition or that none is recorded (P0 9)');
+if (!/call\('answerHow'/.test(panel) || !/not approval evidence/.test(panel)) bad('panel lost "How did you approve?" or its self-attested wording (P0 9)');
+if (/msg ok[^\n]*answerLine/.test(det)) bad('detail.js: a self-attested answer is shown as a green success again');
+const fzv = aud.slice(aud.indexOf('export function frozenView'), aud.indexOf('export function download'));
+if (!/Frozen by/.test(fzv) || !/frozenByName/.test(fzv) || !/creditedAccountId/.test(fzv) || !/x\.disposition/.test(fzv)) bad('frozen view must show who froze it (name and id), account ids and dispositions (P0 9, P0 10)');
+for (const o of vj.DISPOSITION_OPTIONS.map((x) => x.label)) if (!['Exception', 'Control documented', 'Standard change (pre-approved)'].includes(o)) bad(`unexpected disposition "${o}"`);
+if (vj.DISPOSITION_OPTIONS.length !== 3) bad('there are exactly three dispositions (P0 9)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

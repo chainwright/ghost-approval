@@ -82,6 +82,8 @@ export interface SettingsInput {
   exceptionProjectKey?: unknown;
   exceptionIssueTypeId?: unknown;
   viewers?: unknown;
+  /** D9 (P0 9): accounts that may record a disposition besides Jira admins. */
+  changeManagers?: unknown;
 }
 export interface SettingsValue {
   periodDays: number | null;
@@ -89,6 +91,7 @@ export interface SettingsValue {
   standardRequestTypes: string[];
   exception: ScanConfig['exception'] | null;
   viewers: string[];
+  changeManagers: string[];
 }
 export type FieldError = { field: keyof SettingsInput; sentence: string };
 export type Validated = { ok: true; value: SettingsValue } | { ok: false; errors: FieldError[] };
@@ -162,7 +165,17 @@ export function validateSettings(input: SettingsInput, catalog: RequestTypeInfo[
     viewers = [...new Set(v.filter((x) => ACCOUNT_ID.test(x)))];
     if (viewers.length > 200) errors.push({ field: 'viewers', sentence: 'The viewer list holds at most 200 accounts.' });
   }
-  return errors.length ? { ok: false, errors } : { ok: true, value: { periodDays, changeRequestTypes, standardRequestTypes, exception, viewers } };
+  // Change managers (D9): the same shape as the viewer list
+  const cm = strList(input.changeManagers);
+  let changeManagers: string[] = [];
+  if (cm === null) errors.push({ field: 'changeManagers', sentence: 'The change-manager list must be a list of Atlassian account ids.' });
+  else {
+    const bad = cm.filter((x) => !ACCOUNT_ID.test(x));
+    if (bad.length) errors.push({ field: 'changeManagers', sentence: `${bad.length} entr${bad.length === 1 ? 'y is' : 'ies are'} not an Atlassian account id. An id looks like 712020:0e31ef96-…; copy it from the person's profile URL.` });
+    changeManagers = [...new Set(cm.filter((x) => ACCOUNT_ID.test(x)))];
+    if (changeManagers.length > 50) errors.push({ field: 'changeManagers', sentence: 'The change-manager list holds at most 50 accounts.' });
+  }
+  return errors.length ? { ok: false, errors } : { ok: true, value: { periodDays, changeRequestTypes, standardRequestTypes, exception, viewers, changeManagers } };
 }
 
 /** Creatable issue types of a project (asApp). null = not found / not allowed; 'error' = Jira did not answer. */
@@ -202,6 +215,7 @@ export async function getSettings(deps: Deps, v: AdminViewer) {
     exception: cfg.exception ?? null,
     exceptionTypes,
     viewers,
+    changeManagers: (await deps.store.get<{ accountIds: string[] }>(K.managers))?.accountIds ?? [],
   };
 }
 
@@ -224,6 +238,8 @@ export async function saveSettings(deps: Deps, v: AdminViewer, input: SettingsIn
   delete next.issueTypeIds; // the request-type choice replaces the old issue-type override
   await deps.store.set(K.config, next);
   await deps.store.set(K.viewers, { accountIds: res.value.viewers });
+  // D9: a Settings page loaded before this build sends no changeManagers field; then the stored list is left as it is.
+  if (input.changeManagers !== undefined) await deps.store.set(K.managers, { accountIds: res.value.changeManagers });
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true as const,

@@ -14,12 +14,21 @@ import { frozenView, download } from './audit.js';
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '' };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
 
-  const load = async () => { d = await call('getPage', { period: st.period }); };
+  // D9 (P0 11): on a site with no ghost, the card plays the two boards on the site's latest approved change. Its
+  // record facts come from the same getRow the detail view uses (storage only), fetched once per key.
+  const loadCard = async () => {
+    const latest = d && d.site && d.site.ghost === 0 && d.site.approved && d.site.approved[0];
+    if (!latest) { st.card = null; return; }
+    if (st.card && st.card.key === latest.key) return;
+    const r = await optional('getRow', { key: latest.key });
+    st.card = { key: latest.key, row: r && r.ok ? r.row : null, det: r && r.ok ? r.detail || null : null };
+  };
+  const load = async () => { d = await call('getPage', { period: st.period }); await loadCard(); };
   // D7 (P0 4): period, freeze, frozen view, export.
   const setNote = (text, warn = false) => { st.fnote = text; st.fnoteWarn = warn; };
   const pickPeriod = async (v) => {
@@ -73,17 +82,32 @@ async function pageApp(ctx, live) {
     await load(); render();
   };
   const open = async (key) => {
-    st.key = key; st.raw = false; st.ask = false; st.det = null;
+    st.key = key; st.raw = false; st.ask = false; st.det = null; st.dnote = ''; st.dbusy = false;
     const r = await optional('getRow', { key });
     st.det = r && r.ok ? r.detail || null : null;
-    if (r && r.ok && r.row) { const i = d.rows.findIndex((x) => x.key === key); if (i >= 0) d.rows[i] = r.row; }
+    // A change opened from the card may be outside the period in view: show it anyway (D9).
+    if (r && r.ok && r.row) { const i = d.rows.findIndex((x) => x.key === key); if (i >= 0) d.rows[i] = r.row; else d.rows.push(r.row); }
+    const cur = d.rows.find((x) => x.key === key);
+    st.dval = cur && cur.disposition ? cur.disposition.value : ''; st.dreason = cur && cur.disposition ? cur.disposition.reason : '';
     render(true);
     window.scrollTo(0, 0);
+  };
+  // D9 (P0 9): record or change the change manager's disposition of an exception row.
+  const dispose = async (key, value, reason) => {
+    if (st.dbusy) return;
+    st.dbusy = true; st.dnote = ''; st.dval = value; st.dreason = reason; render(false);
+    const r = await call('setDisposition', { key, value, reason });
+    st.dbusy = false;
+    st.dwarn = !!(r.error || r.allowed === false || !r.ok);
+    st.dnote = [r.sentence, r.action].filter(Boolean).join(' ') || 'The disposition was not saved.';
+    if (!st.dwarn) { await load(); const g = await optional('getRow', { key }); if (g && g.ok && g.row) { const i = d.rows.findIndex((x) => x.key === key); if (i >= 0) d.rows[i] = g.row; else d.rows.push(g.row); } }
+    render(false);
+    const el = root.querySelector('#dnote'); el && el.focus();
   };
   const back = () => { cancelAll(); st.key = null; st.fz = null; render(); const el = root.querySelector('.lr'); el && el.focus({ preventScroll: true }); };
   const goSettings = () => { st.tab = 'settings'; st.key = null; render(); };
   const act = {
-    live, scan, open, settings: goSettings, pickPeriod, customPeriod, freeze, openFreeze, exportFz,
+    live, scan, open, dispose, settings: goSettings, pickPeriod, customPeriod, freeze, openFreeze, exportFz,
     note: (t) => { setNote(t); render(false); },
     fzMore: () => { st.fzLimit += 400; render(false); },
     filter: (v) => { st.filter = v; st.limit = 60; render(); },
@@ -148,7 +172,7 @@ async function pageApp(ctx, live) {
     if (st.key) {
       const row = d.rows.find((r) => r.key === st.key);
       if (!row) { st.key = null; return render(); }
-      const v = detailView(row, st.det, st, { ...act, admin: d.admin });
+      const v = detailView(row, st.det, st, { ...act, admin: d.admin, canDispose: !!d.canDispose });
       st.cmp = v.cmp; st.after = v.after;
       mount(root, bar(), h('main', { class: 'pad' }, v.el));
       if (v.cmp) {
@@ -160,8 +184,14 @@ async function pageApp(ctx, live) {
       return;
     }
     const total = d.counts ? d.counts.total : 0;
-    if (total === 0 && !d.period) { mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null)); return; }
-    mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching })));
+    if (total === 0 && !d.period) mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching, card: st.card, busy: st.busy }), act.busy || st.busy ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note && !(d.scan && d.scan.phase === 'failed') ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null));
+    else mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching, card: st.card })));
+    // D9 (P0 11): the card's board plays once per change per session, like the detail board; later renders show the result.
+    const cb = root.querySelector('.repro .cmp');
+    if (cb && st.card) {
+      if (!animate || still() || !firstOpen('card:' + st.card.key)) play(cb, null, true, true);
+      else document.fonts.ready.then(() => setTimeout(() => { if (cb.isConnected) play(cb, null, false, true); }, 120));
+    }
   }
 
   render();

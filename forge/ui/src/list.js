@@ -1,7 +1,9 @@
 // A: the global page. Split-flap count headline, then the calm list (direction 1), filters by verdict.
 import { h, timeLocal, plural } from './dom.js';
 import { flap, flipOnce } from './flap.js';
-import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, meta, isGhost, tag, answerLine, voteLabel } from './verdict.js';
+import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, meta, isGhost, tag, answerLine, voteLabel, dispositionLine } from './verdict.js';
+import { matchBoard } from './detail.js';
+import { openIssue } from './api.js';
 import { banner } from './states.js';
 import { periodBar, populationNotes, freezeBox, periodLabel } from './audit.js';
 
@@ -30,17 +32,41 @@ function hero(d) {
   return el;
 }
 
-/** D6 (P0 1): a site with no ghost yet shows how to make one with your own name, instead of a dead "0 GHOSTS" page. */
+/** D6 (P0 1): a site with no ghost yet shows how to make one with your own name, instead of a dead "0 GHOSTS" page.
+ *  D9 (P0 11): the card no longer depends on the period in view or on a finished first scan (the condition is the whole
+ *  site's ghost count, d.site). It lists this site's own changes: the ones waiting for approval now (step 1), and the
+ *  latest ones a person approved, with the two boards playing on the newest. Nothing here is seeded or invented. */
+export const showReproduce = (d) => (d.site ? d.site.ghost === 0 : !!d.counts && d.counts.ghost === 0 && !d.period);
+
 export function reproduceCard(d, act) {
   const watching = !!act.watching;
+  const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
+  const scanned = !!(d.health && d.health.lastScan);
+  const latest = site.approved[0] || null;
+  const card = act.card && latest && act.card.key === latest.key && act.card.row ? act.card : null;
+  const mb = card ? matchBoard(card.row, card.det) : null;
+  const day = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
   return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
     h('div', { class: 'over' }, 'Not reproduced on this site yet'),
     h('h2', { id: 'reproh', class: 'rh disp' }, 'Reproduce it here in 90 s'),
-    h('p', { class: 'dp' }, 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space with change approvals.'),
+    mb ? h('div', { class: 'rboard' },
+      h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
+        h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
+      mb.cmp, mb.head,
+      h('p', { class: 'dp next' }, h('b', null, 'Make the last line not match: 3 steps ↓'))) : null,
+    h('p', { class: 'dp' }, scanned
+      ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space with change approvals.'
+      : 'This site has not finished its first scan yet, so no change is listed here. The recipe works the same: make a ghost with your own name. You need project admin on a service space with change approvals.'),
     h('ol', { class: 'steps' },
-      h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Raise it on behalf of a colleague, so you are not its reporter.'),
+      h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Raise it on behalf of a colleague, so you are not its reporter.',
+        scanned ? h('span', { class: 'cand' }, site.waiting.length
+          ? ['Waiting for approval on this site now: ', site.waiting.map((w, i) => [i ? ', ' : '', h('button', { class: 'linkbtn', title: w.requestType || '', onclick: () => openIssue(w.key) }, w.key)]), '. Check that you are one of its approvers.']
+          : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
       h('li', null, h('b', null, 'Add a rule: '), 'Project settings → Automation → Create rule. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. In Rule details set ', h('b', { class: 'hl' }, 'Actor: you'), '. Turn it on.'),
       h('li', null, h('b', null, 'Comment on that change. '), 'The rule approves it under your name. The row lands here within seconds, credited to you, without waiting for the hourly re-check.')),
+    scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',
+      site.approved.map((a, i) => [i ? ' · ' : '', h('button', { class: 'linkbtn', onclick: () => act.open(a.key) }, a.key), ` ${a.credited}, ${day(a.completedAt)}`])) : null,
+    scanned && !site.approved.length ? h('p', { class: 'cand' }, site.total ? `None of the ${site.total} changes scanned on this site has an approval a person made by hand, so there is no approved change to show the boards on yet.` : 'The scan found no change on this site yet.') : null,
     h('div', { class: 'acts' },
       d.admin ? h('button', { class: 'btn pri', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now') : null,
       h('button', { class: 'btn', 'aria-expanded': String(!!act.showRec), onclick: act.toggleRec }, act.showRec ? 'Hide the recording' : 'Watch the labelled recording')),
@@ -55,7 +81,9 @@ function row(r, open) {
   const g = isGhost(r.verdict);
   const gap = r.verdict === 'NO_APPROVAL_RECORD';
   const noPerson = !r.credited || r.credited === '—';
-  const label = `${r.key}, ${m.label}. Jira credits ${noPerson ? 'nobody' : r.credited}; vote recorded: ${r.recordedVote}. ${r.sentence}${r.answer ? ' ' + answerLine(r.answer) + '.' : ''}`;
+  // D9 (P0 9): every exception row says what the change manager decided, or that nothing is decided yet.
+  const disp = r.disposition ? dispositionLine(r.disposition) : r.needsDisposition ? 'No disposition yet · open the row to record one' : '';
+  const label = `${r.key}, ${m.label}. Jira credits ${noPerson ? 'nobody' : r.credited}; vote recorded: ${r.recordedVote}. ${r.sentence}${r.answer ? ' ' + answerLine(r.answer) + '.' : ''}${disp ? ' ' + disp + '.' : ''}`;
   const go = () => open(r.key);
   return h('div', { class: `lr${g ? ' g' : ''}${gap ? ' gap' : ''}`, role: 'link', tabindex: '0', 'aria-label': label,
     onclick: go, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } },
@@ -69,7 +97,8 @@ function row(r, open) {
       voteLabel(r.recordedVote).src ? h('small', { class: 'src' }, voteLabel(r.recordedVote).src) : null]),
   h('span', { class: 'v' }, tag(r.verdict)),
   (g || gap || EXCEPTIONS.includes(r.verdict) || OPEN_QUESTIONS.includes(r.verdict)) ? h('span', { class: 'sent' }, g ? h('b', null, 'Ghost: not attributable. ') : null, r.sentence) : null,
-  r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null);
+  r.answer ? h('span', { class: 'ans' }, answerLine(r.answer)) : null,
+  disp ? h('span', { class: 'ans dsp' + (r.disposition ? '' : ' need') }, disp) : null);
 }
 
 // Default view (Hana, D4): exceptions first, in severity order; every other verdict is ONE collapsed summary row, so a
@@ -128,6 +157,7 @@ function exceptionsList(d, st, act) {
     h('div', { class: 'lh', 'aria-hidden': 'true' }, h('span', null, 'Key'), h('span', null, 'Request type'), h('span', { class: 'c' }, 'Jira credits'), h('span'), h('span', { class: 'r' }, 'Vote recorded'), h('span', null, 'Verdict')),
     exc.map((r) => row(r, act.open)),
     exc.length === 0 ? h('div', { class: 'more' }, 'No exceptions: no ghost, no change that went ahead without approval, no self-approval.') : null,
+    exc.length && d.dispositions ? h('div', { class: 'subh' }, d.dispositions.needed ? `Dispositions: ${d.dispositions.recorded} of ${exc.length} recorded · ${d.dispositions.needed} still ${d.dispositions.needed === 1 ? 'needs' : 'need'} the change manager` : `Dispositions: all ${exc.length} recorded`) : null,
     // D8 (P0 8, seat 02): a pending step is not an exception; it is listed here, under its own heading, and not counted.
     open.length ? h('div', { class: 'subh' }, `Open questions, not counted as exceptions: ${open.length}`) : null,
     open.map((r) => row(r, act.open)),
@@ -145,13 +175,14 @@ function page(d, st, act, c, listEl) {
     hero(d),
     // D6 (hound B1): the old lede claimed the vote never existed; the rows show it as pending. Said as the records say it.
     h('p', { class: 'lede' }, 'A ghost: Jira credits a person with the approval, but that person’s own vote is not recorded as approved. In audit terms, the approval is not attributable to the approver of record.'),
+    // D9 (P0 11): on a site with no ghost the card comes right under the count, before the population small print.
+    showReproduce(d) ? reproduceCard(d, act) : null,
     h('div', { class: 'meta' }, [last ? `last checked ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} confirmed (self-attested) · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
     populationNotes(d),
     act.liveNote ? h('div', { class: 'msg ok', role: 'status' }, act.liveNote) : null,
     act.busy ? h('div', { class: 'msg', role: 'status' }, act.busy) : null,
     act.note ? h('div', { class: 'msg warn', role: 'status' }, act.note) : null,
     banner(d, act),
-    c.ghost === 0 && c.total > 0 && !d.period ? reproduceCard(d, act) : null,
     freezeBox(d, st, act),
     h('div', { class: 'filters', role: 'group', 'aria-label': 'Filter by verdict' },
       chip('EXCEPTIONS', EXCEPTIONS.reduce((n, v) => n + ((c.byVerdict && c.byVerdict[v]) || 0), 0), 'Exceptions'),

@@ -9,7 +9,7 @@ import { runScan, getConfig } from '../src/scan.ts';
 import { setViewers } from '../src/page.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from '../src/freeze.ts';
 import {
-  MAX_FREEZES, WORKED_EXAMPLE, canonical, coverage, fingerprint, fingerprintOf, headerLine, fpHeaderOf, quarterPeriod, reproducibleJql, RECOMPUTE_PY,
+  MAX_FREEZES, WORKED_EXAMPLE, WORKED_EXAMPLE_V2, canonical, coverage, fingerprint, fingerprintOf, headerLine, fpHeaderOf, quarterPeriod, reproducibleJql, RECOMPUTE_PY,
   type FpRow,
 } from '../src/period.ts';
 import { EXCEPTION_VERDICTS } from '../src/core-adapter.ts';
@@ -36,7 +36,7 @@ async function ready(cfg: Record<string, unknown> = {}, opts: Parameters<typeof 
 }
 
 /** An auditor's own recompute from the CSV text alone (the method printed in the file, nothing from the app). */
-function auditorRecompute(csv: string): string {
+function auditorRecompute(csv: string, n = 13): string {
   const lines = csv.split('\r\n');
   const line1 = lines.find((l) => l.startsWith('# fingerprint_header_line: '))!.slice('# fingerprint_header_line: '.length);
   const body = lines.filter((l) => !l.startsWith('#')).join('\r\n');
@@ -47,11 +47,12 @@ function auditorRecompute(csv: string): string {
     else if (ch === '"') q = true; else if (ch === ',') { cur.push(cell); cell = ''; } else if (ch === '\r' && body[i + 1] === '\n') { cur.push(cell); rows.push(cur); cur = []; cell = ''; i++; } else cell += ch;
   }
   const u = (c: string) => (c.startsWith("'") ? c.slice(1) : c);
-  const text = [line1, ...rows.slice(1).filter((r) => r.length > 1).map((r) => JSON.stringify(r.slice(0, 5).map(u)))].join('\n');
+  const text = [line1, ...rows.slice(1).filter((r) => r.length > 1).map((r) => JSON.stringify(r.slice(0, n).map(u)))].join('\n');
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-test('P0 7: the worked example is real, compact, UTF-8 and uses "" for empty values', () => {
+test('P0 7: the D8 (v2) worked example is real, compact, UTF-8 and uses "" for empty values (kept for D8 freezes; the v3 one is in d9.test.ts)', () => {
+  const WORKED_EXAMPLE = WORKED_EXAMPLE_V2;
   const text = canonical(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
   const lines = text.split('\n');
   assert.equal(lines.length, 3);
@@ -81,11 +82,11 @@ test('P0 7: an auditor recomputes a real export from the CSV alone: undated rows
   const fr: any = await freezePopulation(d, guest, {});
   assert.equal(fr.ok, true);
   const m = fr.freeze;
-  assert.equal(m.fpVersion, 'ghost-approval-freeze-v2');
+  assert.equal(m.fpVersion, 'ghost-approval-freeze-v3', 'D9: new freezes are v3 (13 columns per row line)');
   assert.equal(m.headerLine, headerLine(fpHeaderOf(m)));
   const csv: any = await exportFreeze(d, guest, { id: m.id, format: 'csv' });
   assert.ok(/^ENGS-40,GHOST,''Quote Müller,/m.test(csv.content) && /^ENGS-41,GHOST,'=Formula,/m.test(csv.content));
-  assert.ok(/^SECOPS-165,NO_APPROVAL_RECORD,—,—,,/m.test(csv.content), 'an undated row: empty approval_completed cell');
+  assert.ok(/^SECOPS-165,NO_APPROVAL_RECORD,—,,—,,/m.test(csv.content), 'an undated row: empty account id and approval_completed cells');
   assert.equal(auditorRecompute(csv.content), m.fingerprint);
   for (const l of ['# fingerprint_header_line: ', '# fingerprint_example: ', '# request_type_ids: 108', '# jql_note: ', '# scan_jql: issuetype in (10009) ORDER BY updated DESC, key DESC', '# py| import csv']) assert.ok(csv.content.includes(l), l);
   assert.equal(RECOMPUTE_PY.length, 9);

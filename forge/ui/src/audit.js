@@ -120,16 +120,24 @@ export function frozenView(r, st, act) {
       fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'}${m.fpVersion ? ` · ${m.complete ? 'complete' : 'incomplete'}` : ''} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
       m.coverage ? fact('Completeness', m.coverage) : null,
       fact('Scan', `${m.scanId} · finished ${dateTimeLocal(m.scanFinishedAt)}`),
-      fact('Frozen', `${dateTimeLocal(m.frozenAt)} by account ${m.frozenBy} · build ${m.build}`)),
+      // D9 (P0 10): who froze it, by name and by account id (the id is in the fingerprinted header line of a v3 freeze).
+      fact('Frozen', `${dateTimeLocal(m.frozenAt)} (${m.frozenAt} UTC) · build ${m.build}`),
+      fact('Frozen by', m.frozenByName ? [m.frozenByName, ' · account id ', h('code', { class: 'mono' }, m.frozenBy)] : ['account id ', h('code', { class: 'mono' }, m.frozenBy), m.frozenByName === '' ? ' · no display name on record' : '']),
+      r.columnNotes ? fact('Columns', h('ul', { class: 'cnotes' }, r.columnNotes.map((n) => h('li', null, n)))) : null),
     h('h2', { class: 'fh2' }, r.sinceFreeze.changed ? `Changed since freeze: ${plural(r.sinceFreeze.changed, 'row')}` : 'Unchanged on the latest scan'),
     r.sinceFreeze.changed ? h('ul', { class: 'diff' }, r.sinceFreeze.items.map((it) => h('li', null, diffText(it))), r.sinceFreeze.changed > r.sinceFreeze.items.length ? h('li', null, `… ${r.sinceFreeze.changed - r.sinceFreeze.items.length} more`) : null)
       : h('p', { class: 'fp' }, 'Every frozen row reads the same on the latest scan for this period.'),
     h('div', { class: 'ft', role: 'table', 'aria-label': `Frozen rows: ${m.count}` },
-      h('div', { class: 'ftr fth', role: 'row' }, ['Key', 'Verdict', 'Jira credits', 'Vote recorded', 'Approval completed (UTC)', 'Answer (self-attested)'].map((t) => h('span', { role: 'columnheader' }, t))),
+      h('div', { class: 'ftr fth', role: 'row' }, ['Key', 'Verdict', 'Jira credits', 'Vote recorded', 'Approval completed (UTC)', 'Disposition · answer (self-attested)'].map((t) => h('span', { role: 'columnheader' }, t))),
       r.rows.slice(0, st.fzLimit || 200).map((x) => h('div', { class: 'ftr', role: 'row' },
-        h('span', { role: 'cell', class: 'mono' }, x.key), h('span', { role: 'cell' }, x.verdict), h('span', { role: 'cell' }, x.credited),
-        h('span', { role: 'cell' }, x.recordedVote), h('span', { role: 'cell', class: 'mono' }, x.completedDate ? x.completedDate.replace('T', ' ').slice(0, 19) : (x.created ? `— (created ${x.created.slice(0, 10)})` : '—')),
-        h('span', { role: 'cell' }, x.answer ? `${x.answer}${x.exceptionKey ? ' → ' + x.exceptionKey : ''}` : ''))),
+        h('span', { role: 'cell', class: 'mono' }, x.key, x.transitionId ? h('small', { class: 'idl' }, `history ${x.transitionId} · step ${x.stepId || '—'}`) : null),
+        h('span', { role: 'cell' }, x.verdict),
+        h('span', { role: 'cell' }, x.credited, x.creditedAccountId ? h('small', { class: 'idl mono' }, x.creditedAccountId) : null),
+        h('span', { role: 'cell' }, x.recordedVote, x.approverNames ? h('small', { class: 'idl' }, x.approverNames) : null),
+        h('span', { role: 'cell', class: 'mono' }, x.completedDate ? x.completedDate.replace('T', ' ').slice(0, 19) : (x.created ? `— (created ${x.created.slice(0, 10)})` : '—')),
+        h('span', { role: 'cell' },
+          x.disposition ? h('span', { class: 'fdisp' }, h('b', null, x.disposition), ` · “${x.dispositionReason}” · ${x.dispositionBy || 'account id ' + x.dispositionByAccountId}`, x.dispositionBy ? h('small', { class: 'idl mono' }, x.dispositionByAccountId) : null, h('small', { class: 'idl' }, x.dispositionAt.replace('T', ' ').slice(0, 19) + ' UTC')) : null,
+          x.answer ? h('span', { class: 'fans' }, `${x.answer}${x.exceptionKey ? ' → ' + x.exceptionKey : ''}${x.howApproved ? ` · how, in their words: ${x.howApproved}` : ''}`) : null))),
       r.rows.length > (st.fzLimit || 200) ? h('div', { class: 'more' }, h('button', { onclick: act.fzMore }, `Show more · ${r.rows.length - (st.fzLimit || 200)} not shown (all rows are in the CSV)`)) : null));
 }
 

@@ -17,6 +17,10 @@ export const K = {
   answerPrefix: 'ans:',
   row: (key: string) => `row:${key}`,
   rowPrefix: 'row:',
+  managers: 'cfg:managers',      // D9: { accountIds: string[] } change managers who may record dispositions (admin-set)
+  people: 'people',              // D9: { names: { [accountId]: displayName } } names looked up for "frozen by" / "disposition by"
+  disp: (key: string) => `disp:${key}`,        // D9: change-manager disposition of an exception row
+  dispPrefix: 'disp:',
   freezeIndex: 'frz-index',      // D7: { freezes: FreezeMeta[] } newest first (≤ 20)
   freezeChunk: (id: string, i: number) => `frz:${id}:${i}`, // D7: frozen rows, 400 per value (KVS value limit)
 } as const;

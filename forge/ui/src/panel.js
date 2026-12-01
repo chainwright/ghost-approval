@@ -4,18 +4,28 @@
 import { h, mount, dateTimeLocal } from './dom.js';
 import { flap, flipOnce } from './flap.js';
 import { call, openIssue } from './api.js';
-import { tag, isGhost, answerLine, voteKind } from './verdict.js';
+import { tag, isGhost, answerLine, voteKind, dispositionLine } from './verdict.js';
 
 const KBD = { yes: 'Y', no: 'N', rule: 'R' };
 const NOTE_MAX = 1000;
 
 export async function panelApp(root) {
-  let d = null, res = null, busy = false, note = '';
+  let d = null, res = null, busy = false, note = '', how = '', howText = '';
   const load = async () => { d = await call('getPanel'); render(); };
   const send = async (answer) => {
     if (busy) return;
     busy = true; render();
     res = await call('answer', { answer, note });
+    busy = false;
+    d = await call('getPanel');
+    render(true);
+  };
+  // D9 (P0 9): the follow-up after "Yes" / "I set up this rule". One choice, one line; kept as self-attested.
+  const sendHow = async () => {
+    if (busy) return;
+    if (!how) { res = { ok: false, sentence: 'Choose one of the answers.', action: 'Pick how you approved, then send.' }; render(true); return; }
+    busy = true; render();
+    res = await call('answerHow', { choice: how, text: howText });
     busy = false;
     d = await call('getPanel');
     render(true);
@@ -38,12 +48,32 @@ export async function panelApp(root) {
     return h('div', { class: 'done' },
       h('span', { class: 'lampw', style: { color } }, h('span', { class: 'lamp ' + lamp, 'aria-hidden': 'true' }), title),
       h('p', null, `Recorded ${dateTimeLocal(a.at)}. `, a.commentWritten ? 'Added to this change as an internal comment.' : 'The internal comment is not written yet.'),
-      a.status === 'ratified' ? h('p', null, 'Self-attested: your word, not approval evidence. The change still reads as not attributable to an approval.') : null,
+      a.status !== 'disputed' ? h('p', null, 'Self-attested: your word, not approval evidence. The change still reads as not attributable to an approval.') : null,
       a.note ? h('p', null, `Your note: “${a.note}”`) : null,
+      a.how ? h('p', null, h('b', null, 'How you approved, in your words: '), a.how.label, a.how.text ? ` · “${a.how.text}”` : '', a.how.commentWritten ? '' : ' (the internal comment is not written yet)') : null,
+      a.how && !a.how.commentWritten ? h('div', { class: 'acts' }, h('button', { class: 'btn', disabled: busy, onclick: () => { how = a.how.choice; howText = a.how.text; sendHow(); } }, busy ? 'Sending…' : 'Finish the write-back')) : null,
+      howForm(),
+      d.nextStep ? h('p', { class: 'nextstep' }, d.nextStep) : null,
       a.status === 'disputed' ? h('p', null, a.exceptionKey
         ? ['Exception ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, a.exceptionKey), ' is open and linked for the change manager.']
         : 'No exception item is open yet.') : null,
       !a.complete ? h('div', { class: 'acts' }, h('button', { class: 'btn', disabled: busy, onclick: () => send(a.answer) }, busy ? 'Sending…' : 'Finish the write-back')) : null);
+  }
+
+  function howForm() {
+    const w = d && d.wasThisYou;
+    const q = w && w.how;
+    if (!q) return null;
+    const max = q.max || 300;
+    const cnt = h('div', { id: 'howcount', class: 'count' }, `${howText.length} / ${max}`);
+    const inp = h('input', { id: 'howtext', type: 'text', maxlength: String(max), 'aria-describedby': 'howcount', value: howText, placeholder: 'For example: CAB minutes 3 Nov, item 4', oninput: (e) => { howText = e.target.value; cnt.textContent = `${howText.length} / ${max}`; } });
+    return h('form', { class: 'howq', 'aria-labelledby': 'howh', onsubmit: (e) => { e.preventDefault(); sendHow(); } },
+      h('h3', { class: 'ask disp', id: 'howh' }, q.question),
+      h('fieldset', { class: 'dopts' }, h('legend', { class: 'sr' }, q.question),
+        q.options.map((o) => h('label', { class: 'dopt' }, h('input', { type: 'radio', name: 'how', value: o.value, checked: how === o.value, onchange: () => { how = o.value; } }), h('span', null, o.label)))),
+      h('label', { class: 'lbl', for: 'howtext' }, 'In your words: where is it written down? (needed for “Another way”)'), inp, cnt,
+      h('div', { class: 'acts' }, h('button', { class: 'btn', type: 'submit', disabled: busy }, busy ? 'Sending…' : 'Send')),
+      h('p', { class: 'fine' }, 'Added to the change as an internal comment, as your own statement. It is not approval evidence.'));
   }
 
   function render(focusResult = false) {
@@ -79,7 +109,9 @@ export async function panelApp(root) {
         h('p', { class: 'kv' }, h('b', null, 'Jira credits: '), r.credited, ' · ', h('b', null, 'Their recorded vote: '), r.recordedVote),
         h('p', { class: 'kv' }, r.sentence),
         a ? (w ? answered(a) : h('p', { class: 'kv' }, h('b', null, answerLine(a)), a.exceptionKey ? [' · ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, `Open ${a.exceptionKey}`)] : null))
-          : h('p', { class: 'fine' }, r.action));
+          : h('p', { class: 'fine' }, r.action),
+        // D9 (P0 9): what the change manager decided, for everyone who sees this panel.
+        r.disposition ? h('p', { class: 'kv' }, dispositionLine(r.disposition)) : null);
     }
     const out = [card];
     if (res) out.push(h('div', { class: 'msg ' + (res.ok ? 'ok' : 'warn'), role: 'status', tabindex: '-1', id: 'res' }, res.sentence, res.action ? ' ' + res.action : ''));

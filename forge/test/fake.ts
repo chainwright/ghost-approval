@@ -70,7 +70,9 @@ export interface FakeJira {
 
 /** D8: options for the population search. updated = newest first in key order (the search is updated DESC); status = the
  *  fixture's own last status in History; reporter = none unless given (fixtures carry no reporter). */
-export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string> }
+/** D9: people = account id → display name, served by the "reported / created / assigned" work-item search the app uses to
+ *  name an account without a user-read scope. */
+export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string> }
 export const lastStatusOf = (fx: Fx): string | undefined => [...(fx.changelog?.values ?? [])].reverse().flatMap((e: any) => e.items ?? []).find((i: any) => i.field === 'status')?.toString ?? undefined;
 export const FAKE_UPDATED_BASE = Date.parse('2026-11-29T11:00:00Z');
 export const fakeUpdated = (i: number) => new Date(FAKE_UPDATED_BASE - i * 86_400_000).toISOString();
@@ -95,6 +97,11 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
       if (path === '/rest/api/3/search/jql' && method === 'POST' && String(body?.jql ?? '').includes('ghost-approval-exception')) {
         const pk = /project = "([^"]+)"/.exec(String(body.jql))?.[1];
         return { status: 200, body: { issues: fj.writes.issues.filter((i) => i.fields.project.key === pk && (i.fields.labels ?? []).includes('ghost-approval-exception')).map((i) => ({ key: i.key, fields: { summary: i.fields.summary } })), isLast: true } };
+      }
+      if (path === '/rest/api/3/search/jql' && method === 'POST' && /^reporter = "/.test(String(body?.jql ?? ''))) {
+        const id = /^reporter = "([^"]+)"/.exec(String(body.jql))![1]!;
+        const name = opts.people?.[id];
+        return { status: 200, body: { issues: name ? [{ key: 'ENGS-1', fields: { reporter: { accountId: 'someone-else', displayName: 'Someone Else' }, creator: null, assignee: { accountId: id, displayName: name } } }] : [] } };
       }
       if (path === '/rest/api/3/issue' && method === 'POST') {
         const key = `${body.fields.project.key}-${900 + fj.writes.issues.length + 1}`;

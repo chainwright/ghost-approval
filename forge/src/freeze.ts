@@ -10,9 +10,11 @@ import { K } from './keys.ts';
 import { getConfig, loadRows, type Health, type ScanConfig, type StoredRow } from './scan.ts';
 import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts';
 import { answersFor, type PublicAnswer } from './loop.ts';
+import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposition.ts';
+import { displayNameOf, namesFromRows } from './people.ts';
 import type { Catalog } from './settings.ts';
 import {
-  CHUNK, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
+  CHUNK, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, FP_V3, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
   fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
@@ -20,13 +22,20 @@ import { discoverFields } from './fields.ts';
 
 const ANSWER_WORDS: Record<PublicAnswer['status'], string> = { ratified: 'confirmed (self-attested)', disputed: 'disputed', rule: 'rule' };
 
-export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null): FrozenRow {
-  const p = toPageRow(r, answer);
+export function frozenRowOf(r: StoredRow, answer: PublicAnswer | null, disposition: PublicDisposition | null = null): FrozenRow {
+  const p = toPageRow(r, answer, disposition);
   const pd = periodDateOf(r);
   return {
     key: r.key, verdict: r.verdict, credited: p.credited, recordedVote: p.recordedVote, completedDate: r.completedAt ?? '',
     requestType: p.requestType, created: r.createdAt ?? '', periodBasis: pd.basis, sentence: r.sentence,
     answer: answer ? ANSWER_WORDS[answer.status] : '', exceptionKey: answer?.exceptionKey ?? '',
+    // D9 (P0 10 + P0 9): identity and disposition, fingerprinted; names and the self-attested "how" for reading.
+    creditedAccountId: p.creditedAccountId, approverDecisions: p.approverDecisions, transitionId: p.transitionId, stepId: p.stepId,
+    disposition: disposition ? DISPOSITIONS[disposition.value].csv : '', dispositionReason: disposition?.reason ?? '',
+    dispositionByAccountId: disposition?.byAccountId ?? '', dispositionAt: disposition?.at ?? '',
+    dispositionBy: disposition ? `${disposition.by}${disposition.byIsCredited ? ' (also the person Jira credits)' : ''}`.trim() : '',
+    approverNames: p.approverNames,
+    howApproved: answer?.how ? `${answer.how.label}${answer.how.text ? `: ${answer.how.text}` : ''}` : '',
   };
 }
 
@@ -38,7 +47,8 @@ async function currentPopulation(deps: Deps, p: Period | null) {
   const inPeriod = filterPeriod(all, p);
   const allowed = inPeriod.rows.filter((r) => projects.includes(projectOf(r.key)));
   const answers = await answersFor(deps, allowed);
-  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
+  const disps = await dispositionsFor(deps, allowed);
+  const rows = allowed.map((r) => frozenRowOf(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null)).sort((a, b) => compareKeys(a.key, b.key));
   return { ledger, cfg, all, rows, projects, outsidePeriod: all.length - inPeriod.rows.length, undated: inPeriod.undated, withheldProjects: inPeriod.rows.length - allowed.length };
 }
 
@@ -69,6 +79,8 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
   const meta: FreezeMeta = {
     id, frozenAt: at, frozenBy: v.accountId ?? 'unknown', build: APP_BUILD,
+    // D9 (P0 10): the name beside the account id, from the records the app already read or one work-item search.
+    frozenByName: await displayNameOf(deps, v.accountId, namesFromRows(cur.all)),
     period: pp.period ? { from: pp.period.from, to: pp.period.to, label: pp.period.label } : null,
     basis: PERIOD_BASIS_WORDS,
     jql: reproducibleJql({ issueTypeIds, requestTypeNames: rtIds.length && rtNames.length === rtIds.length ? rtNames : [], ...(fields.requestType ? { requestTypeField: fields.requestType } : {}), period: pp.period }),
@@ -103,9 +115,10 @@ export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
   if (!meta) return { ok: false, sentence: 'That frozen population was not found.', action: 'Open one from the list of frozen populations.' };
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
-  const diff = diffRows(rows, cur.rows);
+  const diff = diffRows(rows, cur.rows, 50, meta.fpVersion === FP_V3);
   return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
-    ...(meta.fpVersion === FP_VERSION ? { example: WORKED_EXAMPLE_TEXT(), jqlNote: JQL_NOTE } : {}) };
+    ...(hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {}),
+    ...(meta.fpVersion === FP_V3 ? { columnNotes: COLUMN_NOTES } : {}) };
 }
 
 /** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */
@@ -115,7 +128,7 @@ export async function latestFreezeSummary(deps: Deps) {
   if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
-  const diff = diffRows(rows, cur.rows, 20);
+  const diff = diffRows(rows, cur.rows, 20, m.fpVersion === FP_V3);
   return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 

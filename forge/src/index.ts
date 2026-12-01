@@ -7,7 +7,8 @@ import { handleUpdated } from './snapshot.ts';
 import { classifyLive, runScan, shouldClassifyLive, type ScanState } from './scan.ts';
 import { panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
 import { getSettings, saveSettings } from './settings.ts';
-import { answerGhost } from './loop.ts';
+import { answerGhost, answerHow } from './loop.ts';
+import { setDisposition } from './disposition.ts';
 import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from './freeze.ts';
@@ -36,12 +37,14 @@ page.define('setPeriod', (req) => safe('setPeriod', () => setPeriod(forgeDeps, v
 page.define('getSettings', (req) => safe('getSettings', () => getSettings(forgeDeps, viewer(req.context))));
 page.define('saveSettings', (req) => safe('saveSettings', () => saveSettings(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
 page.define('getPulse', (req) => safe('getPulse', () => pulse(forgeDeps, viewer(req.context))));
+page.define('setDisposition', (req) => safe('setDisposition', () => setDisposition(forgeDeps, viewer(req.context), (req.payload as any) ?? {})));
 page.define('getRow', (req) => safe('getRow', () => rowDetail(forgeDeps, viewer(req.context), (req.payload as any)?.key)));
 export const pageResolver = page.getDefinitions();
 
 const panel = new Resolver();
 panel.define('getPanel', (req) => safe('getPanel', () => panelData(forgeDeps, viewer(req.context), (req.context as any)?.extension?.issue?.key)));
 panel.define('answer', (req) => safe('answer', () => answerGhost(forgeDeps, { accountId: (req.context as any)?.accountId }, (req.context as any)?.extension?.issue?.key, (req.payload as any)?.answer, (req.payload as any)?.note)));
+panel.define('answerHow', (req) => safe('answerHow', () => answerHow(forgeDeps, { accountId: (req.context as any)?.accountId }, (req.context as any)?.extension?.issue?.key, (req.payload as any)?.choice, (req.payload as any)?.text)));
 export const panelResolver = panel.getDefinitions();
 
 /** avi:jira:updated:issue → snapshot; then classify that change at the approval moment and admit it to the population
