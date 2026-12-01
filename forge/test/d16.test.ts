@@ -15,7 +15,7 @@ import { runScan } from '../src/scan.ts';
 import * as scanMod from '../src/scan.ts';
 import { pageData, rowDetail, setViewers } from '../src/page.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from '../src/freeze.ts';
-import { setDisposition, type StoredDisposition } from '../src/disposition.ts';
+import { isOwnChange, setDisposition, type StoredDisposition } from '../src/disposition.ts';
 import * as periodMod from '../src/period.ts';
 import {
   CSV_COLUMNS, FP_V3, FP_V4, FP_VERSION, FINGERPRINT_METHOD, FINGERPRINT_METHOD_V3, RECOMPUTE_PY, WORKED_EXAMPLE, WORKED_EXAMPLE_V4,
@@ -100,9 +100,25 @@ test('P0 8: the person Jira credits cannot record the disposition of their own c
   assert.equal(again.sentence, SELF);
   const st = (await d.store.get<StoredDisposition>(K.disp('ENGS-41')))!;
   assert.deepEqual([st.value, st.by.accountId, st.history.length], ['exception', MANAGER, 0]);
-  // a change with no credited person (went ahead, no approval step) refuses nobody on this ground
-  const src = readFileSync(new URL('../src/disposition.ts', import.meta.url), 'utf8');
-  assert.ok(src.includes(SELF), 'the sentence lives in disposition.ts');
+  // only an exception row that credits the viewer is their own: a row with no credited person (implemented with no
+  // approval step, went ahead) refuses nobody on this ground, nor does a row that credits somebody else
+  assert.equal(isOwnChange({ verdict: 'NO_APPROVAL_IMPLEMENTED', credited: null } as any, ROMAN), false);
+  assert.equal(isOwnChange({ verdict: 'PROCEEDED_UNAPPROVED', credited: null } as any, ROMAN), false);
+  assert.equal(isOwnChange({ verdict: 'SELF_APPROVED', credited: { accountId: MANAGER } } as any, ROMAN), false);
+  assert.equal(isOwnChange({ verdict: 'SELF_APPROVED', credited: { accountId: ROMAN } } as any, ROMAN), true, 'a self-approved change is not signed off by its own approver either');
+  assert.equal(isOwnChange({ verdict: 'GHOST', credited: { accountId: ROMAN } } as any, undefined), false);
+  assert.equal(isOwnChange({ verdict: 'PERSON', credited: { accountId: ROMAN } } as any, ROMAN), false, 'not an exception row: no disposition to speak of');
+  // end to end: an exception row with no credited person takes a disposition from the same account that is refused on its own ghost
+  const j2 = fakeJira(FX, 100, { people: PEOPLE, approvals: { 'ENGS-31': { status: 200, body: { size: 0, values: [] } } }, status: { 'ENGS-31': 'Implementing' } });
+  const d2 = deps(j2, new MemStore());
+  await scanAll(d2);
+  const r31: any = await d2.store.get(K.row('ENGS-31'));
+  assert.deepEqual([r31.verdict, r31.credited], ['NO_APPROVAL_IMPLEMENTED', null]);
+  const roman = { accountId: ROMAN, isAdmin: async () => true };
+  assert.equal(((await rowDetail(d2, roman, 'ENGS-31')) as any).disposeBlocked, null);
+  const free: any = await setDisposition(d2, roman, { key: 'ENGS-31', value: 'standard_change', reason: 'Standard change SC-3' });
+  assert.equal(free.ok, true, free.sentence);
+  assert.equal(((await setDisposition(d2, roman, { key: 'ENGS-40', value: 'exception', reason: 'my own ghost' })) as any).sentence, SELF);
 });
 
 test('P0 8: a self-disposition stored by an earlier build stays readable and flagged, and nothing stored is rewritten', async () => {
