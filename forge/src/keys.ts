@@ -3,7 +3,9 @@ export const K = {
   fields: 'cfg:fields',          // FieldIds, cached 24 h
   config: 'cfg:scan',            // ScanConfig (admin-set)
   viewers: 'cfg:viewers',        // { accountIds: string[] } (admin-set allow-list)
-  scanState: 'scan:state',       // ScanState (resumable)
+  scanState: 'scan:state',       // ScanState (resumable); D12: without the queue
+  scanQueue: (scanId: string, i: number) => `scan:q:${scanId}:${i}`, // D12: the scan's queue, cut by size (KVS value limit)
+  scanQueuePrefix: 'scan:q:',
   ledger: 'scan:ledger',         // { scanId, at, keys: string[] }
   health: 'health',              // Health record (About block)
   trigger: 'health:trigger',     // trigger counters

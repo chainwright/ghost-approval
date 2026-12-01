@@ -8,6 +8,7 @@ import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { effectiveChangeTypes, loadCatalog, noChangeTypesSentence } from './settings.ts';
+import { chunkRows } from './period.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
   type ApprovalsRead, type ChangelogEntry, type Row, type Snapshot, type StepType, type VerdictClass,
@@ -45,7 +46,11 @@ export interface ScanState {
   /** When the admin chose request types: only changes of these request types (or with no request type) are kept. */
   requestTypeIds?: string[];
   nextPageToken?: string;
-  queue: QueueEntry[];
+  /** Only on a state written by build 0.11.0-d11 or older: the whole queue inside this one value. D12: the queue lives
+   *  in its own stored values (K.scanQueue), cut by size; `queued` is how many changes it holds, `queueParts` how many values. */
+  queue?: QueueEntry[];
+  queued?: number;
+  queueParts?: number;
   cursor: number;
   finishedAt?: string;
   leaseUntil?: number;
@@ -64,6 +69,39 @@ export interface ScanState {
   /** D7: changes on the population issue types left out because their request type is not a Change type. */
   excludedOtherType?: number;
 }
+
+/** D12: one queue entry is about 165 B as JSON, so 2,000 of them in one value were about 330 KB, over the 240 KiB a
+ *  stored value may hold (the same limit the freeze met in D11). The queue is cut by size and, as a second guard, by count. */
+export const QUEUE_PART_BYTES = 150_000;
+export const QUEUE_PART_ROWS = 1000;
+export const queuedOf = (s: Pick<ScanState, 'queue' | 'queued'> | undefined | null): number => (s ? s.queued ?? s.queue?.length ?? 0 : 0);
+
+/** The scan's queue: from its own stored values, or from inside the state when an older build wrote it there. */
+export async function loadQueue(deps: Deps, s: ScanState): Promise<QueueEntry[]> {
+  if (s.queueParts === undefined) return s.queue ?? [];
+  const out: QueueEntry[] = [];
+  for (let i = 0; i < s.queueParts; i++) out.push(...((await deps.store.get<QueueEntry[]>(K.scanQueue(s.id, i))) ?? []));
+  // A part written after the state was last saved may hold more than the state knows of: the state decides.
+  return out.slice(0, s.queued ?? out.length);
+}
+
+/** Write the queue's stored values, then leave the state ready to be saved. The queue only grows at its end (or is cut
+ *  at the cap), so every part before the last one written earlier is unchanged and is not written again. */
+async function saveQueue(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<void> {
+  const parts = queue.length ? chunkRows(queue, QUEUE_PART_BYTES, QUEUE_PART_ROWS) : [];
+  const had = s.queueParts ?? 0;
+  for (let i = Math.max(0, had - 1); i < parts.length; i++) await deps.store.set(K.scanQueue(s.id, i), parts[i]);
+  for (let i = parts.length; i < had; i++) await deps.store.del(K.scanQueue(s.id, i));
+  s.queueParts = parts.length; s.queued = queue.length; delete s.queue;
+}
+
+/** Remove stored queue values: every scan's but keepId's (the previous scan's, or ones a stopped invocation left), or,
+ *  with only = true, exactly keepId's (a scan whose queue the storage refused). */
+async function dropQueues(deps: Deps, keepId: string, only = false): Promise<void> {
+  for (const x of await deps.store.list(K.scanQueuePrefix)) if (x.key.startsWith(`${K.scanQueuePrefix}${keepId}:`) === only) await deps.store.del(x.key);
+}
+
+export const QUEUE_REFUSED = (n: number) => `The scan stopped: the app's storage did not take the list of ${n} changes it had found. Nothing of this scan was kept; the results of the last finished scan are unchanged. Press Scan again; if it repeats, a Jira admin can set a shorter scan window in Settings.`;
 
 export type SetupKind = 'no_approvals_field' | 'no_change_types';
 export const SETUP_COPY: Record<SetupKind, string> = {
@@ -322,7 +360,7 @@ export async function getConfig(deps: Deps): Promise<ScanConfig> {
 export interface ScanProgress { scanId: string; phase: ScanState['phase']; done: number; total: number; sentence: string; busy?: boolean }
 
 function progressOf(s: ScanState, busy = false): ScanProgress {
-  const total = s.queue.length;
+  const total = queuedOf(s);
   const sentence = s.phase === 'failed' ? (s.failure ?? 'The scan could not read the population of changes.')
     : s.phase === 'done' ? `Scan finished: ${total} changes classified.`
     : s.phase === 'search' ? `Finding changes… ${total} so far.` : `Classifying… ${s.cursor} of ${total}.`;
@@ -342,7 +380,8 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   if (stale) {
     const f = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg, !!opts.force);
-    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
+    await dropQueues(deps, s.id);
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || f.failed || pop.ids.length === 0 || !f.approvals) {
       s.phase = 'failed';
@@ -359,7 +398,20 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   if (!s || s.phase === 'done' || s.phase === 'failed') return progressOf(s!);
 
   const lease = async () => { s!.leaseUntil = deps.now() + LEASE_MS; await deps.store.set(K.scanState, s); };
-  await lease();
+  let queue = await loadQueue(deps, s);
+  // D12: a write the storage refuses ends this scan with a sentence and removes what it had written; the rows and the
+  // ledger of the last finished scan are not touched.
+  const refused = async (e: unknown): Promise<ScanProgress> => {
+    deps.log('scan: storage refused the queue', { queued: queue.length, name: (e as { name?: string })?.name ?? 'unknown' });
+    await dropQueues(deps, s!.id, true).catch(() => undefined);
+    s!.phase = 'failed'; s!.failure = QUEUE_REFUSED(queue.length); s!.finishedAt = new Date(deps.now()).toISOString();
+    s!.queued = 0; s!.queueParts = 0; s!.cursor = 0; delete s!.queue; delete s!.nextPageToken; delete s!.leaseUntil; delete s!.truncated; delete s!.readFrom;
+    await deps.store.set(K.scanState, s);
+    return progressOf(s!);
+  };
+  // A state an older build left mid-scan holds its queue inside: move it to its own values before going on.
+  if (s.queue) { try { await saveQueue(deps, s, queue); } catch (e) { return refused(e); } }
+  try { await lease(); } catch (e) { return refused(e); }
   const f = await discoverFields(deps);
   const left = () => opts.budgetMs - (deps.now() - t0);
 
@@ -376,46 +428,46 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     }
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
     // D8: an issue updated during the scan moves to the front of an updated-DESC search, so a later page can repeat a key.
-    const seen = new Set(s.queue.map((q) => q[0]));
+    const seen = new Set(queue.map((q) => q[0]));
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
       if (seen.has(e[0])) continue;
       if (keep && e[1] && !keep.has(e[1])) { s.excludedOtherType = (s.excludedOtherType ?? 0) + 1; continue; } // another request type on the same issue type (e.g. laptop ops)
       seen.add(e[0]);
-      s.queue.push(e);
+      queue.push(e);
     }
     const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
-    if (s.queue.length > cfg.maxIssues || (s.queue.length === cfg.maxIssues && more)) {
-      s.queue = s.queue.slice(0, cfg.maxIssues); s.truncated = true;
+    if (queue.length > cfg.maxIssues || (queue.length === cfg.maxIssues && more)) {
+      queue = queue.slice(0, cfg.maxIssues); s.truncated = true;
       // The last kept change is the oldest-updated one read: everything updated at or after it is in the population.
-      const last = s.queue[s.queue.length - 1];
+      const last = queue[queue.length - 1];
       if (last && last[8]) s.readFrom = last[8];
     }
     if (!more || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
     else s.nextPageToken = String(r.body.nextPageToken);
-    await lease();
+    try { await saveQueue(deps, s, queue); await lease(); } catch (e) { return refused(e); }
   }
 
   while (s.phase === 'classify' && left() > 4000) {
-    const batch = s.queue.slice(s.cursor, s.cursor + CONCURRENCY);
+    const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
     if (batch.length === 0) { s.phase = 'done'; break; }
     await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id).catch(() => {
       deps.log('scan: classify failed', { key: e[0] });
     })));
     s.cursor += batch.length;
-    if (s.cursor >= s.queue.length) s.phase = 'done';
+    if (s.cursor >= queue.length) s.phase = 'done';
     await lease();
   }
 
-  if (s.phase === 'done') await finish(deps, s);
+  if (s.phase === 'done') await finish(deps, s, queue);
   delete s.leaseUntil;
   await deps.store.set(K.scanState, s);
   return progressOf(s);
 }
 
-async function finish(deps: Deps, s: ScanState): Promise<void> {
+async function finish(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<void> {
   s.finishedAt = new Date(deps.now()).toISOString();
-  const keys = s.queue.map((e) => e[0]);
+  const keys = queue.map((e) => e[0]);
   await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
   const rows = await loadRows(deps, keys);
   const health: Health = {

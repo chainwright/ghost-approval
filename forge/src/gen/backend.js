@@ -116,7 +116,10 @@ var K = {
   viewers: "cfg:viewers",
   // { accountIds: string[] } (admin-set allow-list)
   scanState: "scan:state",
-  // ScanState (resumable)
+  // ScanState (resumable); D12: without the queue
+  scanQueue: (scanId, i) => `scan:q:${scanId}:${i}`,
+  // D12: the scan's queue, cut by size (KVS value limit)
+  scanQueuePrefix: "scan:q:",
   ledger: "scan:ledger",
   // { scanId, at, keys: string[] }
   health: "health",
@@ -705,7 +708,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.11.0-d11";
+var APP_BUILD = "0.12.0-d12";
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -921,605 +924,6 @@ async function saveSettings(deps, v, input) {
     action: "",
     errors: []
   };
-}
-
-// src/scan.ts
-var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
-var SETUP_COPY = {
-  no_approvals_field: "No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.",
-  no_change_types: "No request type on this site reads like a change. A Jira admin can choose the Change request types in Settings."
-};
-function setupOf(s) {
-  if (!s || s.phase !== "failed") return null;
-  if (s.setup) return s.setup;
-  if (/^This site has no Approvals field/.test(s.failure ?? "")) return "no_approvals_field";
-  if (/^No request type on this site reads like a change/.test(s.failure ?? "")) return "no_change_types";
-  return null;
-}
-var MAX_STEPS = 10;
-var MAX_VOTES = 50;
-function approverVotes(approvals, snapshot) {
-  const out = /* @__PURE__ */ new Map();
-  if (approvals && approvals.kind === "ok") {
-    for (const s of approvals.steps.slice(0, MAX_STEPS)) {
-      out.set(s.id, { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: s.approvers.slice(0, MAX_VOTES).map((a) => ({
-        accountId: a.approver.accountId,
-        ...a.approver.displayName ? { displayName: a.approver.displayName } : {},
-        decision: a.approverDecision,
-        source: "reread"
-      })) });
-    }
-  }
-  for (const s of (snapshot?.steps ?? []).slice(0, MAX_STEPS)) {
-    const cur = out.get(s.id) ?? { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: [] };
-    for (const a of s.approvers.slice(0, MAX_VOTES)) {
-      if (cur.votes.some((v) => v.accountId === a.approver.accountId) || cur.votes.length >= MAX_VOTES) continue;
-      cur.votes.push({ accountId: a.approver.accountId, ...a.approver.displayName ? { displayName: a.approver.displayName } : {}, decision: a.approverDecision, source: "snapshot", at: snapshot.at });
-    }
-    out.set(s.id, cur);
-  }
-  return [...out.values()].filter((s) => s.stepId);
-}
-var SEARCH_FIELDS = (f) => ["summary", "created", "updated", "status", "reporter", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
-var LEASE_MS = 6e4;
-var RESCAN_AFTER_MS = 55 * 6e4;
-var CONCURRENCY = 5;
-function countRows(rows) {
-  const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
-  for (const r of rows) {
-    c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
-    if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") c.ghost += 1;
-    if (EXCEPTION_VERDICTS.includes(r.verdict)) c.exceptions += 1;
-    if (r.verdict === "NO_APPROVAL_RECORD") c.noRecord += 1;
-  }
-  return c;
-}
-function countsLine(c) {
-  return `${c.total} change${c.total === 1 ? "" : "s"} \xB7 ${c.ghost} ghost \xB7 ${c.noRecord} no approval record`;
-}
-async function call2(deps, method, path, body) {
-  let r = await deps.jira(method, path, body);
-  if (r.status === 429) {
-    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
-    r = await deps.jira(method, path, body);
-  }
-  return r;
-}
-async function populationIssueTypes(deps, cfg, fresh = false) {
-  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
-  const cat = await loadCatalog(deps, fresh);
-  if (cat.failure) return { ids: [], failure: cat.failure };
-  const eff = effectiveChangeTypes(cfg, cat.requestTypes);
-  const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
-  return { ids, requestTypeIds: eff.map((r) => r.id), ...ids.length === 0 ? { nothing: noChangeTypesSentence(cat.requestTypes) } : {} };
-}
-function buildJql(ids, periodDays) {
-  const base = `issuetype in (${ids.join(", ")})`;
-  return `${base}${periodDays ? ` AND updated >= -${Math.floor(periodDays)}d` : ""} ORDER BY updated DESC, key DESC`;
-}
-function entryFrom(issue, f) {
-  const fields = issue?.fields ?? {};
-  const rt = f.requestType ? fields[f.requestType] : void 0;
-  const rtId = String(rt?.requestType?.id ?? "");
-  const rtName = String(rt?.requestType?.name ?? "");
-  const groups = f.approverGroups ? fields[f.approverGroups] : void 0;
-  const users = f.approvers ? fields[f.approvers] : void 0;
-  const step = Array.isArray(groups) && groups.length ? "g" : Array.isArray(users) && users.length ? "u" : "";
-  const e = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
-  const created = isoTime(fields.created);
-  e[5] = created ?? "";
-  e[6] = typeof fields.status?.name === "string" ? fields.status.name : "";
-  e[7] = typeof fields.reporter?.accountId === "string" ? fields.reporter.accountId : "";
-  e[8] = isoTime(fields.updated) ?? "";
-  while (e.length > 5 && !e[e.length - 1]) e.pop();
-  return e;
-}
-function isoTime(v) {
-  if (v && typeof v === "object") {
-    const d = v;
-    if (typeof d.epochMillis === "number" && Number.isFinite(d.epochMillis)) return new Date(d.epochMillis).toISOString();
-    return isoTime(d.iso8601);
-  }
-  if (typeof v !== "string" || !v) return void 0;
-  const t = Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
-  return Number.isFinite(t) ? new Date(t).toISOString() : void 0;
-}
-async function readChangelog(deps, key) {
-  const all = [];
-  for (let startAt = 0, pages = 0; pages < 20; pages++) {
-    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
-    if (r.status !== 200 || !Array.isArray(r.body?.values)) return void 0;
-    all.push(...r.body.values);
-    if (r.body.isLast !== false || r.body.values.length === 0) break;
-    startAt += r.body.values.length;
-  }
-  return toChangelog(all);
-}
-async function classifyKey(deps, entry, cfg, scanId) {
-  let e;
-  if (typeof entry === "string") {
-    const f = await discoverFields(deps);
-    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
-    e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
-  } else e = entry;
-  const [key, rtId, rtName, step, rtPresent, created, status, reporter] = e;
-  const a = await call2(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
-  const approvals = toApprovalsRead(a.status, a.body, "asApp");
-  const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
-  const changelog = needsChangelog ? await readChangelog(deps, key) : [];
-  const snaps = await snapshotsFor(deps, key);
-  const snapshot = pickSnapshot(snaps, changelog);
-  const stepType = step === "g" ? "group" : step === "u" ? "user" : void 0;
-  const row = classifyChange({
-    key,
-    approvals,
-    changelog,
-    snapshot,
-    stepType,
-    requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
-    standardChangeRequestTypes: cfg.standardRequestTypes,
-    ...status ? { currentStatus: status } : {},
-    ...reporter ? { reporter } : {}
-  });
-  if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: row.reason });
-  const stored = {
-    ...row,
-    label: VERDICT_LABEL[row.verdict],
-    scannedAt: new Date(deps.now()).toISOString(),
-    snapshotUsed: row.voteSource === "snapshot" || row.evidence.views.includes("snapshot")
-  };
-  if (rtName) stored.requestTypeName = rtName;
-  if (scanId) stored.scanId = scanId;
-  if (approvals.kind === "ok") {
-    const decided = approvals.steps.filter((x) => x.finalDecision !== "pending" && x.completedDate);
-    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
-    const done = own ? isoTime(own.completedDate) : void 0;
-    if (done) stored.completedAt = done;
-  }
-  if (created) stored.createdAt = created;
-  const votes = approverVotes(approvals, snapshot);
-  if (votes.length) stored.approvers = votes;
-  await deps.store.set(K.row(key), stored);
-  return stored;
-}
-function shouldClassifyLive(outcome, event, state) {
-  if (!state || !state.issueTypeIds?.length) return false;
-  if (outcome === "stored") return true;
-  if (outcome !== "no_approvals_in_payload") return false;
-  const it = event?.issue?.fields?.issuetype?.id;
-  return it === void 0 || it === null || state.issueTypeIds.includes(String(it));
-}
-async function classifyLive(deps, key) {
-  const state = await deps.store.get(K.scanState);
-  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: "no_scan_yet" };
-  const cfg = await getConfig(deps);
-  const f = await discoverFields(deps);
-  const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), "issuetype", "created"].join(",")}`);
-  if (r.status !== 200) return { admitted: false, reason: "issue_not_read" };
-  const fields = r.body?.fields ?? {};
-  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ""))) return { admitted: false, reason: "not_a_change_type" };
-  const e = entryFrom({ ...r.body, key }, f);
-  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: "other_request_type" };
-  const row = await classifyKey(deps, e, cfg, state.id);
-  const ledger = await deps.store.get(K.ledger);
-  let admitted = !!ledger && ledger.keys.includes(key);
-  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
-    ledger.keys.push(key);
-    await deps.store.set(K.ledger, ledger);
-    admitted = true;
-  }
-  const prev = await deps.store.get(K.live);
-  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted });
-  deps.log("live: classified at approval time", { key, verdict: row.verdict, admitted });
-  return { row, admitted, reason: "ok" };
-}
-async function getConfig(deps) {
-  return { ...DEFAULT_CONFIG, ...await deps.store.get(K.config) ?? {} };
-}
-function progressOf(s, busy = false) {
-  const total = s.queue.length;
-  const sentence = s.phase === "failed" ? s.failure ?? "The scan could not read the population of changes." : s.phase === "done" ? `Scan finished: ${total} changes classified.` : s.phase === "search" ? `Finding changes\u2026 ${total} so far.` : `Classifying\u2026 ${s.cursor} of ${total}.`;
-  return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...busy ? { busy } : {} };
-}
-async function runScan(deps, opts) {
-  const t0 = deps.now();
-  const cfg = await getConfig(deps);
-  let s = await deps.store.get(K.scanState);
-  if (s && s.phase !== "done" && s.phase !== "failed" && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
-  const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
-  if (stale) {
-    const f2 = await discoverFields(deps);
-    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
-    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queue: [], cursor: 0, windowDays: cfg.periodDays ?? null };
-    if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
-    if (pop.failure || f2.failed || pop.ids.length === 0 || !f2.approvals) {
-      s.phase = "failed";
-      if (pop.failure) s.failure = pop.failure;
-      else if (f2.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
-      else {
-        s.setup = !f2.approvals ? "no_approvals_field" : "no_change_types";
-        s.failure = s.setup === "no_change_types" && pop.nothing ? pop.nothing : SETUP_COPY[s.setup];
-      }
-      s.finishedAt = new Date(deps.now()).toISOString();
-      await deps.store.set(K.scanState, s);
-      return progressOf(s);
-    }
-    s.jql = buildJql(pop.ids, cfg.periodDays);
-  }
-  if (!s || s.phase === "done" || s.phase === "failed") return progressOf(s);
-  const lease = async () => {
-    s.leaseUntil = deps.now() + LEASE_MS;
-    await deps.store.set(K.scanState, s);
-  };
-  await lease();
-  const f = await discoverFields(deps);
-  const left = () => opts.budgetMs - (deps.now() - t0);
-  while (s.phase === "search" && left() > 3e3) {
-    const body = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
-    if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
-    const r = await call2(deps, "POST", "/rest/api/3/search/jql", body);
-    if (r.status !== 200) {
-      s.phase = "failed";
-      s.failure = r.status === 400 ? "The population search was rejected by Jira, so the population of changes is unknown." : "Not measured this time: Jira did not return the population. The schedule retries.";
-      s.finishedAt = new Date(deps.now()).toISOString();
-      deps.log("scan: search failed", { status: r.status });
-      break;
-    }
-    const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
-    const seen = new Set(s.queue.map((q) => q[0]));
-    for (const issue of r.body?.issues ?? []) {
-      const e = entryFrom(issue, f);
-      if (seen.has(e[0])) continue;
-      if (keep && e[1] && !keep.has(e[1])) {
-        s.excludedOtherType = (s.excludedOtherType ?? 0) + 1;
-        continue;
-      }
-      seen.add(e[0]);
-      s.queue.push(e);
-    }
-    const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
-    if (s.queue.length > cfg.maxIssues || s.queue.length === cfg.maxIssues && more) {
-      s.queue = s.queue.slice(0, cfg.maxIssues);
-      s.truncated = true;
-      const last = s.queue[s.queue.length - 1];
-      if (last && last[8]) s.readFrom = last[8];
-    }
-    if (!more || s.truncated) {
-      delete s.nextPageToken;
-      s.phase = "classify";
-    } else s.nextPageToken = String(r.body.nextPageToken);
-    await lease();
-  }
-  while (s.phase === "classify" && left() > 4e3) {
-    const batch = s.queue.slice(s.cursor, s.cursor + CONCURRENCY);
-    if (batch.length === 0) {
-      s.phase = "done";
-      break;
-    }
-    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id).catch(() => {
-      deps.log("scan: classify failed", { key: e[0] });
-    })));
-    s.cursor += batch.length;
-    if (s.cursor >= s.queue.length) s.phase = "done";
-    await lease();
-  }
-  if (s.phase === "done") await finish(deps, s);
-  delete s.leaseUntil;
-  await deps.store.set(K.scanState, s);
-  return progressOf(s);
-}
-async function finish(deps, s) {
-  s.finishedAt = new Date(deps.now()).toISOString();
-  const keys = s.queue.map((e) => e[0]);
-  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
-  const rows = await loadRows(deps, keys);
-  const health = {
-    build: APP_BUILD,
-    mode: "trigger snapshot + asApp re-read (scheduled hourly)",
-    lastScan: {
-      id: s.id,
-      startedAt: s.startedAt,
-      finishedAt: s.finishedAt,
-      total: keys.length,
-      counts: countRows(rows),
-      jql: s.jql,
-      truncated: !!s.truncated,
-      maxIssues: (await getConfig(deps)).maxIssues,
-      excludedOtherType: s.excludedOtherType ?? 0,
-      ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {},
-      ...s.readFrom ? { readFrom: s.readFrom } : {},
-      windowDays: s.windowDays ?? null,
-      issueTypeIds: s.issueTypeIds,
-      order: "updated-desc"
-    }
-  };
-  await deps.store.set(K.health, health);
-}
-var CATCH_UP_MAX = 20;
-var CATCH_UP_PAGE = 100;
-async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
-  const none = { newer: 0, more: false, example: "" };
-  if (!issueTypeIds.length) return { ok: false, reason: "search_failed", ...none };
-  const f = await discoverFields(deps);
-  const cfg = await getConfig(deps);
-  const r = await call2(deps, "POST", "/rest/api/3/search/jql", { jql: buildJql(issueTypeIds, null), fields: SEARCH_FIELDS(f), maxResults: CATCH_UP_PAGE });
-  if (r.status !== 200 || !Array.isArray(r.body?.issues)) {
-    deps.log("freeze: newer-changes search failed", { status: r.status });
-    return { ok: false, reason: "search_failed", ...none };
-  }
-  const since = Date.parse(last.startedAt);
-  const keep = last.requestTypeIds ? new Set(last.requestTypeIds) : null;
-  const ledger = await deps.store.get(K.ledger) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
-  const inLedger = new Set(ledger.keys);
-  const stale = [];
-  let reachedScan = false;
-  for (const issue of r.body.issues) {
-    const e = entryFrom(issue, f);
-    const upd = e[8] ? Date.parse(e[8]) : NaN;
-    if (!Number.isFinite(upd) || upd <= since) {
-      reachedScan = true;
-      break;
-    }
-    if (keep && e[1] && !keep.has(e[1])) continue;
-    if (createdBeforeMs !== void 0 && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
-    const row = await deps.store.get(K.row(e[0]));
-    if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
-    stale.push(e);
-  }
-  const more = !reachedScan && r.body.issues.length >= CATCH_UP_PAGE;
-  const facts = { newer: stale.length, more, example: stale[0]?.[0] ?? "" };
-  if (more || stale.length > CATCH_UP_MAX) return { ok: false, reason: "too_many", ...facts };
-  if (stale.length === 0) return { ok: true, reread: [] };
-  const add = stale.map((e) => e[0]).filter((k) => !inLedger.has(k));
-  if (ledger.keys.length + add.length > cfg.maxIssues) return { ok: false, reason: "population_full", ...facts };
-  for (let i = 0; i < stale.length; i += CONCURRENCY) {
-    const done = await Promise.all(stale.slice(i, i + CONCURRENCY).map((e) => classifyKey(deps, e, cfg, last.id).then(() => true, () => false)));
-    if (done.includes(false)) return { ok: false, reason: "read_failed", ...facts };
-  }
-  if (add.length) {
-    ledger.keys.push(...add);
-    await deps.store.set(K.ledger, ledger);
-  }
-  deps.log("freeze: re-read changes newer than the last scan", { reread: stale.length, admitted: add.length });
-  return { ok: true, reread: stale.map((e) => e[0]) };
-}
-async function loadRows(deps, keys) {
-  const all = await deps.store.list(K.rowPrefix);
-  const rows = all.map((x) => x.value);
-  if (!keys) return rows;
-  const want = new Set(keys);
-  return rows.filter((r) => want.has(r.key));
-}
-
-// src/loop.ts
-var ANSWERS = {
-  yes: { label: "Yes, this was me", said: "Yes, this was me", status: "ratified" },
-  no: { label: "No, this was not me", said: "No, this was not me", status: "disputed" },
-  rule: { label: "I set up this rule", said: "I set up the rule that approved it", status: "rule" }
-};
-var EXCEPTION_LABEL = "ghost-approval-exception";
-var HOW_QUESTION = "How did you approve?";
-var HOW_CHOICES = {
-  meeting: "In a CAB or change meeting",
-  message: "In chat or email",
-  verbal: "In person or on a call",
-  rule: "The rule itself is the approval",
-  other: "Another way"
-};
-var HOW_TEXT_MAX = 300;
-var NEXT_STEP_MANAGER = "Next step, for the change manager: record a disposition for this change on the Ghost Approval page (exception, control documented, or standard change).";
-function toPublic(a) {
-  return {
-    answer: a.answer,
-    status: ANSWERS[a.answer].status,
-    by: a.by.displayName || "the credited person",
-    at: a.at,
-    note: a.note,
-    exceptionKey: a.exception.key ?? null,
-    commentWritten: a.comment.step === "done",
-    complete: isComplete(a),
-    exceptionState: a.answer !== "no" ? "none" : a.exception.key ? "open" : a.exception.step === "not_configured" ? "not_configured" : "pending",
-    how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === "done" } : null,
-    howOpen: a.answer !== "no" && !a.how
-  };
-}
-var isComplete = (a) => a.comment.step === "done" && (a.answer !== "no" || a.exception.step === "done" && a.exception.linked === true);
-function checkAnswer(row, viewer2, answer, note) {
-  if (!row) return { ok: false, sentence: "This change has not been scanned yet, so there is no question to answer.", action: "Wait for the hourly re-check, then reload." };
-  if (row.verdict !== "GHOST" && row.verdict !== "GHOST_NO_SNAPSHOT") return { ok: false, sentence: "The records for this change agree, so there is nothing to confirm.", action: "No action needed." };
-  if (!viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) {
-    return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
-  }
-  if (answer !== "yes" && answer !== "no" && answer !== "rule") return { ok: false, sentence: "Choose one of the three answers.", action: 'Pick Yes, No, or "I set up this rule".' };
-  const n = note === void 0 || note === null ? "" : String(note);
-  const clean2 = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
-  if (clean2.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
-  return { ok: true, answer, note: clean2 };
-}
-var marker = (a) => `ghost-approval:${a.key}:${a.transitionId}`;
-var howMarker = (a) => `${marker(a)}:how`;
-function howCommentText(a) {
-  const who = a.by.displayName || "The credited person";
-  const h = a.how;
-  return [
-    `Ghost Approval: after answering "${ANSWERS[a.answer].said}", ${who} was asked "${HOW_QUESTION}".`,
-    `Answer: "${HOW_CHOICES[h.choice]}", ${utc(h.at)}.`,
-    h.text ? `In ${who}'s words: "${h.text}"` : "",
-    `Self-attested: ${who}'s own statement after the fact, not approval evidence. ${NEXT_STEP_MANAGER}`,
-    `Approval transition ${a.transitionId}. [${howMarker(a)}]`
-  ];
-}
-function adf(paragraphs) {
-  return { type: "doc", version: 1, content: paragraphs.filter(Boolean).map((t) => ({ type: "paragraph", content: [{ type: "text", text: t }] })) };
-}
-function utc(iso) {
-  return iso.replace("T", " ").replace(/:\d\d\.\d+Z$|:\d\dZ$/, " UTC");
-}
-function commentText(a) {
-  const who = a.by.displayName || "The credited person";
-  return [
-    `Ghost Approval: Jira credits ${who} with the approval of this change, but ${who}'s own vote was not recorded as approved. ${who} was asked "Was this you?".`,
-    `Answer: "${ANSWERS[a.answer].said}", ${utc(a.at)}.`,
-    a.note ? `Note from ${who}: "${a.note}"` : "",
-    a.answer === "no" ? a.exception.key ? `Exception work item: ${a.exception.key}.` : a.exception.step === "not_configured" ? "No exception project is set, so no exception item was opened. A Jira admin can choose one in Ghost Approval Settings." : "The exception item could not be opened yet; Ghost Approval retries when the answer is sent again." : "",
-    `Approval transition ${a.transitionId}. [${marker(a)}]`
-  ];
-}
-async function call3(deps, method, path, body) {
-  let r = await deps.jira(method, path, body);
-  if (r.status === 429) {
-    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
-    r = await deps.jira(method, path, body);
-  }
-  return r;
-}
-async function writeComment(deps, a) {
-  a.comment = await postInternal(deps, a.key, `${marker(a)}]`, commentText(a));
-}
-async function postInternal(deps, key, m, paragraphs) {
-  const existing = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=100`);
-  if (existing.status === 200) {
-    const found = (existing.body?.comments ?? []).find((c) => JSON.stringify(c?.body ?? "").includes(m));
-    if (found) return { step: "done", id: String(found.id) };
-  }
-  const r = await call3(deps, "POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
-    body: adf(paragraphs),
-    properties: [{ key: "sd.public.comment", value: { internal: true } }]
-  });
-  if (r.status === 201 || r.status === 200) return { step: "done", id: String(r.body?.id ?? "") };
-  deps.log("loop: comment not written", { key, status: r.status });
-  return { step: "failed" };
-}
-function exceptionSummary(a) {
-  return `Approval exception: ${a.key} credited to ${a.by.displayName || "a person"}, who says it was not them`;
-}
-async function openException(deps, a, cfg) {
-  if (!cfg.exception) {
-    a.exception = { step: "not_configured" };
-    return;
-  }
-  const summary = exceptionSummary(a);
-  if (!a.exception.key) {
-    const jql = `project = "${cfg.exception.projectKey}" AND labels = "${EXCEPTION_LABEL}" ORDER BY created DESC`;
-    const s = await call3(deps, "POST", "/rest/api/3/search/jql", { jql, fields: ["summary"], maxResults: 100 });
-    const hit = s.status === 200 ? (s.body?.issues ?? []).find((i) => i?.fields?.summary === summary) : void 0;
-    if (hit) a.exception = { step: "done", key: String(hit.key), linked: false };
-    else {
-      const labels = [EXCEPTION_LABEL, ...cfg.exceptionLabels ?? []];
-      const r = await call3(deps, "POST", "/rest/api/3/issue", {
-        fields: {
-          project: { key: cfg.exception.projectKey },
-          issuetype: { id: cfg.exception.issueTypeId },
-          summary,
-          labels: [...new Set(labels)],
-          description: adf([
-            `Jira credits ${a.by.displayName || "a person"} with approving ${a.key} (approval transition ${a.transitionId}), but their own vote is not recorded as approved.`,
-            `Asked "Was this you?", they answered "${ANSWERS.no.said}" at ${utc(a.at)}.`,
-            a.note ? `Their note: "${a.note}"` : "",
-            "Opened by Ghost Approval. Record this as a change-approval exception, or document the control that approved it."
-          ])
-        }
-      });
-      if (r.status === 201 && r.body?.key) a.exception = { step: "done", key: String(r.body.key), linked: false };
-      else {
-        a.exception = { step: "failed" };
-        deps.log("loop: exception not created", { key: a.key, status: r.status });
-        return;
-      }
-    }
-  }
-  if (a.exception.key && !a.exception.linked) {
-    const got = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(a.key)}?fields=issuelinks`);
-    const linked = got.status === 200 && (got.body?.fields?.issuelinks ?? []).some((l) => l?.inwardIssue?.key === a.exception.key || l?.outwardIssue?.key === a.exception.key);
-    if (linked) {
-      a.exception.linked = true;
-      return;
-    }
-    const r = await call3(deps, "POST", "/rest/api/3/issueLink", { type: { name: "Relates" }, inwardIssue: { key: a.exception.key }, outwardIssue: { key: a.key } });
-    if (r.status === 201 || r.status === 200) a.exception.linked = true;
-    else deps.log("loop: link not created", { key: a.key, status: r.status });
-  }
-}
-var LOCK_MS = 3e4;
-async function answerGhost(deps, viewer2, issueKey, answer, note) {
-  const key = String(issueKey ?? "").trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
-  const row = await deps.store.get(K.row(key));
-  const chk = checkAnswer(row, viewer2, answer, note);
-  if (!chk.ok) return chk;
-  const transitionId = row.evidence.approvalTransitionId ?? "unknown";
-  const lock = await deps.store.get(K.answerLock(key));
-  if (lock && lock.until > deps.now()) return { ok: false, sentence: "Your answer is being saved.", action: "Wait a few seconds, then reload." };
-  await deps.store.set(K.answerLock(key), { until: deps.now() + LOCK_MS });
-  try {
-    let a = await deps.store.get(K.answer(key));
-    if (a && a.transitionId === transitionId && a.answer !== chk.answer) {
-      return { ok: false, sentence: `You already answered "${ANSWERS[a.answer].said}" on ${utc(a.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
-    }
-    if (!a || a.transitionId !== transitionId) {
-      const at = new Date(deps.now()).toISOString();
-      a = {
-        key,
-        answer: chk.answer,
-        note: chk.note,
-        by: { accountId: viewer2.accountId, ...row.credited?.displayName ? { displayName: row.credited.displayName } : {} },
-        at,
-        transitionId,
-        verdict: row.verdict,
-        comment: { step: "failed" },
-        exception: { step: chk.answer === "no" ? "failed" : "not_needed" },
-        updatedAt: at
-      };
-      await deps.store.set(K.answer(key), a);
-    }
-    const cfg = await getConfig(deps);
-    if (a.answer === "no" && !(a.exception.step === "done" && a.exception.linked)) await openException(deps, a, cfg);
-    if (a.comment.step !== "done") await writeComment(deps, a);
-    a.updatedAt = new Date(deps.now()).toISOString();
-    await deps.store.set(K.answer(key), a);
-    const pub = toPublic(a);
-    if (isComplete(a)) {
-      return a.answer === "no" ? { ok: true, answer: pub, sentence: `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.`, action: "" } : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ""}${NEXT_STEP_MANAGER}` };
-    }
-    if (a.answer === "no" && a.exception.step === "not_configured") {
-      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception item was opened, because this site has no exception project set in Ghost Approval.`, action: 'A Jira admin sets it in Apps \u2192 Ghost Approval \u2192 Settings \u2192 "Exception project". Then press "Open the exception item" here; your answer stays as it is.' };
-    }
-    return { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept every write-back yet.", action: "Send the same answer again in a minute; finished steps are not repeated." };
-  } finally {
-    await deps.store.del(K.answerLock(key));
-  }
-}
-async function answerHow(deps, viewer2, issueKey, choice, text) {
-  const key = String(issueKey ?? "").trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
-  const row = await deps.store.get(K.row(key));
-  const a = await deps.store.get(K.answer(key));
-  if (!row || !viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
-  if (!a || a.transitionId !== (row.evidence.approvalTransitionId ?? "unknown")) return { ok: false, sentence: 'Answer "Was this you?" first.', action: 'Pick Yes, No, or "I set up this rule".' };
-  if (a.answer === "no") return { ok: false, sentence: "You answered that this was not you, so there is nothing to describe.", action: "No action needed.", answer: toPublic(a) };
-  if (typeof choice !== "string" || !Object.prototype.hasOwnProperty.call(HOW_CHOICES, choice)) return { ok: false, sentence: "Choose one of the answers.", action: "Pick how you approved, then send.", answer: toPublic(a) };
-  const words = String(text ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
-  if (words.length > HOW_TEXT_MAX) return { ok: false, sentence: `That line is longer than ${HOW_TEXT_MAX} characters.`, action: "Shorten it and send again.", answer: toPublic(a) };
-  if (choice === "other" && !words) return { ok: false, sentence: "Say in a few words how you approved.", action: "Write one line, then send.", answer: toPublic(a) };
-  if (a.how && (a.how.choice !== choice || a.how.text !== words)) {
-    return { ok: false, sentence: `You already answered "${HOW_CHOICES[a.how.choice]}" on ${utc(a.how.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
-  }
-  if (!a.how) {
-    a.how = { choice, text: words, at: new Date(deps.now()).toISOString(), comment: { step: "failed" } };
-    await deps.store.set(K.answer(key), a);
-  }
-  if (a.how.comment.step !== "done") a.how.comment = await postInternal(deps, a.key, `${howMarker(a)}]`, howCommentText(a));
-  a.updatedAt = new Date(deps.now()).toISOString();
-  await deps.store.set(K.answer(key), a);
-  const pub = toPublic(a);
-  return a.how.comment.step === "done" ? { ok: true, answer: pub, sentence: "Recorded as your own statement (self-attested), and added to this change as an internal comment. It is not approval evidence.", action: NEXT_STEP_MANAGER } : { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept the internal comment yet.", action: "Send the same answer again in a minute; nothing is written twice." };
-}
-async function answersFor(deps, rows) {
-  const all = await deps.store.list(K.answerPrefix);
-  const tr = new Map(rows.map((r) => [r.key, r.evidence.approvalTransitionId ?? "unknown"]));
-  const m = /* @__PURE__ */ new Map();
-  for (const { value } of all) if (value && tr.get(value.key) === value.transitionId) m.set(value.key, toPublic(value));
-  return m;
 }
 
 // src/period.ts
@@ -1875,6 +1279,662 @@ function populationWords(cfg, catalog, last) {
   return parts.join(" ");
 }
 
+// src/scan.ts
+var DEFAULT_CONFIG = { periodDays: null, maxIssues: 2e3 };
+var QUEUE_PART_BYTES = 15e4;
+var QUEUE_PART_ROWS = 1e3;
+var queuedOf = (s) => s ? s.queued ?? s.queue?.length ?? 0 : 0;
+async function loadQueue(deps, s) {
+  if (s.queueParts === void 0) return s.queue ?? [];
+  const out = [];
+  for (let i = 0; i < s.queueParts; i++) out.push(...await deps.store.get(K.scanQueue(s.id, i)) ?? []);
+  return out.slice(0, s.queued ?? out.length);
+}
+async function saveQueue(deps, s, queue) {
+  const parts = queue.length ? chunkRows(queue, QUEUE_PART_BYTES, QUEUE_PART_ROWS) : [];
+  const had = s.queueParts ?? 0;
+  for (let i = Math.max(0, had - 1); i < parts.length; i++) await deps.store.set(K.scanQueue(s.id, i), parts[i]);
+  for (let i = parts.length; i < had; i++) await deps.store.del(K.scanQueue(s.id, i));
+  s.queueParts = parts.length;
+  s.queued = queue.length;
+  delete s.queue;
+}
+async function dropQueues(deps, keepId, only = false) {
+  for (const x of await deps.store.list(K.scanQueuePrefix)) if (x.key.startsWith(`${K.scanQueuePrefix}${keepId}:`) === only) await deps.store.del(x.key);
+}
+var QUEUE_REFUSED = (n) => `The scan stopped: the app's storage did not take the list of ${n} changes it had found. Nothing of this scan was kept; the results of the last finished scan are unchanged. Press Scan again; if it repeats, a Jira admin can set a shorter scan window in Settings.`;
+var SETUP_COPY = {
+  no_approvals_field: "No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.",
+  no_change_types: "No request type on this site reads like a change. A Jira admin can choose the Change request types in Settings."
+};
+function setupOf(s) {
+  if (!s || s.phase !== "failed") return null;
+  if (s.setup) return s.setup;
+  if (/^This site has no Approvals field/.test(s.failure ?? "")) return "no_approvals_field";
+  if (/^No request type on this site reads like a change/.test(s.failure ?? "")) return "no_change_types";
+  return null;
+}
+var MAX_STEPS = 10;
+var MAX_VOTES = 50;
+function approverVotes(approvals, snapshot) {
+  const out = /* @__PURE__ */ new Map();
+  if (approvals && approvals.kind === "ok") {
+    for (const s of approvals.steps.slice(0, MAX_STEPS)) {
+      out.set(s.id, { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: s.approvers.slice(0, MAX_VOTES).map((a) => ({
+        accountId: a.approver.accountId,
+        ...a.approver.displayName ? { displayName: a.approver.displayName } : {},
+        decision: a.approverDecision,
+        source: "reread"
+      })) });
+    }
+  }
+  for (const s of (snapshot?.steps ?? []).slice(0, MAX_STEPS)) {
+    const cur = out.get(s.id) ?? { stepId: s.id, stepName: s.name, finalDecision: s.finalDecision, votes: [] };
+    for (const a of s.approvers.slice(0, MAX_VOTES)) {
+      if (cur.votes.some((v) => v.accountId === a.approver.accountId) || cur.votes.length >= MAX_VOTES) continue;
+      cur.votes.push({ accountId: a.approver.accountId, ...a.approver.displayName ? { displayName: a.approver.displayName } : {}, decision: a.approverDecision, source: "snapshot", at: snapshot.at });
+    }
+    out.set(s.id, cur);
+  }
+  return [...out.values()].filter((s) => s.stepId);
+}
+var SEARCH_FIELDS = (f) => ["summary", "created", "updated", "status", "reporter", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
+var LEASE_MS = 6e4;
+var RESCAN_AFTER_MS = 55 * 6e4;
+var CONCURRENCY = 5;
+function countRows(rows) {
+  const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
+  for (const r of rows) {
+    c.byVerdict[r.verdict] = (c.byVerdict[r.verdict] ?? 0) + 1;
+    if (r.verdict === "GHOST" || r.verdict === "GHOST_NO_SNAPSHOT") c.ghost += 1;
+    if (EXCEPTION_VERDICTS.includes(r.verdict)) c.exceptions += 1;
+    if (r.verdict === "NO_APPROVAL_RECORD") c.noRecord += 1;
+  }
+  return c;
+}
+function countsLine(c) {
+  return `${c.total} change${c.total === 1 ? "" : "s"} \xB7 ${c.ghost} ghost \xB7 ${c.noRecord} no approval record`;
+}
+async function call2(deps, method, path, body) {
+  let r = await deps.jira(method, path, body);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
+    r = await deps.jira(method, path, body);
+  }
+  return r;
+}
+async function populationIssueTypes(deps, cfg, fresh = false) {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return { ids: cfg.issueTypeIds };
+  const cat = await loadCatalog(deps, fresh);
+  if (cat.failure) return { ids: [], failure: cat.failure };
+  const eff = effectiveChangeTypes(cfg, cat.requestTypes);
+  const ids = [...new Set(eff.map((r) => r.issueTypeId))].sort();
+  return { ids, requestTypeIds: eff.map((r) => r.id), ...ids.length === 0 ? { nothing: noChangeTypesSentence(cat.requestTypes) } : {} };
+}
+function buildJql(ids, periodDays) {
+  const base = `issuetype in (${ids.join(", ")})`;
+  return `${base}${periodDays ? ` AND updated >= -${Math.floor(periodDays)}d` : ""} ORDER BY updated DESC, key DESC`;
+}
+function entryFrom(issue, f) {
+  const fields = issue?.fields ?? {};
+  const rt = f.requestType ? fields[f.requestType] : void 0;
+  const rtId = String(rt?.requestType?.id ?? "");
+  const rtName = String(rt?.requestType?.name ?? "");
+  const groups = f.approverGroups ? fields[f.approverGroups] : void 0;
+  const users = f.approvers ? fields[f.approvers] : void 0;
+  const step = Array.isArray(groups) && groups.length ? "g" : Array.isArray(users) && users.length ? "u" : "";
+  const e = [String(issue.key), rtId, rtName, step, rt ? 1 : 0];
+  const created = isoTime(fields.created);
+  e[5] = created ?? "";
+  e[6] = typeof fields.status?.name === "string" ? fields.status.name : "";
+  e[7] = typeof fields.reporter?.accountId === "string" ? fields.reporter.accountId : "";
+  e[8] = isoTime(fields.updated) ?? "";
+  while (e.length > 5 && !e[e.length - 1]) e.pop();
+  return e;
+}
+function isoTime(v) {
+  if (v && typeof v === "object") {
+    const d = v;
+    if (typeof d.epochMillis === "number" && Number.isFinite(d.epochMillis)) return new Date(d.epochMillis).toISOString();
+    return isoTime(d.iso8601);
+  }
+  if (typeof v !== "string" || !v) return void 0;
+  const t = Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
+  return Number.isFinite(t) ? new Date(t).toISOString() : void 0;
+}
+async function readChangelog(deps, key) {
+  const all = [];
+  for (let startAt = 0, pages = 0; pages < 20; pages++) {
+    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/changelog?startAt=${startAt}&maxResults=100`);
+    if (r.status !== 200 || !Array.isArray(r.body?.values)) return void 0;
+    all.push(...r.body.values);
+    if (r.body.isLast !== false || r.body.values.length === 0) break;
+    startAt += r.body.values.length;
+  }
+  return toChangelog(all);
+}
+async function classifyKey(deps, entry, cfg, scanId) {
+  let e;
+  if (typeof entry === "string") {
+    const f = await discoverFields(deps);
+    const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(entry)}?fields=${SEARCH_FIELDS(f).join(",")}`);
+    e = r.status === 200 ? entryFrom({ ...r.body, key: entry }, f) : [entry, "", "", "", 0];
+  } else e = entry;
+  const [key, rtId, rtName, step, rtPresent, created, status, reporter] = e;
+  const a = await call2(deps, "GET", `/rest/servicedeskapi/request/${encodeURIComponent(key)}/approval?start=0&limit=50`);
+  const approvals = toApprovalsRead(a.status, a.body, "asApp");
+  const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
+  const changelog = needsChangelog ? await readChangelog(deps, key) : [];
+  const snaps = await snapshotsFor(deps, key);
+  const snapshot = pickSnapshot(snaps, changelog);
+  const stepType = step === "g" ? "group" : step === "u" ? "user" : void 0;
+  const row = classifyChange({
+    key,
+    approvals,
+    changelog,
+    snapshot,
+    stepType,
+    requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
+    standardChangeRequestTypes: cfg.standardRequestTypes,
+    ...status ? { currentStatus: status } : {},
+    ...reporter ? { reporter } : {}
+  });
+  if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: row.reason });
+  const stored = {
+    ...row,
+    label: VERDICT_LABEL[row.verdict],
+    scannedAt: new Date(deps.now()).toISOString(),
+    snapshotUsed: row.voteSource === "snapshot" || row.evidence.views.includes("snapshot")
+  };
+  if (rtName) stored.requestTypeName = rtName;
+  if (scanId) stored.scanId = scanId;
+  if (approvals.kind === "ok") {
+    const decided = approvals.steps.filter((x) => x.finalDecision !== "pending" && x.completedDate);
+    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
+    const done = own ? isoTime(own.completedDate) : void 0;
+    if (done) stored.completedAt = done;
+  }
+  if (created) stored.createdAt = created;
+  const votes = approverVotes(approvals, snapshot);
+  if (votes.length) stored.approvers = votes;
+  await deps.store.set(K.row(key), stored);
+  return stored;
+}
+function shouldClassifyLive(outcome, event, state) {
+  if (!state || !state.issueTypeIds?.length) return false;
+  if (outcome === "stored") return true;
+  if (outcome !== "no_approvals_in_payload") return false;
+  const it = event?.issue?.fields?.issuetype?.id;
+  return it === void 0 || it === null || state.issueTypeIds.includes(String(it));
+}
+async function classifyLive(deps, key) {
+  const state = await deps.store.get(K.scanState);
+  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: "no_scan_yet" };
+  const cfg = await getConfig(deps);
+  const f = await discoverFields(deps);
+  const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), "issuetype", "created"].join(",")}`);
+  if (r.status !== 200) return { admitted: false, reason: "issue_not_read" };
+  const fields = r.body?.fields ?? {};
+  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ""))) return { admitted: false, reason: "not_a_change_type" };
+  const e = entryFrom({ ...r.body, key }, f);
+  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: "other_request_type" };
+  const row = await classifyKey(deps, e, cfg, state.id);
+  const ledger = await deps.store.get(K.ledger);
+  let admitted = !!ledger && ledger.keys.includes(key);
+  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
+    ledger.keys.push(key);
+    await deps.store.set(K.ledger, ledger);
+    admitted = true;
+  }
+  const prev = await deps.store.get(K.live);
+  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted });
+  deps.log("live: classified at approval time", { key, verdict: row.verdict, admitted });
+  return { row, admitted, reason: "ok" };
+}
+async function getConfig(deps) {
+  return { ...DEFAULT_CONFIG, ...await deps.store.get(K.config) ?? {} };
+}
+function progressOf(s, busy = false) {
+  const total = queuedOf(s);
+  const sentence = s.phase === "failed" ? s.failure ?? "The scan could not read the population of changes." : s.phase === "done" ? `Scan finished: ${total} changes classified.` : s.phase === "search" ? `Finding changes\u2026 ${total} so far.` : `Classifying\u2026 ${s.cursor} of ${total}.`;
+  return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...busy ? { busy } : {} };
+}
+async function runScan(deps, opts) {
+  const t0 = deps.now();
+  const cfg = await getConfig(deps);
+  let s = await deps.store.get(K.scanState);
+  if (s && s.phase !== "done" && s.phase !== "failed" && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
+  const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
+  if (stale) {
+    const f2 = await discoverFields(deps);
+    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
+    s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
+    await dropQueues(deps, s.id);
+    if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
+    if (pop.failure || f2.failed || pop.ids.length === 0 || !f2.approvals) {
+      s.phase = "failed";
+      if (pop.failure) s.failure = pop.failure;
+      else if (f2.failed) s.failure = "The app can't read this site's fields right now, so it can't find the approval record. The schedule retries.";
+      else {
+        s.setup = !f2.approvals ? "no_approvals_field" : "no_change_types";
+        s.failure = s.setup === "no_change_types" && pop.nothing ? pop.nothing : SETUP_COPY[s.setup];
+      }
+      s.finishedAt = new Date(deps.now()).toISOString();
+      await deps.store.set(K.scanState, s);
+      return progressOf(s);
+    }
+    s.jql = buildJql(pop.ids, cfg.periodDays);
+  }
+  if (!s || s.phase === "done" || s.phase === "failed") return progressOf(s);
+  const lease = async () => {
+    s.leaseUntil = deps.now() + LEASE_MS;
+    await deps.store.set(K.scanState, s);
+  };
+  let queue = await loadQueue(deps, s);
+  const refused = async (e) => {
+    deps.log("scan: storage refused the queue", { queued: queue.length, name: e?.name ?? "unknown" });
+    await dropQueues(deps, s.id, true).catch(() => void 0);
+    s.phase = "failed";
+    s.failure = QUEUE_REFUSED(queue.length);
+    s.finishedAt = new Date(deps.now()).toISOString();
+    s.queued = 0;
+    s.queueParts = 0;
+    s.cursor = 0;
+    delete s.queue;
+    delete s.nextPageToken;
+    delete s.leaseUntil;
+    delete s.truncated;
+    delete s.readFrom;
+    await deps.store.set(K.scanState, s);
+    return progressOf(s);
+  };
+  if (s.queue) {
+    try {
+      await saveQueue(deps, s, queue);
+    } catch (e) {
+      return refused(e);
+    }
+  }
+  try {
+    await lease();
+  } catch (e) {
+    return refused(e);
+  }
+  const f = await discoverFields(deps);
+  const left = () => opts.budgetMs - (deps.now() - t0);
+  while (s.phase === "search" && left() > 3e3) {
+    const body = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
+    if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
+    const r = await call2(deps, "POST", "/rest/api/3/search/jql", body);
+    if (r.status !== 200) {
+      s.phase = "failed";
+      s.failure = r.status === 400 ? "The population search was rejected by Jira, so the population of changes is unknown." : "Not measured this time: Jira did not return the population. The schedule retries.";
+      s.finishedAt = new Date(deps.now()).toISOString();
+      deps.log("scan: search failed", { status: r.status });
+      break;
+    }
+    const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
+    const seen = new Set(queue.map((q) => q[0]));
+    for (const issue of r.body?.issues ?? []) {
+      const e = entryFrom(issue, f);
+      if (seen.has(e[0])) continue;
+      if (keep && e[1] && !keep.has(e[1])) {
+        s.excludedOtherType = (s.excludedOtherType ?? 0) + 1;
+        continue;
+      }
+      seen.add(e[0]);
+      queue.push(e);
+    }
+    const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
+    if (queue.length > cfg.maxIssues || queue.length === cfg.maxIssues && more) {
+      queue = queue.slice(0, cfg.maxIssues);
+      s.truncated = true;
+      const last = queue[queue.length - 1];
+      if (last && last[8]) s.readFrom = last[8];
+    }
+    if (!more || s.truncated) {
+      delete s.nextPageToken;
+      s.phase = "classify";
+    } else s.nextPageToken = String(r.body.nextPageToken);
+    try {
+      await saveQueue(deps, s, queue);
+      await lease();
+    } catch (e) {
+      return refused(e);
+    }
+  }
+  while (s.phase === "classify" && left() > 4e3) {
+    const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
+    if (batch.length === 0) {
+      s.phase = "done";
+      break;
+    }
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id).catch(() => {
+      deps.log("scan: classify failed", { key: e[0] });
+    })));
+    s.cursor += batch.length;
+    if (s.cursor >= queue.length) s.phase = "done";
+    await lease();
+  }
+  if (s.phase === "done") await finish(deps, s, queue);
+  delete s.leaseUntil;
+  await deps.store.set(K.scanState, s);
+  return progressOf(s);
+}
+async function finish(deps, s, queue) {
+  s.finishedAt = new Date(deps.now()).toISOString();
+  const keys = queue.map((e) => e[0]);
+  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
+  const rows = await loadRows(deps, keys);
+  const health = {
+    build: APP_BUILD,
+    mode: "trigger snapshot + asApp re-read (scheduled hourly)",
+    lastScan: {
+      id: s.id,
+      startedAt: s.startedAt,
+      finishedAt: s.finishedAt,
+      total: keys.length,
+      counts: countRows(rows),
+      jql: s.jql,
+      truncated: !!s.truncated,
+      maxIssues: (await getConfig(deps)).maxIssues,
+      excludedOtherType: s.excludedOtherType ?? 0,
+      ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {},
+      ...s.readFrom ? { readFrom: s.readFrom } : {},
+      windowDays: s.windowDays ?? null,
+      issueTypeIds: s.issueTypeIds,
+      order: "updated-desc"
+    }
+  };
+  await deps.store.set(K.health, health);
+}
+var CATCH_UP_MAX = 20;
+var CATCH_UP_PAGE = 100;
+async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
+  const none = { newer: 0, more: false, example: "" };
+  if (!issueTypeIds.length) return { ok: false, reason: "search_failed", ...none };
+  const f = await discoverFields(deps);
+  const cfg = await getConfig(deps);
+  const r = await call2(deps, "POST", "/rest/api/3/search/jql", { jql: buildJql(issueTypeIds, null), fields: SEARCH_FIELDS(f), maxResults: CATCH_UP_PAGE });
+  if (r.status !== 200 || !Array.isArray(r.body?.issues)) {
+    deps.log("freeze: newer-changes search failed", { status: r.status });
+    return { ok: false, reason: "search_failed", ...none };
+  }
+  const since = Date.parse(last.startedAt);
+  const keep = last.requestTypeIds ? new Set(last.requestTypeIds) : null;
+  const ledger = await deps.store.get(K.ledger) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
+  const inLedger = new Set(ledger.keys);
+  const stale = [];
+  let reachedScan = false;
+  for (const issue of r.body.issues) {
+    const e = entryFrom(issue, f);
+    const upd = e[8] ? Date.parse(e[8]) : NaN;
+    if (!Number.isFinite(upd) || upd <= since) {
+      reachedScan = true;
+      break;
+    }
+    if (keep && e[1] && !keep.has(e[1])) continue;
+    if (createdBeforeMs !== void 0 && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
+    const row = await deps.store.get(K.row(e[0]));
+    if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
+    stale.push(e);
+  }
+  const more = !reachedScan && r.body.issues.length >= CATCH_UP_PAGE;
+  const facts = { newer: stale.length, more, example: stale[0]?.[0] ?? "" };
+  if (more || stale.length > CATCH_UP_MAX) return { ok: false, reason: "too_many", ...facts };
+  if (stale.length === 0) return { ok: true, reread: [] };
+  const add = stale.map((e) => e[0]).filter((k) => !inLedger.has(k));
+  if (ledger.keys.length + add.length > cfg.maxIssues) return { ok: false, reason: "population_full", ...facts };
+  for (let i = 0; i < stale.length; i += CONCURRENCY) {
+    const done = await Promise.all(stale.slice(i, i + CONCURRENCY).map((e) => classifyKey(deps, e, cfg, last.id).then(() => true, () => false)));
+    if (done.includes(false)) return { ok: false, reason: "read_failed", ...facts };
+  }
+  if (add.length) {
+    ledger.keys.push(...add);
+    await deps.store.set(K.ledger, ledger);
+  }
+  deps.log("freeze: re-read changes newer than the last scan", { reread: stale.length, admitted: add.length });
+  return { ok: true, reread: stale.map((e) => e[0]) };
+}
+async function loadRows(deps, keys) {
+  const all = await deps.store.list(K.rowPrefix);
+  const rows = all.map((x) => x.value);
+  if (!keys) return rows;
+  const want = new Set(keys);
+  return rows.filter((r) => want.has(r.key));
+}
+
+// src/loop.ts
+var ANSWERS = {
+  yes: { label: "Yes, this was me", said: "Yes, this was me", status: "ratified" },
+  no: { label: "No, this was not me", said: "No, this was not me", status: "disputed" },
+  rule: { label: "I set up this rule", said: "I set up the rule that approved it", status: "rule" }
+};
+var EXCEPTION_LABEL = "ghost-approval-exception";
+var HOW_QUESTION = "How did you approve?";
+var HOW_CHOICES = {
+  meeting: "In a CAB or change meeting",
+  message: "In chat or email",
+  verbal: "In person or on a call",
+  rule: "The rule itself is the approval",
+  other: "Another way"
+};
+var HOW_TEXT_MAX = 300;
+var NEXT_STEP_MANAGER = "Next step, for the change manager: record a disposition for this change on the Ghost Approval page (exception, control documented, or standard change).";
+function toPublic(a) {
+  return {
+    answer: a.answer,
+    status: ANSWERS[a.answer].status,
+    by: a.by.displayName || "the credited person",
+    at: a.at,
+    note: a.note,
+    exceptionKey: a.exception.key ?? null,
+    commentWritten: a.comment.step === "done",
+    complete: isComplete(a),
+    exceptionState: a.answer !== "no" ? "none" : a.exception.key ? "open" : a.exception.step === "not_configured" ? "not_configured" : "pending",
+    how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === "done" } : null,
+    howOpen: a.answer !== "no" && !a.how
+  };
+}
+var isComplete = (a) => a.comment.step === "done" && (a.answer !== "no" || a.exception.step === "done" && a.exception.linked === true);
+function checkAnswer(row, viewer2, answer, note) {
+  if (!row) return { ok: false, sentence: "This change has not been scanned yet, so there is no question to answer.", action: "Wait for the hourly re-check, then reload." };
+  if (row.verdict !== "GHOST" && row.verdict !== "GHOST_NO_SNAPSHOT") return { ok: false, sentence: "The records for this change agree, so there is nothing to confirm.", action: "No action needed." };
+  if (!viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) {
+    return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
+  }
+  if (answer !== "yes" && answer !== "no" && answer !== "rule") return { ok: false, sentence: "Choose one of the three answers.", action: 'Pick Yes, No, or "I set up this rule".' };
+  const n = note === void 0 || note === null ? "" : String(note);
+  const clean2 = n.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (clean2.length > NOTE_MAX) return { ok: false, sentence: `The note is longer than ${NOTE_MAX} characters.`, action: "Shorten the note and send again." };
+  return { ok: true, answer, note: clean2 };
+}
+var marker = (a) => `ghost-approval:${a.key}:${a.transitionId}`;
+var howMarker = (a) => `${marker(a)}:how`;
+function howCommentText(a) {
+  const who = a.by.displayName || "The credited person";
+  const h = a.how;
+  return [
+    `Ghost Approval: after answering "${ANSWERS[a.answer].said}", ${who} was asked "${HOW_QUESTION}".`,
+    `Answer: "${HOW_CHOICES[h.choice]}", ${utc(h.at)}.`,
+    h.text ? `In ${who}'s words: "${h.text}"` : "",
+    `Self-attested: ${who}'s own statement after the fact, not approval evidence. ${NEXT_STEP_MANAGER}`,
+    `Approval transition ${a.transitionId}. [${howMarker(a)}]`
+  ];
+}
+function adf(paragraphs) {
+  return { type: "doc", version: 1, content: paragraphs.filter(Boolean).map((t) => ({ type: "paragraph", content: [{ type: "text", text: t }] })) };
+}
+function utc(iso) {
+  return iso.replace("T", " ").replace(/:\d\d\.\d+Z$|:\d\dZ$/, " UTC");
+}
+function commentText(a) {
+  const who = a.by.displayName || "The credited person";
+  return [
+    `Ghost Approval: Jira credits ${who} with the approval of this change, but ${who}'s own vote was not recorded as approved. ${who} was asked "Was this you?".`,
+    `Answer: "${ANSWERS[a.answer].said}", ${utc(a.at)}.`,
+    a.note ? `Note from ${who}: "${a.note}"` : "",
+    a.answer === "no" ? a.exception.key ? `Exception work item: ${a.exception.key}.` : a.exception.step === "not_configured" ? "No exception project is set, so no exception item was opened. A Jira admin can choose one in Ghost Approval Settings." : "The exception item could not be opened yet; Ghost Approval retries when the answer is sent again." : "",
+    `Approval transition ${a.transitionId}. [${marker(a)}]`
+  ];
+}
+async function call3(deps, method, path, body) {
+  let r = await deps.jira(method, path, body);
+  if (r.status === 429) {
+    await deps.sleep(Math.min(Math.max(r.retryAfter ?? 2, 1), 5) * 1e3);
+    r = await deps.jira(method, path, body);
+  }
+  return r;
+}
+async function writeComment(deps, a) {
+  a.comment = await postInternal(deps, a.key, `${marker(a)}]`, commentText(a));
+}
+async function postInternal(deps, key, m, paragraphs) {
+  const existing = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=100`);
+  if (existing.status === 200) {
+    const found = (existing.body?.comments ?? []).find((c) => JSON.stringify(c?.body ?? "").includes(m));
+    if (found) return { step: "done", id: String(found.id) };
+  }
+  const r = await call3(deps, "POST", `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
+    body: adf(paragraphs),
+    properties: [{ key: "sd.public.comment", value: { internal: true } }]
+  });
+  if (r.status === 201 || r.status === 200) return { step: "done", id: String(r.body?.id ?? "") };
+  deps.log("loop: comment not written", { key, status: r.status });
+  return { step: "failed" };
+}
+function exceptionSummary(a) {
+  return `Approval exception: ${a.key} credited to ${a.by.displayName || "a person"}, who says it was not them`;
+}
+async function openException(deps, a, cfg) {
+  if (!cfg.exception) {
+    a.exception = { step: "not_configured" };
+    return;
+  }
+  const summary = exceptionSummary(a);
+  if (!a.exception.key) {
+    const jql = `project = "${cfg.exception.projectKey}" AND labels = "${EXCEPTION_LABEL}" ORDER BY created DESC`;
+    const s = await call3(deps, "POST", "/rest/api/3/search/jql", { jql, fields: ["summary"], maxResults: 100 });
+    const hit = s.status === 200 ? (s.body?.issues ?? []).find((i) => i?.fields?.summary === summary) : void 0;
+    if (hit) a.exception = { step: "done", key: String(hit.key), linked: false };
+    else {
+      const labels = [EXCEPTION_LABEL, ...cfg.exceptionLabels ?? []];
+      const r = await call3(deps, "POST", "/rest/api/3/issue", {
+        fields: {
+          project: { key: cfg.exception.projectKey },
+          issuetype: { id: cfg.exception.issueTypeId },
+          summary,
+          labels: [...new Set(labels)],
+          description: adf([
+            `Jira credits ${a.by.displayName || "a person"} with approving ${a.key} (approval transition ${a.transitionId}), but their own vote is not recorded as approved.`,
+            `Asked "Was this you?", they answered "${ANSWERS.no.said}" at ${utc(a.at)}.`,
+            a.note ? `Their note: "${a.note}"` : "",
+            "Opened by Ghost Approval. Record this as a change-approval exception, or document the control that approved it."
+          ])
+        }
+      });
+      if (r.status === 201 && r.body?.key) a.exception = { step: "done", key: String(r.body.key), linked: false };
+      else {
+        a.exception = { step: "failed" };
+        deps.log("loop: exception not created", { key: a.key, status: r.status });
+        return;
+      }
+    }
+  }
+  if (a.exception.key && !a.exception.linked) {
+    const got = await call3(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(a.key)}?fields=issuelinks`);
+    const linked = got.status === 200 && (got.body?.fields?.issuelinks ?? []).some((l) => l?.inwardIssue?.key === a.exception.key || l?.outwardIssue?.key === a.exception.key);
+    if (linked) {
+      a.exception.linked = true;
+      return;
+    }
+    const r = await call3(deps, "POST", "/rest/api/3/issueLink", { type: { name: "Relates" }, inwardIssue: { key: a.exception.key }, outwardIssue: { key: a.key } });
+    if (r.status === 201 || r.status === 200) a.exception.linked = true;
+    else deps.log("loop: link not created", { key: a.key, status: r.status });
+  }
+}
+var LOCK_MS = 3e4;
+async function answerGhost(deps, viewer2, issueKey, answer, note) {
+  const key = String(issueKey ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
+  const row = await deps.store.get(K.row(key));
+  const chk = checkAnswer(row, viewer2, answer, note);
+  if (!chk.ok) return chk;
+  const transitionId = row.evidence.approvalTransitionId ?? "unknown";
+  const lock = await deps.store.get(K.answerLock(key));
+  if (lock && lock.until > deps.now()) return { ok: false, sentence: "Your answer is being saved.", action: "Wait a few seconds, then reload." };
+  await deps.store.set(K.answerLock(key), { until: deps.now() + LOCK_MS });
+  try {
+    let a = await deps.store.get(K.answer(key));
+    if (a && a.transitionId === transitionId && a.answer !== chk.answer) {
+      return { ok: false, sentence: `You already answered "${ANSWERS[a.answer].said}" on ${utc(a.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
+    }
+    if (!a || a.transitionId !== transitionId) {
+      const at = new Date(deps.now()).toISOString();
+      a = {
+        key,
+        answer: chk.answer,
+        note: chk.note,
+        by: { accountId: viewer2.accountId, ...row.credited?.displayName ? { displayName: row.credited.displayName } : {} },
+        at,
+        transitionId,
+        verdict: row.verdict,
+        comment: { step: "failed" },
+        exception: { step: chk.answer === "no" ? "failed" : "not_needed" },
+        updatedAt: at
+      };
+      await deps.store.set(K.answer(key), a);
+    }
+    const cfg = await getConfig(deps);
+    if (a.answer === "no" && !(a.exception.step === "done" && a.exception.linked)) await openException(deps, a, cfg);
+    if (a.comment.step !== "done") await writeComment(deps, a);
+    a.updatedAt = new Date(deps.now()).toISOString();
+    await deps.store.set(K.answer(key), a);
+    const pub = toPublic(a);
+    if (isComplete(a)) {
+      return a.answer === "no" ? { ok: true, answer: pub, sentence: `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.`, action: "" } : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ""}${NEXT_STEP_MANAGER}` };
+    }
+    if (a.answer === "no" && a.exception.step === "not_configured") {
+      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception item was opened, because this site has no exception project set in Ghost Approval.`, action: 'A Jira admin sets it in Apps \u2192 Ghost Approval \u2192 Settings \u2192 "Exception project". Then press "Open the exception item" here; your answer stays as it is.' };
+    }
+    return { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept every write-back yet.", action: "Send the same answer again in a minute; finished steps are not repeated." };
+  } finally {
+    await deps.store.del(K.answerLock(key));
+  }
+}
+async function answerHow(deps, viewer2, issueKey, choice, text) {
+  const key = String(issueKey ?? "").trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(key)) return { ok: false, sentence: "No work item in view.", action: "Open the change and answer from its panel." };
+  const row = await deps.store.get(K.row(key));
+  const a = await deps.store.get(K.answer(key));
+  if (!row || !viewer2.accountId || !row.credited || row.credited.accountId !== viewer2.accountId) return { ok: false, sentence: "Only the person Jira credits with this approval can answer.", action: "Ask that person to open this change." };
+  if (!a || a.transitionId !== (row.evidence.approvalTransitionId ?? "unknown")) return { ok: false, sentence: 'Answer "Was this you?" first.', action: 'Pick Yes, No, or "I set up this rule".' };
+  if (a.answer === "no") return { ok: false, sentence: "You answered that this was not you, so there is nothing to describe.", action: "No action needed.", answer: toPublic(a) };
+  if (typeof choice !== "string" || !Object.prototype.hasOwnProperty.call(HOW_CHOICES, choice)) return { ok: false, sentence: "Choose one of the answers.", action: "Pick how you approved, then send.", answer: toPublic(a) };
+  const words = String(text ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+  if (words.length > HOW_TEXT_MAX) return { ok: false, sentence: `That line is longer than ${HOW_TEXT_MAX} characters.`, action: "Shorten it and send again.", answer: toPublic(a) };
+  if (choice === "other" && !words) return { ok: false, sentence: "Say in a few words how you approved.", action: "Write one line, then send.", answer: toPublic(a) };
+  if (a.how && (a.how.choice !== choice || a.how.text !== words)) {
+    return { ok: false, sentence: `You already answered "${HOW_CHOICES[a.how.choice]}" on ${utc(a.how.at)}. That answer is on the record.`, action: "If it was wrong, add a comment on this change explaining why.", answer: toPublic(a) };
+  }
+  if (!a.how) {
+    a.how = { choice, text: words, at: new Date(deps.now()).toISOString(), comment: { step: "failed" } };
+    await deps.store.set(K.answer(key), a);
+  }
+  if (a.how.comment.step !== "done") a.how.comment = await postInternal(deps, a.key, `${howMarker(a)}]`, howCommentText(a));
+  a.updatedAt = new Date(deps.now()).toISOString();
+  await deps.store.set(K.answer(key), a);
+  const pub = toPublic(a);
+  return a.how.comment.step === "done" ? { ok: true, answer: pub, sentence: "Recorded as your own statement (self-attested), and added to this change as an internal comment. It is not approval evidence.", action: NEXT_STEP_MANAGER } : { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept the internal comment yet.", action: "Send the same answer again in a minute; nothing is written twice." };
+}
+async function answersFor(deps, rows) {
+  const all = await deps.store.list(K.answerPrefix);
+  const tr = new Map(rows.map((r) => [r.key, r.evidence.approvalTransitionId ?? "unknown"]));
+  const m = /* @__PURE__ */ new Map();
+  for (const { value } of all) if (value && tr.get(value.key) === value.transitionId) m.set(value.key, toPublic(value));
+  return m;
+}
+
 // src/people.ts
 function namesFromRows(rows) {
   const m = /* @__PURE__ */ new Map();
@@ -2047,7 +2107,7 @@ async function pageData(deps, v, payload) {
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === "ratified").length, disputed: [...answers.values()].filter((a) => a.status === "disputed").length, rule: [...answers.values()].filter((a) => a.status === "rule").length },
     health,
-    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null, setup: setupOf(state) } : null,
+    scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: await deps.store.get(K.live) ?? null,
     mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],

@@ -165,6 +165,16 @@ const setj = readFileSync(new URL('settings.js', src), 'utf8');
 if (!/rt\.length \? null : h\('p'/.test(setj)) bad('settings.js: an empty request-type list must say why (D11, deviation 2)');
 if (!/found: d\.scan\.setup === 'no_change_types' \? d\.scan\.failure : null/.test(st9) || !/'Found on this site: '/.test(st9)) bad('states.js: the setup state must name what the scan found (D11, deviation 1)');
 if (!/a\.exceptionState === 'not_configured'/.test(panel) || !/Settings → “Exception project”/.test(panel) || !/'Open the exception item'/.test(panel)) bad('panel.js: a "No" with no exception project must say whose step it is and where (D11)');
+// D12: the recipe card uses today's Jira words, the same as the judges' guide (fresh free site, 2026-12-01): Create flow,
+// the actor under ⋯ → Settings with its fallback, Save and enable, the free-plan step, Scan now before Freeze.
+const card = lst.slice(lst.indexOf('export function reproduceCard'), lst.indexOf('function row(r, open)'));
+for (const w of ['Space settings → Automation → Create flow → Create from scratch', "'Work item commented'", "'Approve/Decline request'", '⋯ (top right) → Settings → ', "'Actor: you'", "'User who triggered the event'", 'not Automation for Jira', "'Save and enable.'",
+  "'Free plan first: '", 'Space settings → Workflows → the Change Management workflow → Edit → “Peer review / change manager approval” → Update approval', 'raise a NEW change with you in Approvers', "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
+  if (!card.includes(w)) bad(`list.js recipe card: "${w}" is missing (D12: the card and the guide say the same thing)`);
+}
+for (const [re, why] of [[/Project settings → Automation/, '"Project settings → Automation"'], [/Create rule/, '"Create rule"'], [/Rule details/, '"Rule details"'], [/on behalf of a colleague/, '"on behalf of a colleague"'], [/Turn it on\.'/, '"Turn it on."']]) {
+  if (re.test(card)) bad(`list.js recipe card: Jira's older words are back: ${why} (D12)`);
+}
 const mock = readFileSync(new URL('mock.js', src), 'utf8');
 if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);

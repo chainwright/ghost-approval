@@ -119,15 +119,18 @@ export function reproduceCard(d, act) {
       mb.cmp, mb.head,
       h('p', { class: 'dp next' }, h('b', null, 'Make the last line not match: 3 steps ↓'))) : null,
     h('p', { class: 'dp' }, scanned
-      ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space with change approvals.'
-      : 'No change from this site is listed here yet. The recipe works the same: make a ghost with your own name. You need project admin on a service space with change approvals.'),
+      ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space whose change requests have a working approval step.'
+      : 'No change from this site is listed here yet. The recipe works the same: make a ghost with your own name. You need project admin on a service space whose change requests have a working approval step.'),
+    // D12: the card says what kit/JUDGES_GUIDE.md says, in today's Jira words (fresh free site, 2026-12-01).
+    h('p', { class: 'cand' }, h('b', null, 'Free plan first: '), 'the template’s change approval step is off. Turn it on (Space settings → Workflows → the Change Management workflow → Edit → “Peer review / change manager approval” → Update approval), then raise a NEW change with you in Approvers. A change raised before that never gets an approval.'),
     h('ol', { class: 'steps' },
-      h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Raise it on behalf of a colleague, so you are not its reporter.',
+      h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Alone on the site? Raise it yourself: a rule approval stays a ghost.',
         scanned ? h('span', { class: 'cand' }, site.waiting.length
           ? ['Waiting for approval on this site now: ', site.waiting.map((w, i) => [i ? ', ' : '', h('button', { class: 'linkbtn', title: w.requestType || '', onclick: () => openIssue(w.key) }, w.key)]), '. Check that you are one of its approvers.']
           : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
-      h('li', null, h('b', null, 'Add a rule: '), 'Project settings → Automation → Create rule. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. In Rule details set ', h('b', { class: 'hl' }, 'Actor: you'), '. Turn it on.'),
+      h('li', null, h('b', null, 'Add a rule: '), 'Space settings → Automation → Create flow → Create from scratch. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. Then ⋯ (top right) → Settings → ', h('b', { class: 'hl' }, 'Actor: you'), '. If you are not offered, pick ', h('i', null, 'User who triggered the event'), ' (then the comment in step 3 must be your own), not Automation for Jira. ', h('b', null, 'Save and enable.')),
       h('li', null, h('b', null, 'Comment on that change, then come back to this tab. '), 'The rule approves it under your name. Within seconds, without waiting for the hourly re-check, this page opens the two boards for that change, with your name on them.')),
+    h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, press Scan now first, so the freeze holds this change as Jira has it now. Delete the flow when you are done.'),
     scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',
       site.approved.map((a, i) => [i ? ' · ' : '', h('button', { class: 'linkbtn', onclick: () => act.open(a.key) }, a.key), ` ${a.credited}, ${day(a.completedAt)}`])) : null,
     scanned && !site.approved.length ? h('p', { class: 'cand' }, site.total ? `None of the ${site.total} changes scanned on this site has an approval a person made by hand, so there is no approved change to show the boards on yet.` : 'The scan found no change on this site yet.') : null,

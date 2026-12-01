@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadFixtures, fakeJira, deps, MemStore } from './fake.ts';
 import { validateSettings, getSettings, saveSettings, loadCatalog, effectiveChangeTypes, type RequestTypeInfo } from '../src/settings.ts';
-import { runScan, getConfig } from '../src/scan.ts';
+import { runScan, getConfig, loadQueue } from '../src/scan.ts';
 import { K } from '../src/keys.ts';
 
 const FX = loadFixtures();
@@ -113,15 +113,15 @@ test('population: default = change-like request types on [System] Change (laptop
   let s: any = await d.store.get(K.scanState);
   assert.deepEqual(s.issueTypeIds, ['10009']);
   assert.deepEqual(s.requestTypeIds, ['108'], 'default filters by request type too');
-  assert.equal(s.queue.length, 45);
+  assert.equal(s.queued, 45);
   // Choose only "Decommission laptop": same issue type, other request type → the 40 changes of type 108 drop out;
   // changes with no request type (not a service request) stay, they are still changes without an approval record.
   await saveSettings(d, admin, { changeRequestTypes: ['72'] });
   do { p = await runScan(d, { budgetMs: 60_000, force: true }); n++; } while (p.phase !== 'done' && n < 100);
   s = await d.store.get(K.scanState);
   assert.deepEqual(s.requestTypeIds, ['72']);
-  assert.ok(s.queue.every((e: any) => e[1] === '' || e[1] === '72'));
-  assert.equal(s.queue.length, FX.filter((f) => f.expectedClass === 'no-record' && f.approvals.status === 404).length);
+  assert.ok((await loadQueue(d, s)).every((e: any) => e[1] === '' || e[1] === '72'));
+  assert.equal(s.queued, FX.filter((f) => f.expectedClass === 'no-record' && f.approvals.status === 404).length);
   await saveSettings(d, admin, { changeRequestTypes: ['41'] });
   do { p = await runScan(d, { budgetMs: 60_000, force: true }); n++; } while (p.phase !== 'done' && n < 150);
   s = await d.store.get(K.scanState);

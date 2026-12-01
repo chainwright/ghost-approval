@@ -6,7 +6,7 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
-import { countRows, countsLine, getConfig, loadRows, runScan, setupOf, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
+import { countRows, countsLine, getConfig, loadRows, queuedOf, runScan, setupOf, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
 import { SEVERITY, EXCEPTION_VERDICTS, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
@@ -114,7 +114,7 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === 'ratified').length, disputed: [...answers.values()].filter((a) => a.status === 'disputed').length, rule: [...answers.values()].filter((a) => a.status === 'rule').length },
     health,
-    scan: state ? { phase: state.phase, done: state.cursor, total: state.queue.length, failure: state.failure ?? null, setup: setupOf(state) } : null,
+    scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: (await deps.store.get<LivePulse>(K.live)) ?? null,
     mcpCalls: acc.admin ? ((await deps.store.get<{ calls: unknown[] }>(K.mcpLog))?.calls ?? []) : [],
