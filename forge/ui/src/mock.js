@@ -133,7 +133,7 @@ export function mockApi(q) {
     const at = iso(NOW - 29 * 60_000);
     const st = pre === 'yes' ? 'ratified' : pre === 'rule' ? 'rule' : 'disputed';
     const howDone = q.get('how') === '1' && (pre === 'yes' || pre === 'rule');
-    answers['ENGS-71'] = { answer: pre === 'partial' ? 'no' : pre, status: st, by: 'M. Lee', at, note: pre === 'rule' ? 'The CAB rule approves this request type under my name.' : '', exceptionKey: pre === 'no' && !q.get('noexc') ? 'EXC-3' : null, commentWritten: pre !== 'partial', complete: pre !== 'partial' && !(pre === 'no' && q.get('noexc')),
+    answers['ENGS-71'] = { answer: pre === 'partial' ? 'no' : pre, status: st, by: 'M. Lee', at, note: pre === 'rule' ? 'The CAB rule approves this request type under my name.' : '', exceptionKey: pre === 'no' && !q.get('noexc') ? 'EXC-3' : null, exceptionState: pre !== 'no' && pre !== 'partial' ? 'none' : pre === 'no' && !q.get('noexc') ? 'open' : pre === 'no' ? 'not_configured' : 'pending', commentWritten: pre !== 'partial', complete: pre !== 'partial' && !(pre === 'no' && q.get('noexc')),
       how: howDone ? { choice: 'meeting', label: HOW.meeting, text: 'CAB minutes 3 Nov, item 4', at: iso(NOW - 28 * 60_000), commentWritten: true } : null, howOpen: (pre === 'yes' || pre === 'rule') && !howDone };
   }
   const withAnswers = () => rows.map((r) => ({ ...r, answer: answers[r.key] || null, disposition: disps[r.key] || null, needsDisposition: EXC.includes(r.verdict) && !disps[r.key] }));
@@ -303,9 +303,9 @@ export function mockApi(q) {
       const prev = answers[key];
       if (prev && prev.answer !== answer) return { ok: false, sentence: `You already answered "${prev.answer}". That answer is on the record.`, action: 'If it was wrong, add a comment on this change explaining why.', answer: prev };
       const noexc = !!q.get('noexc');
-      const a = { answer, status: answer === 'yes' ? 'ratified' : answer === 'rule' ? 'rule' : 'disputed', by: 'M. Lee', at: iso(Date.now()), note: note || '', exceptionKey: answer === 'no' && !noexc ? 'EXC-4' : null, commentWritten: true, complete: !(answer === 'no' && noexc), how: null, howOpen: answer !== 'no' };
+      const a = { answer, status: answer === 'yes' ? 'ratified' : answer === 'rule' ? 'rule' : 'disputed', by: 'M. Lee', at: iso(Date.now()), note: note || '', exceptionKey: answer === 'no' && !noexc ? 'EXC-4' : null, exceptionState: answer !== 'no' ? 'none' : noexc ? 'not_configured' : 'open', commentWritten: true, complete: !(answer === 'no' && noexc), how: null, howOpen: answer !== 'no' };
       answers[key] = a;
-      if (answer === 'no' && noexc) return { ok: true, answer: a, sentence: 'Your answer is recorded and written to the change as an internal comment. No exception project is set, so no exception item was opened.', action: 'Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again.' };
+      if (answer === 'no' && noexc) return { ok: true, answer: a, sentence: 'Your answer is recorded and written to the change as an internal comment. No exception item was opened, because this site has no exception project set in Ghost Approval.', action: 'A Jira admin sets it in Apps → Ghost Approval → Settings → "Exception project". Then press "Open the exception item" here; your answer stays as it is.' };
       return answer === 'no' ? { ok: true, answer: a, sentence: 'Recorded. Exception item EXC-4 is open and linked; an internal comment records your answer.', action: '' }
         : { ok: true, answer: a, sentence: 'Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.', action: `One more question below: "How did you approve?" ${NEXT}` };
     },

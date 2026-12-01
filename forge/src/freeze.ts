@@ -14,7 +14,7 @@ import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposi
 import { displayNameOf, namesFromRows } from './people.ts';
 import type { Catalog } from './settings.ts';
 import {
-  CHUNK, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, FP_V3, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
+  chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, FP_V3, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
   fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
@@ -98,7 +98,8 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     : 'Checked at the freeze: no change was created or updated after the last scan.';
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
-  const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
+  const parts = chunkRows(cur.rows);
+  const chunks = parts.length;
   const meta: FreezeMeta = {
     id, frozenAt: at, frozenBy: v.accountId ?? 'unknown', build: APP_BUILD,
     // D9 (P0 10): the name beside the account id, from the records the app already read or one work-item search.
@@ -117,9 +118,16 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   };
   meta.headerLine = headerLine(fpHeaderOf(meta));
   meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
-  for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
-  // D8 (P0 6): nothing is evicted; the cap is enforced above by refusing.
-  await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
+  // D11: a write the storage refuses is said in a sentence, and a half-written freeze leaves nothing behind.
+  try {
+    for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), parts[i]);
+    // D8 (P0 6): nothing is evicted; the cap is enforced above by refusing.
+    await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
+  } catch (e) {
+    deps.log('freeze: storage refused the frozen rows', { count: meta.count, chunks, name: (e as { name?: string })?.name ?? 'unknown' });
+    for (let i = 0; i < chunks; i++) await deps.store.del(K.freezeChunk(id, i)).catch(() => undefined);
+    return { ok: false, sentence: `Not frozen: the app's storage did not take the ${meta.count} frozen rows${meta.period ? ` of ${meta.period.label}` : ''}. Nothing was kept, and no earlier frozen population was touched.`, action: 'Try again in a minute. If it repeats, freeze a shorter period, for example one quarter.' };
+  }
   deps.log('freeze: stored', { id, count: meta.count, period: meta.period?.label ?? 'all' });
   return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. Fingerprint ${meta.fingerprint.slice(0, 12)}…${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? '' : 's'} updated since the last scan ${cu.reread.length === 1 ? 'was' : 'were'} re-read first.` : ''}` };
 }

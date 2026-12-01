@@ -109,8 +109,9 @@ test('loop: no exception project → answer + comment still recorded, sentence s
   const r: any = await answerGhost(d, lee, 'ENGS-40', 'no', '');
   assert.equal(r.ok, true);
   assert.equal(r.answer.exceptionKey, null);
-  assert.match(r.sentence, /No exception project is set/);
-  assert.match(r.action, /Settings/);
+  assert.match(r.sentence, /No exception item was opened, because this site has no exception project set in Ghost Approval\./);
+  assert.equal(r.answer.exceptionState, 'not_configured');
+  assert.match(r.action, /Apps → Ghost Approval → Settings → "Exception project"\. Then press "Open the exception item" here/);
   assert.equal(j.writes.issues.length, 0);
   assert.match(JSON.stringify(j.writes.comments.get('ENGS-40')![0]!.body), /No exception project is set/);
   await d.store.set(K.config, { ...(await d.store.get(K.config)), exception: { projectKey: 'EXC', issueTypeId: '10002' } });

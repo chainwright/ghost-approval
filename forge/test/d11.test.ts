@@ -282,3 +282,69 @@ test('deviation 9: the file copied as text (LF line ends, from the read-only box
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('found while recording: "All dates" with 600 changes freezes (rows are cut into stored values under the 240 KiB limit); a refused write says so and leaves nothing behind', async () => {
+  const { chunkRows, CHUNK_MAX_BYTES, KVS_VALUE_MAX_BYTES, fingerprintOf, loadFrozenRows } = await import('../src/period.ts');
+  const { getFreeze } = await import('../src/freeze.ts');
+  const d = await site();
+  // 600 changes: the 45 real rows repeated under new keys in the same project, admitted to the population
+  const ledger: any = await d.store.get(K.ledger);
+  const base = (await Promise.all(ledger.keys.map((k: string) => d.store.get<StoredRow>(K.row(k))))) as StoredRow[];
+  const keys: string[] = [...ledger.keys];
+  for (let i = 0; keys.length < 600; i++) { const r = base[i % base.length]!; const key = `ENGS-${5000 + i}`; await d.store.set(K.row(key), { ...r, key }); keys.push(key); }
+  await d.store.set(K.ledger, { ...ledger, keys });
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+  const fr: any = await freezePopulation(d, guest, {});
+  assert.equal(fr.ok, true, fr.sentence);
+  assert.equal(fr.freeze.count, 600);
+  assert.ok(fr.freeze.chunks >= 3, `${fr.freeze.chunks} stored values`);
+  const rows = await loadFrozenRows(d, fr.freeze);
+  assert.equal(rows.length, 600);
+  assert.ok(bytes(rows.slice(0, 400)) > KVS_VALUE_MAX_BYTES, 'the old cut (400 rows in one value) is over the limit: that was the failure');
+  for (let i = 0; i < fr.freeze.chunks; i++) { const b = bytes(await d.store.get(K.freezeChunk(fr.freeze.id, i))); assert.ok(b <= CHUNK_MAX_BYTES && b < KVS_VALUE_MAX_BYTES, `chunk ${i}: ${b} B`); }
+  assert.equal(fingerprintOf(fr.freeze, rows), fr.freeze.fingerprint, 'the fingerprint is of all 600 rows');
+  const view: any = await getFreeze(d, guest, fr.freeze.id);
+  assert.deepEqual([view.ok, view.rows.length, view.sinceFreeze.changed], [true, 600, 0]);
+  const csv: any = await exportFreeze(d, guest, { id: fr.freeze.id, format: 'csv' });
+  assert.equal(csv.content.trim().split('\r\n').filter((l: string) => !l.startsWith('#')).length, 601);
+  assert.ok(bytes(await d.store.get(K.freezeIndex)) < KVS_VALUE_MAX_BYTES);
+  // the cut itself: by size and by count, order kept, nothing lost, an empty population is one empty value
+  const parts = chunkRows(rows);
+  assert.deepEqual(parts.flat().map((r) => r.key), rows.map((r) => r.key));
+  assert.deepEqual(chunkRows([]), [[]]);
+  assert.deepEqual(chunkRows([1, 2, 3, 4, 5], 1_000_000, 2), [[1, 2], [3, 4], [5]]);
+  assert.equal(chunkRows([{ a: 'x'.repeat(100) }, { a: 'y'.repeat(100) }], 150).length, 2);
+  // the storage refuses a value (any reason): one sentence, an action, no index entry, no stray rows
+  const before = (await listFreezes(d)).length;
+  const real = d.store.set.bind(d.store);
+  d.store.set = async (k: string, v: unknown) => { if (/^frz:.*:1$/.test(k)) throw new Error('boom: raw storage text'); return real(k, v); };
+  const no: any = await freezePopulation(d, guest, {});
+  d.store.set = real;
+  assert.equal(no.ok, false);
+  assert.equal(no.sentence, "Not frozen: the app's storage did not take the 600 frozen rows. Nothing was kept, and no earlier frozen population was touched.");
+  assert.match(no.action, /freeze a shorter period/);
+  assert.doesNotMatch(JSON.stringify(no), /boom/);
+  assert.equal((await listFreezes(d)).length, before);
+  assert.equal((await d.store.list('frz:')).length, fr.freeze.chunks, 'only the first freeze\'s values are stored');
+});
+
+test('found while recording: a "No" with no exception project says whose step it is, in the answer and in what the panel reads later', async () => {
+  const { answerGhost, toPublic } = await import('../src/loop.ts');
+  const { panelData } = await import('../src/page.ts');
+  const d = await site();
+  const ROMAN = '712020:anon-01';
+  const lee = { accountId: ROMAN, isAdmin: async () => false };
+  const r: any = await answerGhost(d, lee, 'ENGS-40', 'no', '');
+  assert.equal(r.ok, true);
+  assert.equal(r.sentence, 'Your answer is recorded and written to the change as an internal comment. No exception item was opened, because this site has no exception project set in Ghost Approval.');
+  assert.equal(r.action, 'A Jira admin sets it in Apps → Ghost Approval → Settings → "Exception project". Then press "Open the exception item" here; your answer stays as it is.');
+  const p: any = await panelData(d, lee, 'ENGS-40');
+  assert.deepEqual([p.wasThisYou.answered.exceptionState, p.wasThisYou.answered.exceptionKey, p.wasThisYou.answered.complete], ['not_configured', null, false]);
+  // the admin sets the project; the same answer sent again opens the item
+  await d.store.set(K.config, { ...(await d.store.get(K.config)), exception: { projectKey: 'EXC', issueTypeId: '10002' } });
+  const again: any = await answerGhost(d, lee, 'ENGS-40', 'no', '');
+  assert.equal(again.ok, true, again.sentence);
+  assert.deepEqual([again.answer.exceptionState, again.answer.complete], ['open', true]);
+  assert.match(again.answer.exceptionKey, /^EXC-\d+$/);
+  assert.equal(toPublic({ answer: 'yes', by: {}, at: '', note: '', exception: { step: 'not_needed' }, comment: { step: 'done' } } as any).exceptionState, 'none');
+});

@@ -17,7 +17,9 @@ export class MemStore implements Store {
   m = new Map<string, any>();
   failNext = false;
   async get(k: string) { if (this.failNext) { this.failNext = false; throw new Error('boom: raw storage error text'); } const v = this.m.get(k); return v === undefined ? undefined : structuredClone(v); }
-  async set(k: string, v: unknown) { this.m.set(k, structuredClone(v)); }
+  /** D11: like Forge KVS, one value holds at most 240 KiB; a larger write is refused. */
+  maxValueBytes = 240 * 1024;
+  async set(k: string, v: unknown) { if (new TextEncoder().encode(JSON.stringify(v) ?? '').length > this.maxValueBytes) throw new Error('boom: value too large'); this.m.set(k, structuredClone(v)); }
   async del(k: string) { this.m.delete(k); }
   async list(p: string) { return [...this.m.entries()].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value: structuredClone(value) })); }
 }

@@ -59,6 +59,9 @@ export type AnswerResult =
 export interface PublicAnswer {
   answer: Answer; status: 'ratified' | 'disputed' | 'rule'; by: string; at: string; note: string;
   exceptionKey: string | null; commentWritten: boolean; complete: boolean;
+  /** D11: why a "No" has no exception item: 'not_configured' = no exception project is set in Settings (an admin's
+   *  step); 'pending' = Jira did not accept it yet; 'open' = it exists; 'none' = the answer was not "No". */
+  exceptionState: 'open' | 'not_configured' | 'pending' | 'none';
   /** D9: "How did you approve?" — the choice in words, the person's own line, when; null = not answered (or not asked). */
   how: { choice: HowChoice; label: string; text: string; at: string; commentWritten: boolean } | null;
   /** D9: true when the follow-up applies (yes / rule) and has no answer yet. */
@@ -69,6 +72,7 @@ export function toPublic(a: StoredAnswer): PublicAnswer {
   return {
     answer: a.answer, status: ANSWERS[a.answer].status, by: a.by.displayName || 'the credited person', at: a.at, note: a.note,
     exceptionKey: a.exception.key ?? null, commentWritten: a.comment.step === 'done', complete: isComplete(a),
+    exceptionState: a.answer !== 'no' ? 'none' : a.exception.key ? 'open' : a.exception.step === 'not_configured' ? 'not_configured' : 'pending',
     how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === 'done' } : null,
     howOpen: a.answer !== 'no' && !a.how,
   };
@@ -235,7 +239,7 @@ export async function answerGhost(deps: Deps, viewer: AnswerViewer, issueKey: un
         : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ''}${NEXT_STEP_MANAGER}` };
     }
     if (a.answer === 'no' && a.exception.step === 'not_configured') {
-      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === 'done' ? ' and written to the change as an internal comment' : ''}. No exception project is set, so no exception item was opened.`, action: 'Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again.' };
+      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === 'done' ? ' and written to the change as an internal comment' : ''}. No exception item was opened, because this site has no exception project set in Ghost Approval.`, action: 'A Jira admin sets it in Apps → Ghost Approval → Settings → "Exception project". Then press "Open the exception item" here; your answer stays as it is.' };
     }
     return { ok: true, answer: pub, sentence: 'Your answer is recorded, but Jira did not accept every write-back yet.', action: 'Send the same answer again in a minute; finished steps are not repeated.' };
   } finally {

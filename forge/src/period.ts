@@ -291,6 +291,23 @@ export function fingerprintOf(m: FreezeMeta, rows: FpRow[]): string {
 }
 
 export const CHUNK = 400;
+/** D11 (found while recording, 2026-12-01): a frozen row is about 0.8 KB as JSON, so 400 of them were about 310 KB, over
+ *  the 240 KiB one stored value may hold; freezing "all dates" (582 changes) on our own site failed with the generic
+ *  sentence. Chunks are now cut by size as well as by count, well under the limit. */
+export const KVS_VALUE_MAX_BYTES = 240 * 1024;
+export const CHUNK_MAX_BYTES = 150_000;
+const bytesOf = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
+export function chunkRows<T>(rows: T[], maxBytes = CHUNK_MAX_BYTES, maxRows = CHUNK): T[][] {
+  const out: T[][] = [];
+  let cur: T[] = [], size = 2;
+  for (const r of rows) {
+    const b = bytesOf(r) + 1;
+    if (cur.length && (size + b > maxBytes || cur.length >= maxRows)) { out.push(cur); cur = []; size = 2; }
+    cur.push(r); size += b;
+  }
+  if (cur.length || out.length === 0) out.push(cur);
+  return out;
+}
 /** D8 (P0 6): a site keeps at most this many frozen populations. None is ever deleted automatically: the next freeze
  *  is refused with a sentence instead. */
 export const MAX_FREEZES = 20;

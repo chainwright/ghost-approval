@@ -164,6 +164,7 @@ if (!/class: 'cmp arm' \+ \(match \? '' : ' full'\)/.test(det)) bad('detail.js: 
 const setj = readFileSync(new URL('settings.js', src), 'utf8');
 if (!/rt\.length \? null : h\('p'/.test(setj)) bad('settings.js: an empty request-type list must say why (D11, deviation 2)');
 if (!/found: d\.scan\.setup === 'no_change_types' \? d\.scan\.failure : null/.test(st9) || !/'Found on this site: '/.test(st9)) bad('states.js: the setup state must name what the scan found (D11, deviation 1)');
+if (!/a\.exceptionState === 'not_configured'/.test(panel) || !/Settings → “Exception project”/.test(panel) || !/'Open the exception item'/.test(panel)) bad('panel.js: a "No" with no exception project must say whose step it is and where (D11)');
 const mock = readFileSync(new URL('mock.js', src), 'utf8');
 if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);

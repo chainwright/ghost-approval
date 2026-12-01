@@ -1318,6 +1318,7 @@ function toPublic(a) {
     exceptionKey: a.exception.key ?? null,
     commentWritten: a.comment.step === "done",
     complete: isComplete(a),
+    exceptionState: a.answer !== "no" ? "none" : a.exception.key ? "open" : a.exception.step === "not_configured" ? "not_configured" : "pending",
     how: a.how ? { choice: a.how.choice, label: HOW_CHOICES[a.how.choice], text: a.how.text, at: a.how.at, commentWritten: a.how.comment.step === "done" } : null,
     howOpen: a.answer !== "no" && !a.how
   };
@@ -1481,7 +1482,7 @@ async function answerGhost(deps, viewer2, issueKey, answer, note) {
       return a.answer === "no" ? { ok: true, answer: pub, sentence: `Recorded. Exception item ${a.exception.key} is open and linked; an internal comment records your answer.`, action: "" } : { ok: true, answer: pub, sentence: `Recorded. An internal comment on this change records your answer and its time. It is your own statement, not approval evidence, so the change still reads as not attributable.`, action: `${pub.howOpen ? `One more question below: "${HOW_QUESTION}" ` : ""}${NEXT_STEP_MANAGER}` };
     }
     if (a.answer === "no" && a.exception.step === "not_configured") {
-      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception project is set, so no exception item was opened.`, action: "Ask a Jira admin to choose an exception project in Ghost Approval Settings, then send the answer again." };
+      return { ok: true, answer: pub, sentence: `Your answer is recorded${a.comment.step === "done" ? " and written to the change as an internal comment" : ""}. No exception item was opened, because this site has no exception project set in Ghost Approval.`, action: 'A Jira admin sets it in Apps \u2192 Ghost Approval \u2192 Settings \u2192 "Exception project". Then press "Open the exception item" here; your answer stays as it is.' };
     }
     return { ok: true, answer: pub, sentence: "Your answer is recorded, but Jira did not accept every write-back yet.", action: "Send the same answer again in a minute; finished steps are not repeated." };
   } finally {
@@ -1717,6 +1718,25 @@ function fpHeaderOf(m) {
   };
 }
 var CHUNK = 400;
+var KVS_VALUE_MAX_BYTES = 240 * 1024;
+var CHUNK_MAX_BYTES = 15e4;
+var bytesOf = (v) => new TextEncoder().encode(JSON.stringify(v)).length;
+function chunkRows(rows, maxBytes = CHUNK_MAX_BYTES, maxRows = CHUNK) {
+  const out = [];
+  let cur = [], size = 2;
+  for (const r of rows) {
+    const b = bytesOf(r) + 1;
+    if (cur.length && (size + b > maxBytes || cur.length >= maxRows)) {
+      out.push(cur);
+      cur = [];
+      size = 2;
+    }
+    cur.push(r);
+    size += b;
+  }
+  if (cur.length || out.length === 0) out.push(cur);
+  return out;
+}
 var MAX_FREEZES = 20;
 async function listFreezes(deps) {
   return (await deps.store.get(K.freezeIndex))?.freezes ?? [];
@@ -2290,7 +2310,8 @@ async function freezePopulation(deps, v, input) {
   const fresh = cu.reread.length ? `${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} created or updated after the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read at the freeze (${cu.reread.slice(0, 5).join(", ")}${cu.reread.length > 5 ? ` and ${cu.reread.length - 5} more` : ""}).` : "Checked at the freeze: no change was created or updated after the last scan.";
   const at = new Date(deps.now()).toISOString();
   const id = `f${deps.now()}`;
-  const chunks = Math.max(1, Math.ceil(cur.rows.length / CHUNK));
+  const parts = chunkRows(cur.rows);
+  const chunks = parts.length;
   const meta = {
     id,
     frozenAt: at,
@@ -2325,8 +2346,14 @@ async function freezePopulation(deps, v, input) {
   };
   meta.headerLine = headerLine(fpHeaderOf(meta));
   meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
-  for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), cur.rows.slice(i * CHUNK, (i + 1) * CHUNK));
-  await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
+  try {
+    for (let i = 0; i < chunks; i++) await deps.store.set(K.freezeChunk(id, i), parts[i]);
+    await deps.store.set(K.freezeIndex, { freezes: [meta, ...existing] });
+  } catch (e) {
+    deps.log("freeze: storage refused the frozen rows", { count: meta.count, chunks, name: e?.name ?? "unknown" });
+    for (let i = 0; i < chunks; i++) await deps.store.del(K.freezeChunk(id, i)).catch(() => void 0);
+    return { ok: false, sentence: `Not frozen: the app's storage did not take the ${meta.count} frozen rows${meta.period ? ` of ${meta.period.label}` : ""}. Nothing was kept, and no earlier frozen population was touched.`, action: "Try again in a minute. If it repeats, freeze a shorter period, for example one quarter." };
+  }
   deps.log("freeze: stored", { id, count: meta.count, period: meta.period?.label ?? "all" });
   return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} updated since the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read first.` : ""}` };
 }
