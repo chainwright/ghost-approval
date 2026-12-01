@@ -94,7 +94,7 @@ export type ReasonCode =
   | 'proceeded_while_pending' | 'proceeded_while_declined' | 'self_approved'
   | 'approved_after_start' | 'no_approval_step_implemented'
   | 'approvals_not_read' | 'changelog_not_read'
-  | 'no_access' | 'no_access_as_user' | 'issue_deleted' | 'rate_limited' | 'not_measured_this_time' | 'unmapped';
+  | 'no_access' | 'no_access_as_user' | 'not_found' | 'rate_limited' | 'not_measured_this_time' | 'unmapped';
 
 /** One row of the result table. */
 export interface Row {

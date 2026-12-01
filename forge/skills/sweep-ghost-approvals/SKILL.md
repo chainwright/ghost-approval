@@ -1,11 +1,11 @@
 ---
 name: sweep-ghost-approvals
-description: Sweep Jira Service Management changes for ghost approvals before audit fieldwork. A ghost is a change that Jira credits to a person whose own approval vote is not recorded as approved (for example, an Automation rule set to act as that person). In audit terms, the approval is not attributable to the approver of record. Uses the Ghost Approval app's read-only classify-approval tool, one change key at a time.
+description: Sweep Jira Service Management changes for ghost approvals before audit fieldwork. A ghost is a change that Jira credits to a person whose own approval vote is not recorded as approved (for example, an Automation rule set to act as that person). In audit terms, the approval is not attributable to the approver of record. Uses the Ghost Approval app's classify-approval tool (it never writes to Jira), one change key at a time.
 license: MIT
 allowed-tools: classify-approval classify-approval_development
 metadata:
   app: Ghost Approval (Forge app on Jira Cloud)
-  tool: classify-approval (rovo:mcp, read-only)
+  tool: classify-approval (rovo:mcp, never writes to Jira)
 ---
 
 # Sweep changes for ghost approvals before fieldwork
@@ -21,7 +21,7 @@ Use this skill when someone asks who really approved a change, wants to check ch
 - **Jira credits:** the History entry that moved the change past its approval step.
 - **Recorded vote:** that person's own vote in the Jira Service Management approvals record.
 
-It is read-only. It never changes Jira. It refuses keys from projects the app does not scan and callers who are not on the app's viewer list.
+It never changes Jira. It writes only to the app's own storage: the classified row when the change has none yet, and a log of its last 20 calls (time, shortened caller id, key, outcome). It refuses keys from projects the app does not scan and callers who are neither Jira admins nor on the app's viewer list.
 
 ## Steps
 

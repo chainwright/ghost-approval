@@ -18,7 +18,9 @@ export const ERROR_TABLE: readonly ErrorTableRow[] = [
   { match: '404 sd.customerview.error.vpOriginMissing', reason: 'not_service_request', verdict: 'NO_APPROVAL_RECORD', noRecordKind: 'not_service_request', source: 'PLAN §7, §9.6; D1 Q2 n = 2' },
   { match: '401 / 403', reason: 'no_access', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
   { match: '403 sd.jsm.agent.servicedesk.error.project.nopermission.galaxia (asUser fallback only)', reason: 'no_access_as_user', verdict: 'NOT_MEASURED', source: 'PLAN §9.6; D1 Q1' },
-  { match: '404 (any other)', reason: 'issue_deleted', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
+  // D13 (r4 hound D3): a 404 says only "not found". Jira answers 404 for a deleted change, a moved one and one the app may
+  // not see (issue security, permissions) alike, so the row no longer asserts a deletion.
+  { match: '404 (any other)', reason: 'not_found', verdict: 'NOT_MEASURED', source: 'PLAN §7; D13' },
   { match: '429', reason: 'rate_limited', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
   { match: '5xx / timeout (status 0)', reason: 'not_measured_this_time', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
   { match: 'anything else', reason: 'unmapped', verdict: 'NOT_MEASURED', source: 'PLAN §7' },
@@ -34,7 +36,7 @@ export function errorRowFor(read: Exclude<ApprovalsRead, { kind: 'ok' }>): Error
   if (status === 404 && i18nKey === 'sd.customerview.error.vpOriginMissing') return pick('not_service_request');
   if (status === 403 && i18nKey === GALAXIA) return pick('no_access_as_user');
   if (status === 401 || status === 403) return pick('no_access');
-  if (status === 404) return pick('issue_deleted');
+  if (status === 404) return pick('not_found');
   if (status === 429) return pick('rate_limited');
   if (status === 0 || (status >= 500 && status <= 599)) return pick('not_measured_this_time');
   return pick('unmapped');
@@ -100,7 +102,7 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
   no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => 'Use the app page, which reads as the app, or ask an admin for access to the space.' },
-  issue_deleted: { sentence: () => 'This change was deleted after the scan.', action: () => 'It stays in the scan ledger, flagged. Check why it was deleted.' },
+  not_found: { sentence: () => 'Jira answered 404 (not found) for this change: it was deleted, moved, or is hidden from the app. The app cannot tell which.', action: () => 'Open the change in Jira to see which. It stays in the scan ledger as Not measured until it can be read again.' },
   rate_limited: { sentence: () => 'Jira asked the app to slow down. Re-checking shortly.', action: RECHECK },
   not_measured_this_time: { sentence: () => 'Not measured this time: Jira did not answer.', action: RECHECK },
   unmapped: { sentence: () => 'Not measured: Jira returned an answer the app does not recognise.', action: () => 'The response is logged as UNMAPPED. Re-check later; if it repeats, report it.' },

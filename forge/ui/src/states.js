@@ -26,7 +26,7 @@ export function blocked(d, ctx) {
 export function failure(d, reload) {
   return h('section', { class: 'dwrap', 'aria-labelledby': 'dh' },
     h('div', { class: 'over' }, 'Ghost Approval'),
-    h('h1', { id: 'dh', class: 'dh disp' }, 'Not loaded.'),
+    h('h1', { id: 'dh', class: 'dh disp' }, d.unreachable ? 'Could not reach Jira.' : 'Not loaded.'),
     h('p', { class: 'dp' }, d.sentence || 'The app did not answer.'),
     h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: reload }, 'Reload')),
     h('p', { class: 'note' }, d.action || 'Nothing was changed.'));
@@ -49,12 +49,12 @@ const SETUP = {
   no_approvals_field: {
     head: 'No service space with an approval step yet',
     text: 'Ghost Approval compares two records Jira keeps for an approved change request. This site has no Approvals field yet, so there is nothing to compare: that is normal on a new site.',
-    steps: ['Create a service space from the IT service management template in Jira Service Management. Its change requests come with an approval step. (Or add an approval step to a request type you already have.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the 90 s recipe is below.'],
+    steps: ['Create a service space from the IT service management template in Jira Service Management. Its change requests come with an approval step. (Or add an approval step to a request type you already have.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
   },
   no_change_types: {
     head: 'No change request type found yet',
     text: 'The site has approvals, but the app found no request type that reads like a change on an issue type named “Change” or “[System] Change”, so it does not know which requests to check.',
-    steps: ['Press “Choose request types” and tick the request types that are changes on this site. (Or create a service space from the IT service management template.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the 90 s recipe is below.'],
+    steps: ['Press “Choose request types” and tick the request types that are changes on this site. (Or create a service space from the IT service management template.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
   },
 };
 function setupState(d, kind, { scan, settings, found, ...rest }) {

@@ -169,12 +169,89 @@ if (!/a\.exceptionState === 'not_configured'/.test(panel) || !/Settings → “E
 // the actor under ⋯ → Settings with its fallback, Save and enable, the free-plan step, Scan now before Freeze.
 const card = lst.slice(lst.indexOf('export function reproduceCard'), lst.indexOf('function row(r, open)'));
 for (const w of ['Space settings → Automation → Create flow → Create from scratch', "'Work item commented'", "'Approve/Decline request'", '⋯ (top right) → Settings → ', "'Actor: you'", "'User who triggered the event'", 'not Automation for Jira', "'Save and enable.'",
-  "'Free plan first: '", 'Space settings → Workflows → the Change Management workflow → Edit → “Peer review / change manager approval” → Update approval', 'raise a NEW change with you in Approvers', "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
+  "'Free plan first: '", 'raise a NEW change with you in Approvers', "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
   if (!card.includes(w)) bad(`list.js recipe card: "${w}" is missing (D12: the card and the guide say the same thing)`);
 }
 for (const [re, why] of [[/Project settings → Automation/, '"Project settings → Automation"'], [/Create rule/, '"Create rule"'], [/Rule details/, '"Rule details"'], [/on behalf of a colleague/, '"on behalf of a colleague"'], [/Turn it on\.'/, '"Turn it on."']]) {
   if (re.test(card)) bad(`list.js recipe card: Jira's older words are back: ${why} (D12)`);
 }
+// D13 (judges round build-r4, 2026-12-01).
+// P0 5: the Free-plan line carries EVERY click, in order. The D12 card stopped at "Update approval" and the D12 rule
+// above passed, because it looked for phrases, not for the whole ordered list. The list below is the one in
+// kit/JUDGES_GUIDE.md ("Before step 1", item 2) and in the Devpost "Free plan first" row (d13/card_vs_guide.py compares
+// the three texts step by step).
+const FREE_PLAN = ['Space settings', 'Workflows', 'the Change Management workflow', 'Edit', '“Peer review / change manager approval”', 'Update approval', 'Approvers field', 'Next', 'approved = Approve, declined = Decline', 'Add', 'Update workflow'];
+const fps = /export const FREE_PLAN_STEPS = (\[[^\]]+\]);/.exec(lst);
+const cardFree = fps ? Function(`return (${fps[1]})`)() : null;
+if (!cardFree) bad('list.js recipe card: FREE_PLAN_STEPS (the Free-plan clicks, in order) is missing (D13, r4 P0 5)');
+else if (JSON.stringify(cardFree) !== JSON.stringify(FREE_PLAN)) bad(`list.js recipe card: the Free-plan steps are not the full ordered list. Card: ${cardFree.join(' → ')} · expected: ${FREE_PLAN.join(' → ')} (D13, r4 P0 5)`);
+if (!/'Free plan first: '\), '[^']*' \+ FREE_PLAN_STEPS\.join\(' → '\) \+ '\. Then raise a NEW change with you in Approvers\./.test(card)) bad('list.js recipe card: the "Free plan first" line must print every step of FREE_PLAN_STEPS, then "raise a NEW change" (D13, r4 P0 5)');
+// The rule's clicks, in order, in the card's own text (markup and quotes dropped).
+const cardText = card.replace(/'\s*,\s*h\('[a-z]+',\s*(null|\{[^}]*\}),\s*'|'\),\s*'|[“”"]/g, '').replace(/\s+/g, ' ');
+let at = cardText.indexOf('Add a rule: ');
+for (const step of ['Space settings → Automation → Create flow → Create from scratch', 'Work item commented', 'Approve/Decline request', '→ Approve', '⋯ (top right) → Settings → ', 'Actor: you', 'User who triggered the event', 'not Automation for Jira', 'Save and enable.']) {
+  const i = at < 0 ? -1 : cardText.indexOf(step, at);
+  if (i < 0) { bad(`list.js recipe card: the rule step "${step}" is missing or out of order (D13, r4 P0 5)`); break; }
+  at = i + step.length;
+}
+// P0 4 (text truth): no "90 s" (the rule alone took 4.5 min the one time it was timed), no "never voted / never gave"
+// (the records show the vote as still pending), the delete step said once, and the fingerprint sentence names the
+// credited person's display name as hashed (period.ts rowLine, column 3).
+for (const f of files(src)) {
+  if (!f.pathname.endsWith('.js')) continue;
+  const name = f.pathname.split('/src/')[1];
+  const tt = readFileSync(f, 'utf8');
+  for (const [re, why] of [[/\b90[ -]?s\b|90 seconds/, '"90 s" (unmeasured; the rule alone took 4.5 min)'], [/never (voted|gave|cast)/i, '"never voted / never gave" (the app says "own vote is still pending")'], [/Delete the rule afterwards/, 'the delete step twice on the card (D13_TODO)'],
+    [/display names, sentences and self-attested answers are not in the fingerprint/, 'the false "display names are not hashed" sentence (the credited name is hashed)'], [/in 5 minutes|5-minute/i, '"5 minutes" (not a measured time)']]) {
+    if (re.test(tt)) bad(`${name}: ${why} (D13, r4 P0 4)`);
+  }
+}
+if (!/approval while your own vote is still pending/.test(card) || !/measured once: 4\.5 min to build the rule/.test(card) || !/about 25 min from install to the first ghost/.test(card)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give the measured times (4.5 min for the rule; about 25 min on a fresh Free site) (D13, r4 P0 4)');
+if (!/the credited person’s display name and account id/.test(aud) || !/approvers’ display names, the name of who set a disposition or froze the population/.test(aud)) bad('audit.js: the freeze box must say the credited display name IS in the fingerprint and which names are not (D13, r4 P0 4)');
+// P0 6: "complete" is as of the freeze; an open period is said to be open, on the list and in the frozen view.
+if (!/complete as of the freeze; \$\{L\.periodClosed \? 'period closed' : L\.period \? 'period still open'/.test(aud) || !/r\.completeness/.test(fzv) || !/'Period closed at the freeze'/.test(fzv) || /\? 'complete' : 'incomplete'/.test(aud)) bad('audit.js: the freeze box and the frozen view must say "complete as of the freeze" with whether the period is still open; no bare "complete" (D13, r4 P0 6)');
+// P0 13: the live watch is visible, says when it stopped, and can be started again. Its rules, run here with a fake clock.
+const W = await import(new URL('../src/watch.js', import.meta.url));
+{
+  let clock = 0, polls = 0; const states = [];
+  const sleep = async (ms) => { clock += ms; };
+  const w = W.makeWatch({ poll: async () => { polls += 1; }, onChange: (s) => states.push({ ...s }), now: () => clock, sleep });
+  await w.start();
+  const expected = W.LIVE_FOR_MS / W.LIVE_EVERY_MS - 1;
+  if (W.LIVE_FOR_MS !== 30 * 60_000 || W.LIVE_EVERY_MS !== 4000) bad('watch.js: the watch is 30 min of 4-s checks (change the page words and the guide with it)');
+  if (polls !== expected) bad(`watch.js: ${polls} polls in one run, expected ${expected}`);
+  if (states.length !== 2 || !states[0].watching || states[0].stopped || states[1].watching || !states[1].stopped) bad('watch.js: a run must report "watching", then "stopped" by itself');
+  const off = W.watchWords(w.state());
+  if (off.text !== 'Watching for new approvals… stopped after 30 min.' || off.again !== true) bad(`watch.js: a stopped watch must say so and offer "Watch again", got "${off.text}"`);
+  // restartable: "Watch again" runs another full 30 minutes
+  const before = polls; const p2 = w.start();
+  const on = W.watchWords(w.state(), () => 'T');
+  if (!/^Watching for new approvals… this page checks every 4 s while its tab is visible, until T \(30 min\)\.$/.test(on.text) || on.again) bad(`watch.js: a running watch must say what it does and until when, got "${on.text}"`);
+  await p2;
+  if (polls - before !== expected || !w.state().stopped) bad('watch.js: "Watch again" must run another full 30 minutes and stop again');
+  // a restart while running replaces the old run (no double polling), and a failing poll does not end the watch
+  let c2 = 0, n2 = 0; let w2;
+  w2 = W.makeWatch({ poll: async () => { n2 += 1; if (n2 === 3) w2.start(); if (n2 === 5) throw new Error('x'); }, now: () => c2, sleep: async (ms) => { c2 += ms; } });
+  await w2.start();
+  await new Promise((r) => setTimeout(r, 20));
+  if (!w2.state().stopped || n2 !== 3 + expected) bad(`watch.js: a restart must replace the running watch (polls ${n2}, expected ${3 + expected})`);
+}
+if (!/import \{ makeWatch, watchWords \} from '\.\/watch\.js'/.test(mn) || /LIVE_FOR_MS/.test(mn) || !/act\.watchAgain = /.test(mn)) bad('main.js: the live watch must come from watch.js and be restartable (D13, r4 P0 13)');
+if (!/export function watchLine/.test(lst) || !/'Watch again'/.test(lst) || !/watchLine\(act\),\n\s+\/\/ D13 \(D13_TODO\)/.test(card) || !/: watchLine\(act\),/.test(lst)) bad('list.js: the watch line (with "Watch again") must show on the recipe card and, with no card, on the list (D13, r4 P0 13)');
+// P1 safety: the fixture mock never loads inside Forge. With no bridge anywhere but a developer's own machine the page
+// fails closed with "Could not reach Jira".
+const B = await import(new URL('../src/bridge.js', import.meta.url));
+for (const [inp, want] of [[{ hasBridge: true, dev: false, hostname: 'x.cdn.prod.atlassian-dev.net' }, 'forge'], [{ hasBridge: true, dev: true, hostname: 'localhost' }, 'forge'],
+  [{ hasBridge: false, dev: false, hostname: 'x.cdn.prod.atlassian-dev.net' }, 'unreachable'], [{ hasBridge: false, dev: false, hostname: 'one-atlas-tgca.atlassian.net' }, 'unreachable'], [{ hasBridge: false, dev: false, hostname: '' }, 'unreachable'], [{ hasBridge: false, dev: undefined, hostname: 'evil-localhost.example' }, 'unreachable'],
+  [{ hasBridge: false, dev: true, hostname: 'whatever' }, 'mock'], [{ hasBridge: false, dev: false, hostname: 'localhost' }, 'mock'], [{ hasBridge: false, dev: false, hostname: '127.0.0.1' }, 'mock']]) {
+  if (B.bridgeMode(inp) !== want) bad(`bridge.js: ${JSON.stringify(inp)} → ${B.bridgeMode(inp)}, expected ${want} (D13, P1 safety)`);
+}
+if (!/^Could not reach Jira/.test(B.UNREACHABLE.sentence) || B.UNREACHABLE.error !== true) bad('bridge.js: the fail-closed answer must be an error that starts "Could not reach Jira"');
+const apiSrc = readFileSync(new URL('api.js', src), 'utf8');
+if ((apiSrc.match(/import\('\.\/mock\.js'\)/g) || []).length !== 1 || !/else if \(mode === 'mock'\) \{\s*const m = await import\('\.\/mock\.js'\)/.test(apiSrc) || !/invoke: async \(\) => UNREACHABLE/.test(apiSrc)) bad('api.js: the mock may load only in mode "mock"; with no bridge elsewhere every call answers UNREACHABLE (D13, P1 safety)');
+if (!/d\.unreachable \? 'Could not reach Jira\.'/.test(st9)) bad('states.js: the no-bridge state must be headed "Could not reach Jira."');
+// Deploy stamp: the footer names build · commit · environment version.
+if (!/hl\.stamp && hl\.stamp\.line \? hl\.stamp\.line/.test(lst)) bad('list.js: the footer must show the deploy stamp (build · commit · environment version) (D13)');
 const mock = readFileSync(new URL('mock.js', src), 'utf8');
 if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict === 'SELF_APPROVED'\)/.test(mock)) bad('mock.js: a self-approved row is the "they agree" example again (P0 7)');
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);

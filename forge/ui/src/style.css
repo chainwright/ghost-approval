@@ -435,3 +435,8 @@ button.lr.sum:hover b{color:var(--ink)}
 .fcopy{margin-top:10px}.fcopy .fine{margin:10px 0 0}
 .ftext{margin-top:8px;min-height:170px;font:400 12px/1.45 "Plex Mono",monospace;white-space:pre;overflow:auto}
 .dp.found{color:var(--ink)}
+
+/* ------ D13 (r4 P0 13): the live watch says what it is doing; a stopped watch is an amber line with "Watch again" ------ */
+.note.watch.off{display:inline-block;padding:6px 10px;border-radius:6px;background:var(--amb-wash);color:var(--amb-text)}
+.note.watch.off .linkbtn{color:inherit;font-weight:600}
+.note.watch:focus{outline:none}

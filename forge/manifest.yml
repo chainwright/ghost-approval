@@ -48,8 +48,10 @@ modules:
       function: mcp-classify
       actionVerb: GET
       description: >-
-        Read-only. For one Jira change key: who Jira credits with the approval, that person's own recorded vote, the
-        verdict and one sentence. Refuses callers and projects off the app's allow-list.
+        Never writes to Jira. For one Jira change key: who Jira credits with the approval, that person's own recorded
+        vote, the verdict and one sentence. Writes only to the app's own storage: the classified row when the change has
+        none yet, and a log of the last 20 calls (time, shortened caller id, key, outcome). Refuses callers and projects
+        off the app's allow-list.
       inputs:
         issueKey:
           title: Change key

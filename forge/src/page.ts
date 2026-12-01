@@ -4,7 +4,7 @@
 // (measured in spike 1: a Guest's context read "licensed", although Atlassian's docs call Guests unlicensed), so the
 // allow-list is by accountId.
 import type { Deps } from './ports.ts';
-import { APP_BUILD } from './ports.ts';
+import { APP_BUILD, deployStamp } from './ports.ts';
 import { K } from './keys.ts';
 import { countRows, countsLine, getConfig, loadRows, queuedOf, runScan, setupOf, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
 import { SEVERITY, EXCEPTION_VERDICTS, type VerdictClass } from './core-adapter.ts';
@@ -98,6 +98,8 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
   const disps = await dispositionsFor(deps, rows);
   const health = (await deps.store.get<Health>(K.health)) ?? { build: APP_BUILD, mode: 'trigger snapshot + asApp re-read (scheduled hourly)' };
   health.build = APP_BUILD; // the running build, not the one that wrote the last scan (D6: one version string)
+  // D13: and which deploy of it is answering (commit · environment version), for the footer.
+  const stamp = deployStamp(APP_BUILD, (() => { try { return deps.stamp?.(); } catch { return undefined; } })());
   health.trigger = (await deps.store.get<TriggerHealth>(K.trigger)) ?? { events: 0, snapshots: 0 };
   const schedule = (await deps.store.get<ScheduleHealth>(K.schedule)) ?? null;
   const cfg = await getConfig(deps);
@@ -113,7 +115,7 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     // D9 (P0 11): site-wide facts for the "Reproduce it here" card, whatever period is picked.
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === 'ratified').length, disputed: [...answers.values()].filter((a) => a.status === 'disputed').length, rule: [...answers.values()].filter((a) => a.status === 'rule').length },
-    health,
+    health: { ...health, stamp },
     scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: (await deps.store.get<LivePulse>(K.live)) ?? null,

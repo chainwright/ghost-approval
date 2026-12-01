@@ -1,3 +1,5 @@
 node_modules/
 .DS_Store
 *.log
+# D13: the deploy stamp, written right before forge deploy (scripts/stamp.mjs)
+src/gen/stamp.json

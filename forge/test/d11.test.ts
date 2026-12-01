@@ -146,7 +146,8 @@ test('deviation 7: nothing newer than the last scan → the freeze goes ahead an
   assert.equal(fr.ok, true, fr.sentence);
   assert.equal(fr.freeze.count, 40);
   assert.equal(fr.freeze.complete, true);
-  assert.match(fr.freeze.coverage, /^Complete: the scan read every change of the population\. Checked at the freeze: no change was created or updated after the last scan\.$/);
+  // D13 (r4 P0 6): the fake clock is 29 Nov 2026, inside Q4: "complete" is said as of the freeze, with the period still open.
+  assert.match(fr.freeze.coverage, /^Complete as of \S+; period still open \(its last day is 2026-12-31, UTC\), so changes approved or created after this freeze are not in it: The scan read every change of the population\. Checked at the freeze: no change was created or updated after the last scan\.$/);
   assert.doesNotMatch(fr.sentence, /re-read/);
   assert.equal(calls(d.j, '/approval'), approvals, 'no change is re-read');
   // one search for newer changes (+ one to name the account that froze it, as before)
@@ -176,7 +177,7 @@ test('deviation 7: a change raised or updated after the last scan is re-read at 
   assert.ok(((await d.store.get(K.ledger)) as any).keys.includes('ENGS-41'), 'and the new change joined the population');
   const csv: any = await exportFreeze(d, guest, { id: fr.freeze.id, format: 'csv' });
   assert.ok(/^ENGS-41,/m.test(csv.content));
-  assert.match(csv.content, /# rows: 40 · not truncated · complete: Complete: .* were re-read at the freeze \(ENGS-41, ENGS-40\)\./);
+  assert.match(csv.content, /# rows: 40 · not truncated · Complete as of \S+; period still open \(its last day is 2026-12-31, UTC\)[^\r\n]* were re-read at the freeze \(ENGS-41, ENGS-40\)\./);
   // a second freeze right after re-reads nothing: both rows are now newer than their last update
   const approvals = calls(d.j, '/approval');
   const again: any = await freezePopulation(d, guest, { period: { quarter: '2026-Q4' } });

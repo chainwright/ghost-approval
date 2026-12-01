@@ -99,7 +99,25 @@ var kvsStore = {
     return out;
   }
 };
+function builtFrom() {
+  try {
+    const s = require("./stamp.json");
+    return typeof s?.commit === "string" ? s.commit : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var COMMIT = builtFrom();
+function forgeStamp() {
+  try {
+    const c = (0, import_api.getAppContext)();
+    return { ...COMMIT ? { commit: COMMIT } : {}, env: String(c.environmentType ?? ""), version: String(c.appVersion ?? "") };
+  } catch {
+    return COMMIT ? { commit: COMMIT } : {};
+  }
+}
 var forgeDeps = {
+  stamp: forgeStamp,
   jira: jiraAsApp,
   store: kvsStore,
   now: () => Date.now(),
@@ -186,7 +204,9 @@ var ERROR_TABLE = [
   { match: "404 sd.customerview.error.vpOriginMissing", reason: "not_service_request", verdict: "NO_APPROVAL_RECORD", noRecordKind: "not_service_request", source: "PLAN \xA77, \xA79.6; D1 Q2 n = 2" },
   { match: "401 / 403", reason: "no_access", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
   { match: "403 sd.jsm.agent.servicedesk.error.project.nopermission.galaxia (asUser fallback only)", reason: "no_access_as_user", verdict: "NOT_MEASURED", source: "PLAN \xA79.6; D1 Q1" },
-  { match: "404 (any other)", reason: "issue_deleted", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
+  // D13 (r4 hound D3): a 404 says only "not found". Jira answers 404 for a deleted change, a moved one and one the app may
+  // not see (issue security, permissions) alike, so the row no longer asserts a deletion.
+  { match: "404 (any other)", reason: "not_found", verdict: "NOT_MEASURED", source: "PLAN \xA77; D13" },
   { match: "429", reason: "rate_limited", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
   { match: "5xx / timeout (status 0)", reason: "not_measured_this_time", verdict: "NOT_MEASURED", source: "PLAN \xA77" },
   { match: "anything else", reason: "unmapped", verdict: "NOT_MEASURED", source: "PLAN \xA77" }
@@ -199,7 +219,7 @@ function errorRowFor(read2) {
   if (status === 404 && i18nKey === "sd.customerview.error.vpOriginMissing") return pick("not_service_request");
   if (status === 403 && i18nKey === GALAXIA) return pick("no_access_as_user");
   if (status === 401 || status === 403) return pick("no_access");
-  if (status === 404) return pick("issue_deleted");
+  if (status === 404) return pick("not_found");
   if (status === 429) return pick("rate_limited");
   if (status === 0 || status >= 500 && status <= 599) return pick("not_measured_this_time");
   return pick("unmapped");
@@ -241,7 +261,7 @@ var REASON_COPY = {
   changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
   no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
   no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => "Use the app page, which reads as the app, or ask an admin for access to the space." },
-  issue_deleted: { sentence: () => "This change was deleted after the scan.", action: () => "It stays in the scan ledger, flagged. Check why it was deleted." },
+  not_found: { sentence: () => "Jira answered 404 (not found) for this change: it was deleted, moved, or is hidden from the app. The app cannot tell which.", action: () => "Open the change in Jira to see which. It stays in the scan ledger as Not measured until it can be read again." },
   rate_limited: { sentence: () => "Jira asked the app to slow down. Re-checking shortly.", action: RECHECK },
   not_measured_this_time: { sentence: () => "Not measured this time: Jira did not answer.", action: RECHECK },
   unmapped: { sentence: () => "Not measured: Jira returned an answer the app does not recognise.", action: () => "The response is logged as UNMAPPED. Re-check later; if it repeats, report it." }
@@ -708,7 +728,16 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.12.0-d12";
+var APP_BUILD = "0.13.0-d13";
+var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
+function deployStamp(build, s) {
+  const clean2 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
+  const commit = clean2(s?.commit, /^[0-9a-f]{7,40}(\+dirty)?$/) || "commit unknown";
+  const envRaw = clean2(s?.env, /^[A-Za-z_-]{1,30}$/);
+  const env = envRaw ? ENV_WORDS[envRaw.toUpperCase()] ?? envRaw.toLowerCase() : "environment unknown";
+  const version = clean2(s?.version, /^\d+\.\d+\.\d+$/) || "version unknown";
+  return { commit, env, version, line: `${build} \xB7 ${commit} \xB7 ${env} ${version}` };
+}
 
 // src/ids.ts
 var ACCOUNT_ID = /^[A-Za-z0-9:_-]{6,128}$/;
@@ -997,12 +1026,15 @@ function compareKeys(a, b) {
 }
 var FP_V2 = "ghost-approval-freeze-v2";
 var FP_V3 = "ghost-approval-freeze-v3";
-var FP_VERSION = FP_V3;
-var hasHeaderLine = (v) => v === FP_V2 || v === FP_V3;
+var FP_V4 = "ghost-approval-freeze-v4";
+var FP_VERSION = FP_V4;
+var hasHeaderLine = (v) => v === FP_V2 || v === FP_V3 || v === FP_V4;
+var has13Columns = (v) => v === FP_V3 || v === FP_V4;
+var isV4 = (h) => !!h && h.frozenBy !== void 0 && h.periodClosed !== void 0;
 var isV3 = (h) => !!h && h.frozenBy !== void 0;
-var FP_COLUMNS = { v2: 5, v3: 13 };
+var FP_COLUMNS = { v2: 5, v3: 13, v4: 13 };
 var fpLine = (cells) => JSON.stringify(cells.map((c) => c === null || c === void 0 ? "" : String(c)));
-var headerLine = (h) => isV3(h) ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy, h.frozenAt ?? ""]) : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
+var headerLine = (h) => isV4(h) ? fpLine([FP_V4, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed, h.frozenBy, h.frozenAt ?? ""]) : isV3(h) ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy, h.frozenAt ?? ""]) : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
 var rowLine = (r, v3 = false) => v3 ? fpLine([
   r.key,
   r.verdict,
@@ -1018,7 +1050,9 @@ var rowLine = (r, v3 = false) => v3 ? fpLine([
   r.dispositionByAccountId ?? "",
   r.dispositionAt ?? ""
 ]) : fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
-var FINGERPRINT_METHOD = `SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: [key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
+var ROWS_13 = `Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: [key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
+var FINGERPRINT_METHOD_V3 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. ' + ROWS_13;
+var FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at]. complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. ' + ROWS_13;
 function canonical(rows, header) {
   const v3 = isV3(header);
   const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => rowLine(r, v3));
@@ -1073,8 +1107,14 @@ var WORKED_EXAMPLE = {
   sha256: ""
 };
 WORKED_EXAMPLE.sha256 = fingerprint(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
-var WORKED_EXAMPLE_TEXT = (version = FP_V3) => {
-  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : WORKED_EXAMPLE;
+var WORKED_EXAMPLE_V4 = {
+  header: { ...WORKED_EXAMPLE.header, periodClosed: "true" },
+  rows: WORKED_EXAMPLE.rows,
+  sha256: ""
+};
+WORKED_EXAMPLE_V4.sha256 = fingerprint(WORKED_EXAMPLE_V4.rows, WORKED_EXAMPLE_V4.header);
+var WORKED_EXAMPLE_TEXT = (version = FP_VERSION) => {
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : WORKED_EXAMPLE_V4;
   return `Example: the 2 rows CHG-10 (GHOST, "Lee M\xFCller", pending, dated${version === FP_V2 ? "" : ", disposition exception"}) and CHG-9 (NO_APPROVAL_RECORD, "\u2014", "\u2014", no date${version === FP_V2 ? "" : ", no disposition"}) under the header ${headerLine(ex.header)} give the 3 lines ${canonical(ex.rows, ex.header).split("\n").join(" | ")} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
 };
 function coverage(last, p) {
@@ -1098,6 +1138,18 @@ function coverage(last, p) {
   else out.sentence = `Incomplete: the scan read only changes updated since ${since}${truncated ? ` (it stopped at ${last.maxIssues ?? "?"} changes, newest-updated first)` : ` (admin scan window, ${last.windowDays} days)`}, so ${p ? "this period" : "all dates"} may be missing changes.`;
   return out;
 }
+function periodClosedAt(period, atIso) {
+  if (!period) return false;
+  const last = dayMs(period.to), at = Date.parse(atIso);
+  return last !== void 0 && Number.isFinite(at) && at >= last + DAY2;
+}
+function completenessWords(m) {
+  const closed = periodClosedAt(m.period, m.frozenAt);
+  const raw = (m.coverage ?? "").replace(/^(?:Complete|Incomplete)(?: as of \S+; [^:]*)?: /, "");
+  const detail = raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "";
+  const status = !m.complete ? "Incomplete" : closed ? `Complete as of ${m.frozenAt}; period closed` : m.period ? `Complete as of ${m.frozenAt}; period still open (its last day is ${m.period.to}, UTC), so changes approved or created after this freeze are not in it` : `Complete as of ${m.frozenAt}; all dates has no last day, so changes approved or created after this freeze are not in it`;
+  return { closed, status, words: detail, text: detail ? `${status}: ${detail}` : status };
+}
 var jqlString = (s) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 function reproducibleJql(o) {
   const parts = [`issuetype in (${o.issueTypeIds.join(", ")})`];
@@ -1118,7 +1170,8 @@ function fpHeaderOf(m) {
     count: String(m.count),
     truncated: m.truncated ? "true" : "false",
     complete: m.complete ? "true" : "false",
-    ...m.fpVersion === FP_V3 ? { frozenBy: m.frozenBy ?? "", frozenAt: m.frozenAt ?? "" } : {}
+    ...has13Columns(m.fpVersion) ? { frozenBy: m.frozenBy ?? "", frozenAt: m.frozenAt ?? "" } : {},
+    ...m.fpVersion === FP_V4 ? { periodClosed: m.periodClosed ? "true" : "false" } : {}
   };
 }
 var CHUNK = 400;
@@ -1229,8 +1282,9 @@ var COLUMN_NOTES = [
 ];
 function toCsv(meta, rows, withheld) {
   const hl = hasHeaderLine(meta.fpVersion);
-  const v3 = meta.fpVersion === FP_V3;
+  const v3 = has13Columns(meta.fpVersion);
   const cols = v3 ? CSV_COLUMNS : CSV_COLUMNS_V2;
+  const cw = completenessWords(meta);
   const who = v3 ? `${meta.frozenByName ? `${meta.frozenByName} (account id ${meta.frozenBy})` : `account id ${meta.frozenBy} (no display name on record)`}` : meta.frozenBy;
   const head = [
     `# Ghost Approval frozen population ${meta.id}`,
@@ -1240,7 +1294,8 @@ function toCsv(meta, rows, withheld) {
     "# spreadsheet safety: a cell that starts with = + - @ tab CR or ' carries one extra leading ' in this file; remove that one character before recomputing",
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : "all dates"}`,
     `# period_basis: ${meta.basis}`,
-    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${hl ? ` \xB7 ${meta.complete ? "complete" : "INCOMPLETE"}: ${meta.coverage ?? ""}` : ""}`,
+    `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${hl ? ` \xB7 ${meta.complete ? cw.text : `INCOMPLETE: ${cw.words}`}` : ""}`,
+    ...hl ? [`# period_closed: ${cw.closed ? "true" : "false"}${meta.fpVersion === FP_V4 ? " (in the fingerprinted header line)" : " (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)"}`] : [],
     `# population: ${meta.population}`,
     ...hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
     `# jql: ${meta.jql}`,
@@ -2091,6 +2146,13 @@ async function pageData(deps, v, payload) {
   const disps = await dispositionsFor(deps, rows);
   const health = await deps.store.get(K.health) ?? { build: APP_BUILD, mode: "trigger snapshot + asApp re-read (scheduled hourly)" };
   health.build = APP_BUILD;
+  const stamp = deployStamp(APP_BUILD, (() => {
+    try {
+      return deps.stamp?.();
+    } catch {
+      return void 0;
+    }
+  })());
   health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
   const schedule = await deps.store.get(K.schedule) ?? null;
   const cfg = await getConfig(deps);
@@ -2106,7 +2168,7 @@ async function pageData(deps, v, payload) {
     // D9 (P0 11): site-wide facts for the "Reproduce it here" card, whatever period is picked.
     site: siteFacts(scanned, v.accountId),
     answered: { ratified: [...answers.values()].filter((a) => a.status === "ratified").length, disputed: [...answers.values()].filter((a) => a.status === "disputed").length, rule: [...answers.values()].filter((a) => a.status === "rule").length },
-    health,
+    health: { ...health, stamp },
     scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: await deps.store.get(K.live) ?? null,
@@ -2402,8 +2464,12 @@ async function freezePopulation(deps, v, input) {
     requestTypeNames: rtNames,
     complete: cov.complete,
     coverage: `${cov.sentence} ${fresh}`,
-    ...cov.readFrom ? { readFrom: cov.readFrom } : {}
+    ...cov.readFrom ? { readFrom: cov.readFrom } : {},
+    // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
+    periodClosed: periodClosedAt(pp.period, at)
   };
+  const cw = completenessWords(meta);
+  meta.coverage = cw.text;
   meta.headerLine = headerLine(fpHeaderOf(meta));
   meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
   try {
@@ -2415,7 +2481,7 @@ async function freezePopulation(deps, v, input) {
     return { ok: false, sentence: `Not frozen: the app's storage did not take the ${meta.count} frozen rows${meta.period ? ` of ${meta.period.label}` : ""}. Nothing was kept, and no earlier frozen population was touched.`, action: "Try again in a minute. If it repeats, freeze a shorter period, for example one quarter." };
   }
   deps.log("freeze: stored", { id, count: meta.count, period: meta.period?.label ?? "all" });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} updated since the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read first.` : ""}` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? "" : "s"}${meta.period ? ` in ${meta.period.label}` : ""}${meta.complete ? "" : " (incomplete: see the frozen view)"}. ${meta.complete ? `${cw.status}. ` : ""}Fingerprint ${meta.fingerprint.slice(0, 12)}\u2026${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? "" : "s"} updated since the last scan ${cu.reread.length === 1 ? "was" : "were"} re-read first.` : ""}` };
 }
 function periodFromMeta(m) {
   const r = m.period ? parsePeriod({ from: m.period.from, to: m.period.to }) : { ok: true, period: null };
@@ -2428,14 +2494,15 @@ async function getFreeze(deps, v, id) {
   if (!meta) return { ok: false, sentence: "That frozen population was not found.", action: "Open one from the list of frozen populations." };
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
-  const diff = diffRows(rows, cur.rows, 50, meta.fpVersion === FP_V3);
+  const diff = diffRows(rows, cur.rows, 50, has13Columns(meta.fpVersion));
   return {
     ok: true,
     freeze: meta,
     rows,
+    completeness: completenessWords(meta),
     sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff },
     ...hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {},
-    ...meta.fpVersion === FP_V3 ? { columnNotes: COLUMN_NOTES } : {}
+    ...has13Columns(meta.fpVersion) ? { columnNotes: COLUMN_NOTES } : {}
   };
 }
 async function latestFreezeSummary(deps) {
@@ -2444,8 +2511,8 @@ async function latestFreezeSummary(deps) {
   if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
-  const diff = diffRows(rows, cur.rows, 20, m.fpVersion === FP_V3);
-  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
+  const diff = diffRows(rows, cur.rows, 20, has13Columns(m.fpVersion));
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, periodClosed: periodClosedAt(m.period, m.frozenAt), ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 async function exportFreeze(deps, v, input) {
   const acc = await access(deps, v);

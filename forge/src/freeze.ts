@@ -14,7 +14,7 @@ import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposi
 import { displayNameOf, namesFromRows } from './people.ts';
 import type { Catalog } from './settings.ts';
 import {
-  chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, FP_V3, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
+  chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, has13Columns, completenessWords, periodClosedAt, hasHeaderLine, COLUMN_NOTES, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
   fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
@@ -115,7 +115,12 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     fingerprint: '', method: FINGERPRINT_METHOD, chunks,
     fpVersion: FP_VERSION, scanJql: last.jql, requestTypeIds: rtIds, requestTypeNames: rtNames,
     complete: cov.complete, coverage: `${cov.sentence} ${fresh}`, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
+    // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
+    periodClosed: periodClosedAt(pp.period, at),
   };
+  // Said once, as of the freeze: never a bare "Complete" over an open period (the JSON export carries this text too).
+  const cw = completenessWords(meta);
+  meta.coverage = cw.text;
   meta.headerLine = headerLine(fpHeaderOf(meta));
   meta.fingerprint = fingerprint(cur.rows, fpHeaderOf(meta));
   // D11: a write the storage refuses is said in a sentence, and a half-written freeze leaves nothing behind.
@@ -129,7 +134,7 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     return { ok: false, sentence: `Not frozen: the app's storage did not take the ${meta.count} frozen rows${meta.period ? ` of ${meta.period.label}` : ''}. Nothing was kept, and no earlier frozen population was touched.`, action: 'Try again in a minute. If it repeats, freeze a shorter period, for example one quarter.' };
   }
   deps.log('freeze: stored', { id, count: meta.count, period: meta.period?.label ?? 'all' });
-  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. Fingerprint ${meta.fingerprint.slice(0, 12)}…${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? '' : 's'} updated since the last scan ${cu.reread.length === 1 ? 'was' : 'were'} re-read first.` : ''}` };
+  return { ok: true, freeze: meta, sentence: `Frozen: ${meta.count} change${meta.count === 1 ? '' : 's'}${meta.period ? ` in ${meta.period.label}` : ''}${meta.complete ? '' : ' (incomplete: see the frozen view)'}. ${meta.complete ? `${cw.status}. ` : ''}Fingerprint ${meta.fingerprint.slice(0, 12)}…${cu.reread.length ? ` ${cu.reread.length} change${cu.reread.length === 1 ? '' : 's'} updated since the last scan ${cu.reread.length === 1 ? 'was' : 'were'} re-read first.` : ''}` };
 }
 
 function periodFromMeta(m: FreezeMeta): Period | null {
@@ -145,10 +150,10 @@ export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
   if (!meta) return { ok: false, sentence: 'That frozen population was not found.', action: 'Open one from the list of frozen populations.' };
   const rows = await loadFrozenRows(deps, meta);
   const cur = await currentPopulation(deps, periodFromMeta(meta));
-  const diff = diffRows(rows, cur.rows, 50, meta.fpVersion === FP_V3);
-  return { ok: true, freeze: meta, rows, sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
+  const diff = diffRows(rows, cur.rows, 50, has13Columns(meta.fpVersion));
+  return { ok: true, freeze: meta, rows, completeness: completenessWords(meta), sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
     ...(hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {}),
-    ...(meta.fpVersion === FP_V3 ? { columnNotes: COLUMN_NOTES } : {}) };
+    ...(has13Columns(meta.fpVersion) ? { columnNotes: COLUMN_NOTES } : {}) };
 }
 
 /** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */
@@ -158,8 +163,8 @@ export async function latestFreezeSummary(deps: Deps) {
   if (!m) return { freezes: [], latest: null, kept: 0, max: MAX_FREEZES };
   const rows = await loadFrozenRows(deps, m);
   const cur = await currentPopulation(deps, periodFromMeta(m));
-  const diff = diffRows(rows, cur.rows, 20, m.fpVersion === FP_V3);
-  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, ...diff }, kept: metas.length, max: MAX_FREEZES };
+  const diff = diffRows(rows, cur.rows, 20, has13Columns(m.fpVersion));
+  return { freezes: metas.map((x) => ({ id: x.id, frozenAt: x.frozenAt, period: x.period, count: x.count, fingerprint: x.fingerprint })), latest: { id: m.id, period: m.period, count: m.count, fingerprint: m.fingerprint, frozenAt: m.frozenAt, complete: m.fpVersion ? !!m.complete : null, periodClosed: periodClosedAt(m.period, m.frozenAt), ...diff }, kept: metas.length, max: MAX_FREEZES };
 }
 
 /** CSV or JSON of a frozen population. Only frozen data; only projects still on the allow-list. */

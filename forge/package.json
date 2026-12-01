@@ -7,7 +7,10 @@
   "scripts": {
     "test": "node --test --test-reporter=spec test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",
-    "build": "esbuild src/index.ts --bundle --platform=node --format=cjs --target=node22 --external:@forge/* --outfile=src/gen/backend.js --log-level=warning"
+    "build": "esbuild src/index.ts --bundle --platform=node --format=cjs --target=node22 --external:@forge/* --external:./stamp.json --outfile=src/gen/backend.js --log-level=warning && node scripts/stamp.mjs",
+    "stamp": "node scripts/stamp.mjs",
+    "deploy:dev": "node scripts/stamp.mjs && npx -y @forge/cli@latest deploy -e development",
+    "deploy:prod": "node scripts/stamp.mjs && npx -y @forge/cli@latest deploy -e production"
   },
   "dependencies": {
     "@forge/api": "^8.5.1",

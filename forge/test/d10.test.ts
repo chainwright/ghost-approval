@@ -161,7 +161,8 @@ test('P0 7: the freeze box says what the fingerprint covers, and the numbers it 
   assert.equal(FP_COLUMNS.v3, 13);
   assert.match(aud, /the first 13 of the 22 columns of every row/);
   assert.doesNotMatch(aud, /fingerprint of all of it/);
-  assert.match(aud, /The scan time, display names, sentences and self-attested answers are not in the fingerprint\./);
+  // D13 (r4 P0 4): that sentence was false (the credited person's display name is column 3 of the 13); test/d13.test.ts checks the new one against the code.
+  assert.doesNotMatch(aud, /The scan time, display names, sentences and self-attested answers are not in the fingerprint/);
   // the header fields the sentence lists are the ones the method hashes; the scan time is not among them
   for (const f of ['period_from', 'period_to', 'jql', 'request_type_ids', 'count', 'truncated', 'complete', 'frozen_by_account_id', 'frozen_at']) assert.ok(FINGERPRINT_METHOD.includes(f), f);
   assert.ok(!/scan/i.test(FINGERPRINT_METHOD.split('Then one line per row')[0] ?? ''), 'no scan time in the hashed header');

@@ -238,7 +238,7 @@ test('P0 10 + P0 9: the export carries account ids, every approver\'s decision, 
   const fr: any = await freezePopulation(d, guest, {});
   assert.equal(fr.ok, true, fr.sentence);
   const m: FreezeMeta = fr.freeze;
-  assert.deepEqual([m.fpVersion, m.frozenBy, m.frozenByName], ['ghost-approval-freeze-v3', AUDITOR, 'Priya Nair']);
+  assert.deepEqual([m.fpVersion, m.frozenBy, m.frozenByName], ['ghost-approval-freeze-v4', AUDITOR, 'Priya Nair']);
   assert.equal(m.headerLine, headerLine(fpHeaderOf(m)));
   assert.deepEqual(JSON.parse(m.headerLine!).slice(-2), [AUDITOR, m.frozenAt], 'who froze it and when are in the hashed header line');
   const csv: any = await exportFreeze(d, guest, { id: m.id, format: 'csv' });

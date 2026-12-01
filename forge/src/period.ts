@@ -110,21 +110,30 @@ export function compareKeys(a: string, b: string): number {
 /** D8 (P0 7): the header the fingerprint covers. Every value is a string; an empty value is "" (never null). */
 export interface FpHeader {
   periodFrom: string; periodTo: string; jql: string; requestTypeIds: string; count: string; truncated: 'true' | 'false'; complete: 'true' | 'false';
-  /** v3 (D9): the account id that froze the population and the freeze time. Present = a v3 header. */
+  /** v3 (D9): the account id that froze the population and the freeze time. Present = a v3 (or v4) header. */
   frozenBy?: string; frozenAt?: string;
+  /** v4 (D13): was the period over when the population was frozen? Present = a v4 header. "false" for a period whose
+   *  last day had not ended at frozen_at, and for "all dates" (no last day). */
+  periodClosed?: 'true' | 'false';
 }
 export const FP_V2 = 'ghost-approval-freeze-v2';
 export const FP_V3 = 'ghost-approval-freeze-v3';
+export const FP_V4 = 'ghost-approval-freeze-v4';
 /** The version new freezes are made with. */
-export const FP_VERSION = FP_V3;
-export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3;
+export const FP_VERSION = FP_V4;
+export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3 || v === FP_V4;
+/** v3 and v4 files share the 22-column layout and the 13 fingerprinted columns; v4 only adds period_closed to the header. */
+export const has13Columns = (v: string | undefined) => v === FP_V3 || v === FP_V4;
+const isV4 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined && h.periodClosed !== undefined;
 const isV3 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined;
 /** How many leading CSV columns a row's fingerprint line holds. */
-export const FP_COLUMNS = { v2: 5, v3: 13 } as const;
+export const FP_COLUMNS = { v2: 5, v3: 13, v4: 13 } as const;
 
 /** One line of the canonical text: a JSON array of strings, compact (no spaces), non-ASCII left as UTF-8, "" for empty. */
 export const fpLine = (cells: string[]): string => JSON.stringify(cells.map((c) => (c === null || c === undefined ? '' : String(c))));
-export const headerLine = (h: FpHeader): string => isV3(h)
+export const headerLine = (h: FpHeader): string => isV4(h)
+  ? fpLine([FP_V4, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed!, h.frozenBy!, h.frozenAt ?? ''])
+  : isV3(h)
   ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy!, h.frozenAt ?? ''])
   : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
 /** v3 = the first 13 CSV columns, in CSV order; otherwise the D8 five. */
@@ -141,13 +150,24 @@ export const FINGERPRINT_METHOD_V2 = 'SHA-256, hex, of the UTF-8 bytes of these 
   + "Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. "
   + 'In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).';
 
-export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
-  + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. '
-  + 'Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: '
+const ROWS_13 = 'Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: '
   + '[key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. '
   + 'Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example —) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). '
   + "Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. "
   + 'In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).';
+
+/** v3 freezes (builds 0.9.0-d9 to 0.12.0-d12) carry this text in their own stored `method`; kept for the tests. */
+export const FINGERPRINT_METHOD_V3 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+  + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. '
+  + ROWS_13;
+
+/** D13 (v4, r4 P0 6): the header also says whether the period was over at the freeze (period_closed), so "complete"
+ *  can never be read as "the quarter is finished". complete = the scan had read every change of the period that
+ *  existed at frozen_at. */
+export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+  + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at]. '
+  + 'complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. '
+  + ROWS_13;
 
 export function canonical(rows: FpRow[], header?: FpHeader): string {
   const v3 = isV3(header);
@@ -186,8 +206,16 @@ export const WORKED_EXAMPLE = {
   sha256: '',
 };
 WORKED_EXAMPLE.sha256 = fingerprint(WORKED_EXAMPLE.rows, WORKED_EXAMPLE.header);
-export const WORKED_EXAMPLE_TEXT = (version: string = FP_V3): string => {
-  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : WORKED_EXAMPLE;
+/** D13 (v4): the same two rows under a v4 header. The example quarter (Q4 2026) was frozen on 2027-01-04, after its
+ *  last day, so period_closed is "true". A test recomputes it. */
+export const WORKED_EXAMPLE_V4 = {
+  header: { ...WORKED_EXAMPLE.header, periodClosed: 'true' } as FpHeader,
+  rows: WORKED_EXAMPLE.rows,
+  sha256: '',
+};
+WORKED_EXAMPLE_V4.sha256 = fingerprint(WORKED_EXAMPLE_V4.rows, WORKED_EXAMPLE_V4.header);
+export const WORKED_EXAMPLE_TEXT = (version: string = FP_VERSION): string => {
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : WORKED_EXAMPLE_V4;
   return `Example: the 2 rows CHG-10 (GHOST, "Lee Müller", pending, dated${version === FP_V2 ? '' : ', disposition exception'}) and CHG-9 (NO_APPROVAL_RECORD, "—", "—", no date${version === FP_V2 ? '' : ', no disposition'}) under the header ${headerLine(ex.header)} give the 3 lines `
     + `${canonical(ex.rows, ex.header).split('\n').join(' | ')} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
 };
@@ -218,6 +246,29 @@ export function coverage(last: Health['lastScan'] | undefined, p: Period | null)
     : `Complete: the scan read every change of the population${last.windowDays ? ` updated in the last ${last.windowDays} days (admin setting)` : ''}.`;
   else out.sentence = `Incomplete: the scan read only changes updated since ${since}${truncated ? ` (it stopped at ${last.maxIssues ?? '?'} changes, newest-updated first)` : ` (admin scan window, ${last.windowDays} days)`}, so ${p ? 'this period' : 'all dates'} may be missing changes.`;
   return out;
+}
+
+// ---- complete as of the freeze; is the period over? (D13, r4 P0 6) ----
+
+/** Was the period over at `atIso`? A period ends when its last day (UTC) ends. "All dates" has no last day: never closed. */
+export function periodClosedAt(period: { to: string } | null | undefined, atIso: string): boolean {
+  if (!period) return false;
+  const last = dayMs(period.to), at = Date.parse(atIso);
+  return last !== undefined && Number.isFinite(at) && at >= last + DAY;
+}
+
+/** The completeness words of a freeze. Never a bare "Complete" for an open period: a Q4 freeze taken on 1 December said
+ *  "Complete" (and hashed complete=true) with 30 days of the quarter still to come. `detail` is the stored coverage
+ *  sentence; a leading "Complete: " / "Incomplete: " is dropped so the status is said once, here. */
+export function completenessWords(m: { complete?: boolean; frozenAt: string; period: { to: string; label?: string } | null; coverage?: string }): { closed: boolean; status: string; words: string; text: string } {
+  const closed = periodClosedAt(m.period, m.frozenAt);
+  const raw = (m.coverage ?? '').replace(/^(?:Complete|Incomplete)(?: as of \S+; [^:]*)?: /, '');
+  const detail = raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : '';
+  const status = !m.complete ? 'Incomplete'
+    : closed ? `Complete as of ${m.frozenAt}; period closed`
+      : m.period ? `Complete as of ${m.frozenAt}; period still open (its last day is ${m.period.to}, UTC), so changes approved or created after this freeze are not in it`
+        : `Complete as of ${m.frozenAt}; all dates has no last day, so changes approved or created after this freeze are not in it`;
+  return { closed, status, words: detail, text: detail ? `${status}: ${detail}` : status };
 }
 
 // ---- reproducible JQL (D8, P0 7) ----
@@ -274,18 +325,21 @@ export interface FreezeMeta {
   complete?: boolean;
   coverage?: string;
   readFrom?: string;
+  /** D13 (v4): was the period over at frozenAt? In the fingerprinted header line of a v4 freeze. Absent on older ones. */
+  periodClosed?: boolean;
 }
 
 /** The fingerprinted header of a v2 (D8) or v3 (D9) freeze; v3 adds who froze it and when. */
-export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'> & Partial<Pick<FreezeMeta, 'fpVersion' | 'frozenBy' | 'frozenAt'>>): FpHeader {
+export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'> & Partial<Pick<FreezeMeta, 'fpVersion' | 'frozenBy' | 'frozenAt' | 'periodClosed'>>): FpHeader {
   return {
     periodFrom: m.period?.from ?? '', periodTo: m.period?.to ?? '', jql: m.jql, requestTypeIds: (m.requestTypeIds ?? []).join(','),
     count: String(m.count), truncated: m.truncated ? 'true' : 'false', complete: m.complete ? 'true' : 'false',
-    ...(m.fpVersion === FP_V3 ? { frozenBy: m.frozenBy ?? '', frozenAt: m.frozenAt ?? '' } : {}),
+    ...(has13Columns(m.fpVersion) ? { frozenBy: m.frozenBy ?? '', frozenAt: m.frozenAt ?? '' } : {}),
+    ...(m.fpVersion === FP_V4 ? { periodClosed: m.periodClosed ? 'true' as const : 'false' as const } : {}),
   };
 }
 
-/** Recompute a stored freeze's fingerprint from its rows, the way its own method says (v2 with header, D7 rows only). */
+/** Recompute a stored freeze's fingerprint from its rows, the way its own method says (v4/v3/v2 with their header, D7 rows only). */
 export function fingerprintOf(m: FreezeMeta, rows: FpRow[]): string {
   return hasHeaderLine(m.fpVersion) ? fingerprint(rows, fpHeaderOf(m)) : fingerprint(rows);
 }
@@ -406,8 +460,11 @@ export const COLUMN_NOTES = [
 
 export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): string {
   const hl = hasHeaderLine(meta.fpVersion);
-  const v3 = meta.fpVersion === FP_V3;
+  const v3 = has13Columns(meta.fpVersion);
   const cols = v3 ? CSV_COLUMNS : CSV_COLUMNS_V2;
+  // D13 (r4 P0 6): "complete" is said as of the freeze, with whether the period was over. Also for files of older
+  // freezes (these comment lines are not hashed, so an old file still recomputes).
+  const cw = completenessWords(meta);
   const who = v3 ? `${meta.frozenByName ? `${meta.frozenByName} (account id ${meta.frozenBy})` : `account id ${meta.frozenBy} (no display name on record)`}` : meta.frozenBy;
   const head = [
     `# Ghost Approval frozen population ${meta.id}`,
@@ -417,7 +474,8 @@ export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): st
     "# spreadsheet safety: a cell that starts with = + - @ tab CR or ' carries one extra leading ' in this file; remove that one character before recomputing",
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : 'all dates'}`,
     `# period_basis: ${meta.basis}`,
-    `# rows: ${meta.count}${meta.truncated ? ` · truncated: the scan stopped at ${meta.maxIssues} changes` : ' · not truncated'}${hl ? ` · ${meta.complete ? 'complete' : 'INCOMPLETE'}: ${meta.coverage ?? ''}` : ''}`,
+    `# rows: ${meta.count}${meta.truncated ? ` · truncated: the scan stopped at ${meta.maxIssues} changes` : ' · not truncated'}${hl ? ` · ${meta.complete ? cw.text : `INCOMPLETE: ${cw.words}`}` : ''}`,
+    ...(hl ? [`# period_closed: ${cw.closed ? 'true' : 'false'}${meta.fpVersion === FP_V4 ? ' (in the fingerprinted header line)' : ' (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)'}`] : []),
     `# population: ${meta.population}`,
     ...(hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(',') || 'none (issue types only)'}`] : []),
     `# jql: ${meta.jql}`,

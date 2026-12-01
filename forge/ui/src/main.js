@@ -10,11 +10,12 @@ import { panelApp } from './panel.js';
 import { settingsView } from './settings.js';
 import { blocked, failure, empty } from './states.js';
 import { frozenView, download } from './audit.js';
+import { makeWatch, watchWords } from './watch.js';
 
 const root = document.getElementById('root');
 
 async function pageApp(ctx, live) {
-  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watching: true, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', ftext: false, fname: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null, prog: null, repro: null };
+  const st = { tab: 'changes', filter: 'EXCEPTIONS', open: {}, openLimit: {}, limit: 60, key: null, det: null, raw: false, ask: false, busy: '', note: '', liveNote: '', showRec: false, watch: { watching: false, stopped: false, until: 0 }, period: null, periodSel: '', customFrom: '', customTo: '', fz: null, fzLimit: 200, freezing: false, fnote: '', fnoteWarn: false, fcopy: '', ftext: false, fname: '', dval: '', dreason: '', dnote: '', dwarn: false, dbusy: false, card: null, prog: null, repro: null };
   const q = new URLSearchParams(location.search);
   if (!live) { if (q.get('tab') === 'settings') st.tab = 'settings'; if (q.get('filter')) st.filter = q.get('filter'); }
   let d = null;
@@ -140,32 +141,33 @@ async function pageApp(ctx, live) {
 
   // D6 (P0 1): while the page is open, poll the one-key pulse the trigger writes when it classifies a change at the
   // approval moment. A new pulse reloads the page data, the hero flips to the new count, and a line says what landed.
-  const LIVE_EVERY_MS = 4000, LIVE_FOR_MS = 30 * 60_000;
+  // D13 (r4 P0 13): the watch runs for 30 minutes (watch.js), says so on the page, says when it has stopped, and
+  // "Watch again" starts another 30 minutes. It used to stop silently.
   let liveSeq = null;
   const fmt = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); };
-  async function watchLive() {
-    if (!d || d.allowed === false || d.error) return;
-    liveSeq = d.live ? d.live.seq : 0;
-    st.watching = true;
-    const t0 = Date.now();
-    while (Date.now() - t0 < LIVE_FOR_MS) {
-      await new Promise((r) => setTimeout(r, LIVE_EVERY_MS));
-      if (document.hidden || st.busy) continue;
-      const p = await optional('getPulse');
-      if (!p || !p.live || p.live.seq === liveSeq) continue;
-      liveSeq = p.live.seq;
-      const L = p.live;
-      const ghost = L.verdict === 'GHOST' || L.verdict === 'GHOST_NO_SNAPSHOT';
-      // Only a ghost earns a line; any other re-check (e.g. a change entering approval) just refreshes the rows.
-      if (ghost) st.liveNote = `Reproduced on this site, ${fmt(L.at)}: ${L.key}. Jira credits ${L.credited || 'a person'} with the approval; that person's own vote is not recorded as approved.`;
-      await load();
-      // D10 (P0 6, ADV-12-2): a ghost that lands while the list is open opens its own two boards, with the credited
-      // name on them, instead of asking the viewer to find the new row. Never while another view or a form is open.
-      if (ghost && !st.key && !st.fz && st.tab === 'changes' && !st.freezing) { await open(L.key); continue; }
-      if (!st.key && st.tab === 'changes') render(true);
-    }
-    st.watching = false;
+  async function pollLive() {
+    if (document.hidden || st.busy) return;
+    const p = await optional('getPulse');
+    if (!p || !p.live || p.live.seq === liveSeq) return;
+    liveSeq = p.live.seq;
+    const L = p.live;
+    const ghost = L.verdict === 'GHOST' || L.verdict === 'GHOST_NO_SNAPSHOT';
+    // Only a ghost earns a line; any other re-check (e.g. a change entering approval) just refreshes the rows.
+    if (ghost) st.liveNote = `Reproduced on this site, ${fmt(L.at)}: ${L.key}. Jira credits ${L.credited || 'a person'} with the approval; that person's own vote is not recorded as approved.`;
+    await load();
+    // D10 (P0 6, ADV-12-2): a ghost that lands while the list is open opens its own two boards, with the credited
+    // name on them, instead of asking the viewer to find the new row. Never while another view or a form is open.
+    if (ghost && !st.key && !st.fz && st.tab === 'changes' && !st.freezing) { await open(L.key); return; }
+    if (!st.key && st.tab === 'changes') render(true);
   }
+  const onList = () => !st.key && !st.fz && st.tab === 'changes';
+  const watch = makeWatch({ poll: pollLive, onChange: (w) => { st.watch = { ...w }; if (w.stopped && d && onList() && !st.busy) render(false); } });
+  function watchLive() {
+    if (!d || d.allowed === false || d.error) { st.watch = { watching: false, stopped: false, until: 0 }; return; }
+    if (liveSeq === null) liveSeq = d.live ? d.live.seq : 0;
+    watch.start();
+  }
+  act.watchAgain = () => { watchLive(); if (onList()) render(false); const b = root.querySelector('#watchline'); b && b.focus(); };
 
   function bar() {
     return h('nav', { class: 'bar', 'aria-label': 'Ghost Approval' },
@@ -207,8 +209,8 @@ async function pageApp(ctx, live) {
     }
     const total = d.counts ? d.counts.total : 0;
     const ro = reproOpen();
-    if (total === 0 && !d.period) mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watching: st.watching, card: st.card, busy: st.busy, prog: st.prog, reproOpen: true }), st.busy && d.health && d.health.lastScan ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note && !(d.scan && d.scan.phase === 'failed') ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null));
-    else mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watching: st.watching, card: st.card, reproOpen: ro, reproCanShut: hasLead() })));
+    if (total === 0 && !d.period) mount(root, bar(), h('main', { class: 'pad' }, empty(d, { ...act, showRec: st.showRec, watch: watchWords(st.watch), card: st.card, busy: st.busy, prog: st.prog, reproOpen: true }), st.busy && d.health && d.health.lastScan ? h('div', { class: 'msg', role: 'status' }, st.busy) : null, st.note && !(d.scan && d.scan.phase === 'failed') ? h('div', { class: 'msg warn', role: 'status' }, st.note) : null));
+    else mount(root, bar(), h('main', { class: 'pad' }, listView(d, st, { ...act, busy: st.busy, note: st.note, liveNote: st.liveNote, showRec: st.showRec, watch: watchWords(st.watch), card: st.card, reproOpen: ro, reproCanShut: hasLead() })));
     // D9 (P0 11): the card's board plays once per change per session, like the detail board; later renders show the result.
     const cb = root.querySelector('.repro .cmp');
     if (cb && st.card) {
@@ -220,10 +222,12 @@ async function pageApp(ctx, live) {
   render();
   await load();
   if (!live && q.get('key')) { await open(q.get('key')); return; }
+  watchLive(); // before the render, so the first screen already says the page is watching, and until when
+  // Local fixture only: ?watch=stopped shows the stopped state without waiting 30 minutes.
+  if (!live && q.get('watch') === 'stopped') { watch.stop(); st.watch = watch.state(); }
   render();
   if (d && d.allowed && d.admin && !d.scan && live) scan(false);
   else followScan();
-  watchLive();
 }
 
 (async () => {

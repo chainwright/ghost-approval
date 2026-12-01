@@ -95,15 +95,18 @@ export function leadFinding(d, act) {
  *  latest ones a person approved, with the two boards playing on the newest. Nothing here is seeded or invented. */
 export const showReproduce = (d) => (d.site ? d.site.ghost === 0 : !!d.counts && d.counts.ghost === 0 && !d.period);
 
+/** D13 (r4 P0 5): the Free-plan approval step, click by click, in order. The same list is in kit/JUDGES_GUIDE.md
+ *  ("Before step 1", item 2) and in the Devpost "Free plan first" row; scripts/check.mjs and d13/card_vs_guide.py compare
+ *  the full ordered list, not single phrases (the D12 card stopped at "Update approval" and still passed). */
+export const FREE_PLAN_STEPS = ['Space settings', 'Workflows', 'the Change Management workflow', 'Edit', '“Peer review / change manager approval”', 'Update approval', 'Approvers field', 'Next', 'approved = Approve, declined = Decline', 'Add', 'Update workflow'];
 export function reproduceCard(d, act) {
   // D10 (P0 6, seat 02): when a real finding leads the screen, the recipe waits behind one line; it is open by default
   // only when the scan found nothing to show (then it is the lead), or before the first scan.
   if (act.reproOpen === false) {
     return h('section', { class: 'repro shut', 'aria-labelledby': 'reproh' },
-      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name in 90 s, on a test change. ',
+      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test change: about 5 min once a change waits for your approval (we measured it once: 4.5 min to build the rule). ',
         h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the 3 steps')));
   }
-  const watching = !!act.watching;
   const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
   const scanned = !!(d.health && d.health.lastScan);
   const latest = site.approved[0] || null;
@@ -112,7 +115,10 @@ export function reproduceCard(d, act) {
   const day = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
   return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
     h('div', { class: 'over' }, 'No ghost on this site yet'),
-    h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval you never gave: 90 s'),
+    // D13 (r4 P0 4): the heading no longer promises a time nobody measured (the rule alone took 4.5 min the one time
+    // it was timed) and says what the records say: the vote is still pending.
+    h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval while your own vote is still pending'),
+    h('p', { class: 'cand' }, h('b', null, 'How long: '), 'about 5 min for the rule and the comment once a change waits for your approval (measured once: 4.5 min to build the rule; the page had opened the boards within 9 s of the comment). On a brand-new Free site the one timed run took about 25 min from install to the first ghost, with the approval step below and about 8 min lost to a frozen workflow editor.'),
     mb ? h('div', { class: 'rboard' },
       h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
         h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
@@ -122,7 +128,7 @@ export function reproduceCard(d, act) {
       ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space whose change requests have a working approval step.'
       : 'No change from this site is listed here yet. The recipe works the same: make a ghost with your own name. You need project admin on a service space whose change requests have a working approval step.'),
     // D12: the card says what kit/JUDGES_GUIDE.md says, in today's Jira words (fresh free site, 2026-12-01).
-    h('p', { class: 'cand' }, h('b', null, 'Free plan first: '), 'the template’s change approval step is off. Turn it on (Space settings → Workflows → the Change Management workflow → Edit → “Peer review / change manager approval” → Update approval), then raise a NEW change with you in Approvers. A change raised before that never gets an approval.'),
+    h('p', { class: 'cand' }, h('b', null, 'Free plan first: '), 'the template’s change approval step is off (Change management is Premium). Turn it on: ' + FREE_PLAN_STEPS.join(' → ') + '. Then raise a NEW change with you in Approvers. A change raised before that never gets an approval.'),
     h('ol', { class: 'steps' },
       h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Alone on the site? Raise it yourself: a rule approval stays a ghost.',
         scanned ? h('span', { class: 'cand' }, site.waiting.length
@@ -130,7 +136,7 @@ export function reproduceCard(d, act) {
           : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
       h('li', null, h('b', null, 'Add a rule: '), 'Space settings → Automation → Create flow → Create from scratch. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. Then ⋯ (top right) → Settings → ', h('b', { class: 'hl' }, 'Actor: you'), '. If you are not offered, pick ', h('i', null, 'User who triggered the event'), ' (then the comment in step 3 must be your own), not Automation for Jira. ', h('b', null, 'Save and enable.')),
       h('li', null, h('b', null, 'Comment on that change, then come back to this tab. '), 'The rule approves it under your name. Within seconds, without waiting for the hourly re-check, this page opens the two boards for that change, with your name on them.')),
-    h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, press Scan now first, so the freeze holds this change as Jira has it now. Delete the flow when you are done.'),
+    h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, a Jira admin presses Scan now first, so the freeze holds this change as Jira has it now. Delete the flow when you are done (Automation → the flow’s ⋯ → Delete flow).'),
     scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',
       site.approved.map((a, i) => [i ? ' · ' : '', h('button', { class: 'linkbtn', onclick: () => act.open(a.key) }, a.key), ` ${a.credited}, ${day(a.completedAt)}`])) : null,
     scanned && !site.approved.length ? h('p', { class: 'cand' }, site.total ? `None of the ${site.total} changes scanned on this site has an approval a person made by hand, so there is no approved change to show the boards on yet.` : 'The scan found no change on this site yet.') : null,
@@ -141,7 +147,18 @@ export function reproduceCard(d, act) {
     act.showRec ? h('figure', { class: 'rec' },
       h('video', { src: './recording/reproduce_on_dev_site.mp4', controls: true, muted: true, playsinline: true, preload: 'metadata', 'aria-label': 'Recording of the page flipping after a rule fires, on the builder’s own dev site' }),
       h('figcaption', null, 'Recorded on the builder’s own dev site (one-atlas-tgca), 29 Nov 2026, build 0.6.0-d6: a comment fires a rule whose Actor is the builder, and the page flips by itself. Not data from this site.')) : null,
-    h('p', { class: 'note', role: 'status' }, watching ? 'Watching for new approvals on this page… ' : '', 'Delete the rule afterwards. Ghost Approval never creates rules and never approves anything.'));
+    watchLine(act),
+    // D13 (D13_TODO): the delete step is said once, above; this line no longer repeats it.
+    h('p', { class: 'note' }, 'Ghost Approval never creates rules and never approves anything.'));
+}
+
+/** D13 (r4 P0 13): what the live watch is doing, in both states, with a way to start it again. Shown on the recipe card
+ *  and, when there is no card, under the page's meta line. */
+export function watchLine(act) {
+  const w = act.watch;
+  if (!w || !w.text) return null;
+  return h('p', { class: 'note watch' + (w.again ? ' off' : ''), role: 'status', id: 'watchline', tabindex: '-1' }, w.text,
+    w.again ? [' ', h('button', { class: 'linkbtn', onclick: act.watchAgain }, 'Watch again')] : null);
 }
 
 function row(r, open) {
@@ -259,6 +276,8 @@ function page(d, st, act, c, listEl) {
     showReproduce(d) ? reproduceCard(d, act) : null,
     h('div', { class: 'meta' }, [last ? `last checked ${timeLocal(last.finishedAt)}` : 'no finished scan', next ? `next re-check ${timeLocal(next)}` : null, d.config && d.config.changeTypes ? d.config.changeTypes : 'change-like request types', d.answered && (d.answered.ratified + d.answered.disputed + d.answered.rule) ? `${d.answered.ratified} confirmed (self-attested) · ${d.answered.disputed} disputed · ${d.answered.rule} rule` : null].filter(Boolean).join(' · ')),
     populationNotes(d),
+    // D13 (r4 P0 13): with no recipe card on screen (a site that already has a ghost) the watch still says what it does.
+    showReproduce(d) && act.reproOpen !== false ? null : watchLine(act),
     act.liveNote ? h('div', { class: 'msg ok', role: 'status' }, act.liveNote) : null,
     act.busy ? h('div', { class: 'msg', role: 'status' }, act.busy) : null,
     act.note ? h('div', { class: 'msg warn', role: 'status' }, act.note) : null,
@@ -282,7 +301,8 @@ function about(d, act) {
   const s = d.schedule;
   const said = (o) => String(o || '').replace(/^answered:/, 'answered ').replace(/^refused:key_off_list$/, 'refused (project not allowed)').replace(/^refused:caller_off_list$/, 'refused (caller not allowed)').replace(/^refused:/, 'refused ').replace(/_/g, ' ');
   return h('footer', { class: 'foot', 'aria-label': 'About this app' },
-    h('span', null, `Ghost Approval build ${hl.build || ''}`),
+// D13 (r4): build · short commit · Forge environment and app version, so one build name never covers two deploys.
+    h('span', { id: 'stamp' }, `Ghost Approval build ${hl.stamp && hl.stamp.line ? hl.stamp.line : hl.build || ''}`),
     act.live ? null : h('span', null, 'dev fixture · people are fictional'),
     d.admin ? h('details', { class: 'diag' },
       h('summary', null, 'Diagnostics (admins only)'),

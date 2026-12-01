@@ -1,5 +1,5 @@
 // Real implementations of the ports: Jira asApp via @forge/api, storage via @forge/kvs. Nothing else in src imports Forge.
-import { asApp, asUser, assumeTrustedRoute } from '@forge/api';
+import { asApp, asUser, assumeTrustedRoute, getAppContext } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import type { Deps, HttpResult, JiraCall, Store } from './ports.ts';
 
@@ -55,7 +55,21 @@ export const kvsStore: Store = {
   },
 };
 
+// D13: the deploy stamp. The commit is written by scripts/stamp.mjs into src/gen/stamp.json just before `forge deploy`
+// (the bundle requires it at its own side as ./stamp.json; the file is not in git, so the commit that holds the code can
+// be named). Environment and app version are Forge's own, read at run time.
+declare const require: (id: string) => any;
+function builtFrom(): string | undefined {
+  try { const s = require('./stamp.json'); return typeof s?.commit === 'string' ? s.commit : undefined; } catch { return undefined; }
+}
+const COMMIT = builtFrom();
+function forgeStamp(): { commit?: string; env?: string; version?: string } {
+  try { const c = getAppContext(); return { ...(COMMIT ? { commit: COMMIT } : {}), env: String(c.environmentType ?? ''), version: String(c.appVersion ?? '') }; }
+  catch { return COMMIT ? { commit: COMMIT } : {}; }
+}
+
 export const forgeDeps: Deps = {
+  stamp: forgeStamp,
   jira: jiraAsApp,
   store: kvsStore,
   now: () => Date.now(),

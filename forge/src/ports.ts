@@ -26,6 +26,23 @@ export interface Deps {
   /** Internal log only (Forge logs). Reason codes and statuses, never shown to users. */
   log: (msg: string, data?: unknown) => void;
   sleep: (ms: number) => Promise<void>;
+  /** D13: which deploy is answering (commit of the code, Forge environment, Forge app version). Absent in tests. */
+  stamp?: () => Partial<DeployStamp>;
 }
 
-export const APP_BUILD = '0.12.0-d12';
+export const APP_BUILD = '0.13.0-d13';
+
+/** D13 (r4 tie-break: one build name covered two production deploys, 2.12.0 and 2.13.0, with different first-run code).
+ *  The footer names the build, the short commit the deploy was built from, and the Forge environment with its app
+ *  version, so two deploys never share one label. commit comes from scripts/stamp.mjs at deploy time; env and version
+ *  from Forge's own app context at run time. A part that is not known is said as "unknown", never guessed. */
+export interface DeployStamp { commit: string; env: string; version: string; line: string }
+const ENV_WORDS: Record<string, string> = { PRODUCTION: 'prod', DEVELOPMENT: 'dev', STAGING: 'staging' };
+export function deployStamp(build: string, s: Partial<DeployStamp> | undefined): DeployStamp {
+  const clean = (v: unknown, re: RegExp) => (typeof v === 'string' && re.test(v) ? v : '');
+  const commit = clean(s?.commit, /^[0-9a-f]{7,40}(\+dirty)?$/) || 'commit unknown';
+  const envRaw = clean(s?.env, /^[A-Za-z_-]{1,30}$/);
+  const env = envRaw ? ENV_WORDS[envRaw.toUpperCase()] ?? envRaw.toLowerCase() : 'environment unknown';
+  const version = clean(s?.version, /^\d+\.\d+\.\d+$/) || 'version unknown';
+  return { commit, env, version, line: `${build} · ${commit} · ${env} ${version}` };
+}

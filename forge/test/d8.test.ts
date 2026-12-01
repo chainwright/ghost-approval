@@ -82,7 +82,7 @@ test('P0 7: an auditor recomputes a real export from the CSV alone: undated rows
   const fr: any = await freezePopulation(d, guest, {});
   assert.equal(fr.ok, true);
   const m = fr.freeze;
-  assert.equal(m.fpVersion, 'ghost-approval-freeze-v3', 'D9: new freezes are v3 (13 columns per row line)');
+  assert.equal(m.fpVersion, 'ghost-approval-freeze-v4', 'D9: 13 columns per row line; D13: new freezes are v4 (period_closed in the header)');
   assert.equal(m.headerLine, headerLine(fpHeaderOf(m)));
   const csv: any = await exportFreeze(d, guest, { id: m.id, format: 'csv' });
   assert.ok(/^ENGS-40,GHOST,''Quote Müller,/m.test(csv.content) && /^ENGS-41,GHOST,'=Formula,/m.test(csv.content));
@@ -140,7 +140,7 @@ test('P0 8: the cap keeps the newest-updated changes; coverage per period is sai
   assert.equal(fr.freeze.complete, false);
   assert.match(fr.sentence, /incomplete/);
   const csv: any = await exportFreeze(d, admin, { id: fr.freeze.id });
-  assert.match(csv.content, /# rows: \d+ · truncated: the scan stopped at 10 changes · INCOMPLETE: Incomplete: the scan read only changes updated since/);
+  assert.match(csv.content, /# rows: \d+ · truncated: the scan stopped at 10 changes · INCOMPLETE: The scan read only changes updated since/);
   // an untruncated scan is complete for every period
   const full = await ready();
   const hf: any = await full.store.get(K.health);

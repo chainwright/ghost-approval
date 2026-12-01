@@ -68,10 +68,12 @@ export function freezeBox(d, st, act) {
       h('button', { class: 'btn pri', onclick: act.freeze, disabled: !!st.freezing || total === 0 }, st.freezing ? 'Freezing…' : `Freeze this population (${periodLabel(d)}, ${plural(total, 'change')})`)),
     // D8 (P0 6): true as written: frozen populations are never rewritten or deleted automatically; the 21st is refused.
     // D10 (build-r3 P0 7, hound ADV-05-1): the old sentence claimed the fingerprint covered everything listed; it now says exactly what is hashed.
-    h('p', { class: 'fp' }, `A freeze first re-reads any change created or updated since the last scan (up to 20; with more it asks for “Scan now” first), then keeps these rows exactly as they are, with a JQL you can re-run, the request types, the count and the scan time. Its SHA-256 fingerprint covers the header fields (period, JQL, request-type ids, count, the truncated and complete flags, who froze it and when) and the first 13 of the 22 columns of every row. The scan time, display names, sentences and self-attested answers are not in the fingerprint. Later scans never change a freeze, and none is ever deleted automatically: a site keeps up to ${fz.max || 20} (${fz.kept || 0} kept now), then a new freeze is refused. Only a frozen population can be downloaded.`),
+    h('p', { class: 'fp' }, `A freeze first re-reads any change created or updated since the last scan (up to 20; with more it asks for “Scan now” first), then keeps these rows exactly as they are, with a JQL you can re-run, the request types, the count and the scan time. Its SHA-256 fingerprint covers the header fields (period, JQL, request-type ids, count, the truncated, complete and period-closed flags, the account id that froze it, and when) and the first 13 of the 22 columns of every row: key, verdict, the credited person’s display name and account id, the recorded vote, when the approval completed, every approver’s decision by account id, the History entry id, the approval step id, and the disposition (value, reason, who set it by account id, when). The scan time, approvers’ display names, the name of who set a disposition or froze the population, the created date, the request-type column, sentences, the linked exception key and self-attested answers are not in the fingerprint. “Complete” is always as of the freeze; the file says whether the period was still open. Later scans never change a freeze, and none is ever deleted automatically: a site keeps up to ${fz.max || 20} (${fz.kept || 0} kept now), then a new freeze is refused. Only a frozen population can be downloaded.`),
     L ? h('div', { class: 'flast' },
       h('span', null, h('b', null, `Frozen: ${L.period ? L.period.label : 'all dates'} · ${plural(L.count, 'change')}`), ` · ${dateTimeLocal(L.frozenAt)} · SHA-256 `, h('code', { class: 'mono' }, short(L.fingerprint)), ' · ',
-        h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed)), L.complete === false ? [' · ', h('b', { class: 'chg' }, 'incomplete')] : null),
+        h('b', { class: L.changed ? 'chg' : '' }, changedLine(L.changed)), L.complete === false ? [' · ', h('b', { class: 'chg' }, 'incomplete')] : null,
+        // D13 (r4 P0 6): "complete" is as of the freeze; an open period is said to be open.
+        L.complete === true ? ` · complete as of the freeze; ${L.periodClosed ? 'period closed' : L.period ? 'period still open' : 'all dates, no last day'}` : null),
       L.changed ? h('ul', { class: 'diff' }, L.items.map((it) => h('li', null, diffText(it))), L.changed > L.items.length ? h('li', null, `… ${L.changed - L.items.length} more in the frozen view`) : null) : null,
       h('div', { class: 'acts' },
         h('button', { class: 'btn', onclick: () => act.openFreeze(L.id) }, 'Open frozen view'),
@@ -109,6 +111,8 @@ export function diffText(it) {
 export function frozenView(r, st, act) {
   const m = r.freeze;
   const fact = (k, v) => h('div', { class: 'fact' }, h('dt', null, k), h('dd', null, v));
+  // D13 (r4 P0 6): the completeness words come from the resolver (period.ts completenessWords), for old freezes too.
+  const cw = r.completeness || null;
   return h('div', { class: 'frozen' },
     h('div', { class: 'over' }, `Frozen population · read-only · ${m.period ? m.period.label : 'all dates'}`),
     h('h1', { class: 'fzh disp' }, `${plural(m.count, 'change')} frozen`),
@@ -118,7 +122,8 @@ export function frozenView(r, st, act) {
     st.fnote ? h('div', { class: `msg${st.fnoteWarn ? ' warn' : ' ok'}`, role: 'status' }, st.fnote) : null,
     // D8 (hound C, main.js:56): the "copy the CSV" fallback the note points to exists here too.
     copyFallback(st, act),
-    m.fpVersion && m.complete === false ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, 'Incomplete. '), m.coverage || '') : null,
+    m.fpVersion && m.complete === false ? h('div', { class: 'msg warn', role: 'status' }, h('b', null, 'Incomplete. '), cw ? cw.words : m.coverage || '') : null,
+    m.fpVersion && m.complete && cw ? h('div', { class: cw.closed ? 'msg' : 'msg warn', role: 'status', id: 'fzcomplete' }, cw.status + '.') : null,
     h('dl', { class: 'facts' },
       fact('Fingerprint (SHA-256)', h('code', { class: 'mono fpfull' }, m.fingerprint)),
       fact('How to recompute', m.method),
@@ -131,8 +136,9 @@ export function frozenView(r, st, act) {
       fact('JQL', h('code', { class: 'mono' }, m.jql)),
       m.fpVersion ? fact('About the JQL', r.jqlNote || '') : null,
       m.scanJql ? fact('Scan JQL', h('code', { class: 'mono' }, m.scanJql)) : null,
-      fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'}${m.fpVersion ? ` · ${m.complete ? 'complete' : 'incomplete'}` : ''} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
-      m.coverage ? fact('Completeness', m.coverage) : null,
+      fact('Rows', `${m.count}${m.truncated ? ` · truncated: the scan stopped at ${m.maxIssues} changes` : ' · not truncated'}${m.fpVersion ? ` · ${!m.complete ? 'incomplete' : cw ? (cw.closed ? 'complete as of the freeze; period closed' : 'complete as of the freeze; period still open') : 'complete as of the freeze'}` : ''} · left out: ${m.outsidePeriod} outside the period (${m.undated} with no date), ${m.withheldProjects} of projects off the allow-list`),
+      m.coverage ? fact('Completeness', cw ? cw.text : m.coverage) : null,
+      cw && m.fpVersion ? fact('Period closed at the freeze', `${cw.closed ? 'true' : 'false'}${m.periodClosed === undefined ? ' (worked out from the period and the freeze time; this older freeze does not carry it in its fingerprint)' : ' (in the fingerprinted header line)'}`) : null,
       fact('Scan', `${m.scanId} · finished ${dateTimeLocal(m.scanFinishedAt)}`),
       // D9 (P0 10): who froze it, by name and by account id (the id is in the fingerprinted header line of a v3 freeze).
       fact('Frozen', `${dateTimeLocal(m.frozenAt)} (${m.frozenAt} UTC) · build ${m.build}`),
