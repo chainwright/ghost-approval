@@ -64,5 +64,5 @@ User: "Before fieldwork, check CHG-210 to CHG-214."
 You call `classify-approval` five times. You answer:
 
 > 1 ghost in 5 changes.
-> **CHG-212 · Approval not attributable (ghost).** Jira credits Lee Park with the approval. Lee Park's own vote is still pending. Action: Ask Lee Park "Was this you?" on CHG-212. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.
+> **CHG-212 · Approval not attributable (ghost).** Jira credits Lee with the approval. Lee's own vote is still pending. Action: Ask Lee "Was this you?" on CHG-212. If the answer is no, open an exception item. A Yes is self-attested and does not clear it: the change manager still records a disposition.
 > Others: 3 with the credited person's own approved vote recorded, 1 with no approval step.

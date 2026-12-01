@@ -304,5 +304,21 @@ if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict =
   const { mockRules } = await import(new URL('../src/mock.js', import.meta.url));
   for (const m of ['some', 'none', 'off']) { const f = mockRules(m, 'M. Lee'); if (!f.sentence || !f.action || !f.heading.endsWith('candidates, not proof')) bad(`mock.js: the "${m}" rule finding needs a sentence, an action and the candidates heading`); }
 }
+// D16 (r4 P0 8, P0 7): the credited person gets a sentence instead of the disposition form; changes the last scan could
+// not read are said on the list; the freeze box and the frozen view name rows read.
+{
+  const mainjs = readFileSync(new URL('main.js', src), 'utf8');
+  const srvD = readFileSync(new URL('../../src/disposition.ts', import.meta.url), 'utf8');
+  const mock = readFileSync(new URL('mock.js', src), 'utf8');
+  const SELF = 'A second person must record the disposition of a change Jira credits to you.';
+  if (!srvD.includes(`sentence: '${SELF}'`) || !mock.includes(SELF)) bad('the self-disposition refusal must read the same from the server and the mock');
+  if (!/if \(act\.disposeBlocked\) \{\s*form = h\('p', \{ class: 'msg warn', role: 'status', id: 'dself' \}, act\.disposeBlocked\);\s*\} else if \(act\.canDispose\)/.test(det)) bad('detail.js: a viewer Jira credits on the row must get the refusal sentence, not the disposition form');
+  if (!/st\.dblock = r && r\.ok && r\.disposeBlocked/.test(mainjs) || !/const blocked = st\.dblock/.test(mainjs) || !/canDispose: !!d\.canDispose && !blocked/.test(mainjs)) bad('main.js: the detail\'s disposeBlocked must switch the form off');
+  if (/You are also the person Jira credits on this change; the record says so/.test(srvD)) bad('disposition.ts: the old self-disposition success sentence is back');
+  if (!/who is also the person Jira credits on this change/.test(det)) bad('detail.js: a self-disposition stored by an older build must stay flagged');
+  if (!/d\.unread \? h\('div', \{ class: 'msg warn', role: 'status', id: 'unread' \}/.test(aud)) bad('audit.js: changes the last scan could not read must be said on the list (D16, P0 7)');
+  if (!/rows read as “N of M”/.test(aud) || !/it refuses while one could not be read/.test(aud) || !/fact\('Rows read'/.test(aud)) bad('audit.js: the freeze box and the frozen view must name the read check (rows read)');
+  if (!/ghost-approval-freeze-v5/.test(mock) || /ghost-approval-freeze-v4/.test(mock)) bad('mock.js: fixture freezes are v5, like the app\'s');
+}
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

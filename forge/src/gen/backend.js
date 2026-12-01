@@ -261,7 +261,9 @@ var REASON_COPY = {
   no_approval_step_implemented: { sentence: (v) => `No approval step on this request, and the change is in "${v.status}": it was implemented with no approval on record.`, action: (v) => `If "${v.requestType}" is a pre-approved kind of change, mark that request type as a standard change in Settings. Otherwise test it as a change-approval exception.` },
   approvals_not_read: { sentence: () => "The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.", action: RECHECK },
   changelog_not_read: { sentence: () => "The change History was not read, so who Jira credits is unknown.", action: RECHECK },
-  no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
+  // D16 (r4 hound; ITO-173 answered 403 once on 2026-12-01 and never again): one refused read is said about that change.
+  // The old sentence ("The app can't read approvals in this project") claimed more than one 401/403 shows.
+  no_access: { sentence: () => "Jira refused the app's read of this change's approvals record (401 or 403). That is one refused read: the app cannot tell from it whether the whole project is closed to it.", action: () => "Nothing to do now: the scheduled re-check reads it again. If the same answer comes back on many changes of one space, ask a Jira admin to check the app's access to that space." },
   no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => "Use the app page, which reads as the app, or ask an admin for access to the space." },
   not_found: { sentence: () => "Jira answered 404 (not found) for this change: it was deleted, moved, or is hidden from the app. The app cannot tell which.", action: () => "Open the change in Jira to see which. It stays in the scan ledger as Not measured until it can be read again." },
   rate_limited: { sentence: () => "Jira asked the app to slow down. Re-checking shortly.", action: RECHECK },
@@ -730,7 +732,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.15.0-d15";
+var APP_BUILD = "0.16.0-d16";
 var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
 function deployStamp(build, s) {
   const clean3 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
@@ -1303,14 +1305,17 @@ function compareKeys(a, b) {
 var FP_V2 = "ghost-approval-freeze-v2";
 var FP_V3 = "ghost-approval-freeze-v3";
 var FP_V4 = "ghost-approval-freeze-v4";
-var FP_VERSION = FP_V4;
-var hasHeaderLine = (v) => v === FP_V2 || v === FP_V3 || v === FP_V4;
-var has13Columns = (v) => v === FP_V3 || v === FP_V4;
+var FP_V5 = "ghost-approval-freeze-v5";
+var FP_VERSION = FP_V5;
+var hasHeaderLine = (v) => v === FP_V2 || v === FP_V3 || v === FP_V4 || v === FP_V5;
+var hasPeriodClosed = (v) => v === FP_V4 || v === FP_V5;
+var has13Columns = (v) => v === FP_V3 || v === FP_V4 || v === FP_V5;
+var isV5 = (h) => !!h && h.frozenBy !== void 0 && h.periodClosed !== void 0 && h.rowsRead !== void 0;
 var isV4 = (h) => !!h && h.frozenBy !== void 0 && h.periodClosed !== void 0;
 var isV3 = (h) => !!h && h.frozenBy !== void 0;
-var FP_COLUMNS = { v2: 5, v3: 13, v4: 13 };
+var FP_COLUMNS = { v2: 5, v3: 13, v4: 13, v5: 13 };
 var fpLine = (cells) => JSON.stringify(cells.map((c) => c === null || c === void 0 ? "" : String(c)));
-var headerLine = (h) => isV4(h) ? fpLine([FP_V4, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed, h.frozenBy, h.frozenAt ?? ""]) : isV3(h) ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy, h.frozenAt ?? ""]) : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
+var headerLine = (h) => isV5(h) ? fpLine([FP_V5, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed, h.rowsRead, h.frozenBy, h.frozenAt ?? ""]) : isV4(h) ? fpLine([FP_V4, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed, h.frozenBy, h.frozenAt ?? ""]) : isV3(h) ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy, h.frozenAt ?? ""]) : fpLine([FP_V2, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete]);
 var rowLine = (r, v3 = false) => v3 ? fpLine([
   r.key,
   r.verdict,
@@ -1328,7 +1333,8 @@ var rowLine = (r, v3 = false) => v3 ? fpLine([
 ]) : fpLine([r.key, r.verdict, r.credited, r.recordedVote, r.completedDate]);
 var ROWS_13 = `Then one line per row, sorted by key (project in code-point order, then the number), each the array of the first 13 CSV columns in file order: [key, verdict, credited, credited_account_id, recorded_vote, approval_completed, approver_decisions, approval_transition_id, approval_step_id, disposition, disposition_reason, disposition_by_account_id, disposition_at]. Every line is compact JSON: no space after "," or ":"; non-ASCII characters (for example \u2014) written as themselves, not as \\u escapes; every value a string; an empty cell is "" (never null). Before hashing, undo the spreadsheet guard: a cell that starts with ' had one ' added; remove that one character. In Python: json.dumps(cells, separators=(",", ":"), ensure_ascii=False).`;
 var FINGERPRINT_METHOD_V3 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v3", period_from, period_to, jql, request_type_ids, count, truncated, complete, frozen_by_account_id, frozen_at]. ' + ROWS_13;
-var FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at]. complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. ' + ROWS_13;
+var FINGERPRINT_METHOD_V4 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at]. complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. ' + ROWS_13;
+var FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v5", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, rows_read, frozen_by_account_id, frozen_at]. complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. rows_read is "N of M": of the M changes in the scanned population (all periods, not only this one), N had a row read in or after the last finished scan; the app refuses to freeze unless N = M. ' + ROWS_13;
 function canonical(rows, header) {
   const v3 = isV3(header);
   const body = [...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => rowLine(r, v3));
@@ -1389,8 +1395,14 @@ var WORKED_EXAMPLE_V4 = {
   sha256: ""
 };
 WORKED_EXAMPLE_V4.sha256 = fingerprint(WORKED_EXAMPLE_V4.rows, WORKED_EXAMPLE_V4.header);
+var WORKED_EXAMPLE_V5 = {
+  header: { ...WORKED_EXAMPLE_V4.header, rowsRead: "2 of 2" },
+  rows: WORKED_EXAMPLE.rows,
+  sha256: ""
+};
+WORKED_EXAMPLE_V5.sha256 = fingerprint(WORKED_EXAMPLE_V5.rows, WORKED_EXAMPLE_V5.header);
 var WORKED_EXAMPLE_TEXT = (version = FP_VERSION) => {
-  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : WORKED_EXAMPLE_V4;
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : version === FP_V4 ? WORKED_EXAMPLE_V4 : WORKED_EXAMPLE_V5;
   return `Example: the 2 rows CHG-10 (GHOST, "Lee M\xFCller", pending, dated${version === FP_V2 ? "" : ", disposition exception"}) and CHG-9 (NO_APPROVAL_RECORD, "\u2014", "\u2014", no date${version === FP_V2 ? "" : ", no disposition"}) under the header ${headerLine(ex.header)} give the 3 lines ${canonical(ex.rows, ex.header).split("\n").join(" | ")} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
 };
 function coverage(last, p) {
@@ -1447,9 +1459,11 @@ function fpHeaderOf(m) {
     truncated: m.truncated ? "true" : "false",
     complete: m.complete ? "true" : "false",
     ...has13Columns(m.fpVersion) ? { frozenBy: m.frozenBy ?? "", frozenAt: m.frozenAt ?? "" } : {},
-    ...m.fpVersion === FP_V4 ? { periodClosed: m.periodClosed ? "true" : "false" } : {}
+    ...hasPeriodClosed(m.fpVersion) ? { periodClosed: m.periodClosed ? "true" : "false" } : {},
+    ...m.fpVersion === FP_V5 ? { rowsRead: rowsReadCell(m.rowsRead) } : {}
   };
 }
+var rowsReadCell = (r) => r ? `${r.read} of ${r.total}` : "";
 var CHUNK = 400;
 var KVS_VALUE_MAX_BYTES = 240 * 1024;
 var CHUNK_MAX_BYTES = 15e4;
@@ -1579,7 +1593,9 @@ function toCsv(meta, rows, withheld) {
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : "all dates"}`,
     `# period_basis: ${meta.basis}`,
     `# rows: ${meta.count}${meta.truncated ? ` \xB7 truncated: the scan stopped at ${meta.maxIssues} changes` : " \xB7 not truncated"}${hl ? ` \xB7 ${meta.complete ? cw.text : `INCOMPLETE: ${cw.words}`}` : ""}`,
-    ...hl ? [`# period_closed: ${cw.closed ? "true" : "false"}${meta.fpVersion === FP_V4 ? " (in the fingerprinted header line)" : " (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)"}`] : [],
+    ...hl ? [`# period_closed: ${cw.closed ? "true" : "false"}${hasPeriodClosed(meta.fpVersion) ? " (in the fingerprinted header line)" : " (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)"}`] : [],
+    // D16 (r4 P0 7): the read check made at the freeze. Older freezes did not make it, and the file says so.
+    ...v3 ? [`# rows_read: ${rowsReadWords(meta)}`] : [],
     `# population: ${meta.population}`,
     ...hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(",") || "none (issue types only)"}`] : [],
     `# jql: ${meta.jql}`,
@@ -1597,6 +1613,9 @@ function toCsv(meta, rows, withheld) {
   ].map((l) => l.replace(/[\r\n]+/g, " "));
   const lines = [cols.map((c) => c.head).join(","), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => cols.map((c) => csvCell(c.get(r))).join(","))];
   return [...head, ...lines].join("\r\n") + "\r\n";
+}
+function rowsReadWords(meta) {
+  return meta.fpVersion === FP_V5 && meta.rowsRead ? `${rowsReadCell(meta.rowsRead)} changes of the scanned population (all periods) had a row read in or after the last finished scan; a freeze is refused while any is unread (in the fingerprinted header line)` : `not recorded: this population was frozen by build ${meta.build}, before a freeze checked every row against the scan`;
 }
 var recomputePy = (n) => [
   "import csv, hashlib, io, json, sys  # usage: python3 recompute.py <this file.csv>",
@@ -1696,6 +1715,30 @@ function countRows(rows) {
     if (r.verdict === "NO_APPROVAL_RECORD") c.noRecord += 1;
   }
   return c;
+}
+function readCheck(keys, rows, scanStartedAt) {
+  const since = Date.parse(scanStartedAt);
+  const at = new Map(rows.map((r) => [r.key, Date.parse(r.scannedAt)]));
+  const unread = [...new Set(keys)].filter((k) => {
+    const t = at.get(k);
+    return t === void 0 || !Number.isFinite(t) || !Number.isFinite(since) || t < since;
+  }).sort(compareKeys);
+  const total = new Set(keys).size;
+  return { total, read: total - unread.length, unread };
+}
+var SHOWN = 5;
+function unreadWords(u, rows = []) {
+  const { total, n } = u;
+  const shown = u.keys.slice(0, SHOWN);
+  const names = `${shown.join(", ")}${n > shown.length ? ` and ${n - shown.length} more` : ""}`;
+  const have = new Set(rows.map((r) => r.key));
+  const old = u.keys.filter((k) => have.has(k)).length;
+  const where = old === 0 ? `${n === 1 ? "It is" : "They are"} not in the list or the counts below` : old === u.keys.length ? `${n === 1 ? "Its row is" : "Their rows are"} shown as last read earlier` : "Some are not in the list or the counts below, and the others are shown as last read earlier";
+  return {
+    scan: `Scan finished: ${total - n} of ${total} changes read; ${n} could not be read (${names}). Press Scan now to read ${n === 1 ? "it" : "them"} again; the hourly re-check also retries.`,
+    page: `${n} of the ${total} changes in the population could not be read in the last scan (${names}). ${where}. A Jira admin can press Scan now (the hourly re-check also retries); a freeze is refused until every change is read.`,
+    freeze: `${n} change${n === 1 ? "" : "s"} could not be read; Scan now, then freeze. The last scan left no fresh row for ${n === 1 ? "it" : "them"} (${names}), so a freeze now would miss ${n === 1 ? "it or keep its old row" : "them or keep their old rows"}. Nothing was frozen.`
+  };
 }
 function countsLine(c) {
   return `${c.total} change${c.total === 1 ? "" : "s"} \xB7 ${c.ghost} ghost \xB7 ${c.noRecord} no approval record`;
@@ -1841,7 +1884,7 @@ async function getConfig(deps) {
 }
 function progressOf(s, busy = false) {
   const total = queuedOf(s);
-  const sentence = s.phase === "failed" ? s.failure ?? "The scan could not read the population of changes." : s.phase === "done" ? `Scan finished: ${total} changes classified.` : s.phase === "search" ? `Finding changes\u2026 ${total} so far.` : `Classifying\u2026 ${s.cursor} of ${total}.`;
+  const sentence = s.phase === "failed" ? s.failure ?? "The scan could not read the population of changes." : s.phase === "done" ? s.unread ? unreadWords({ total, n: s.unread, keys: s.unreadKeys ?? [] }).scan : `Scan finished: ${total} changes classified.` : s.phase === "search" ? `Finding changes\u2026 ${total} so far.` : `Classifying\u2026 ${s.cursor} of ${total}.`;
   return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...busy ? { busy } : {} };
 }
 async function runScan(deps, opts) {
@@ -1955,7 +1998,8 @@ async function runScan(deps, opts) {
       break;
     }
     await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id).catch(() => {
-      deps.log("scan: classify failed", { key: e[0] });
+      s.failed = (s.failed ?? 0) + 1;
+      deps.log("scan: classify failed", { key: e[0], failed: s.failed });
     })));
     s.cursor += batch.length;
     if (s.cursor >= queue.length) s.phase = "done";
@@ -1971,6 +2015,15 @@ async function finish(deps, s, queue) {
   const keys = queue.map((e) => e[0]);
   await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
   const rows = await loadRows(deps, keys);
+  const rc = readCheck(keys, rows, s.startedAt);
+  if (rc.unread.length) {
+    s.unread = rc.unread.length;
+    s.unreadKeys = rc.unread.slice(0, 20);
+    deps.log("scan: finished with unread changes", { total: rc.total, read: rc.read, unread: rc.unread.length, thrown: s.failed ?? 0 });
+  } else {
+    delete s.unread;
+    delete s.unreadKeys;
+  }
   const health = {
     build: APP_BUILD,
     mode: "trigger snapshot + asApp re-read (scheduled hourly)",
@@ -1988,7 +2041,10 @@ async function finish(deps, s, queue) {
       ...s.readFrom ? { readFrom: s.readFrom } : {},
       windowDays: s.windowDays ?? null,
       issueTypeIds: s.issueTypeIds,
-      order: "updated-desc"
+      order: "updated-desc",
+      rowsRead: rc.read,
+      unread: rc.unread.length,
+      unreadKeys: rc.unread.slice(0, 20)
     }
   };
   await deps.store.set(K.health, health);
@@ -2297,6 +2353,11 @@ async function canDispose(deps, v) {
   if (await v.isAdmin().catch(() => false)) return true;
   return (await getManagers(deps)).includes(v.accountId);
 }
+var SELF_DISPOSITION = {
+  sentence: "A second person must record the disposition of a change Jira credits to you.",
+  action: 'Ask another Jira admin or a change manager on the list in Settings to record it. Your own account of this approval goes in "Was this you?" on the change.'
+};
+var isOwnChange = (row, accountId) => !!accountId && needsDisposition(row.verdict) && !!row.credited && row.credited.accountId === accountId;
 var transitionOf = (r) => r.evidence.approvalTransitionId ?? "none";
 var needsDisposition = (verdict) => EXCEPTION_VERDICTS.includes(verdict);
 function toPublicDisposition(d) {
@@ -2311,13 +2372,17 @@ async function setDisposition(deps, v, input) {
   const row = await deps.store.get(K.row(key));
   if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
   if (!needsDisposition(row.verdict)) return { ok: false, sentence: "A disposition is recorded only on exception rows (not attributable, went ahead without approval, approved after it went ahead, self-approved, implemented with no approval step).", action: "No action needed on this row." };
+  if (isOwnChange(row, v.accountId)) {
+    deps.log("disposition: refused, the setter is the credited account", { key });
+    return { ok: false, ...SELF_DISPOSITION };
+  }
   if (o.value !== "exception" && o.value !== "control_documented" && o.value !== "standard_change") return { ok: false, sentence: "Choose one of the three dispositions.", action: "Pick Exception, Control documented, or Standard change (pre-approved)." };
   const reason = clean2(o.reason);
   if (reason.length < REASON_MIN) return { ok: false, sentence: "A short reason is needed, so the next reader knows why.", action: "Write one line: for example where the control or the standard-change entry is documented." };
   if (reason.length > REASON_MAX) return { ok: false, sentence: `The reason is longer than ${REASON_MAX} characters.`, action: "Shorten it and save again." };
   const at = new Date(deps.now()).toISOString();
   const displayName = await displayNameOf(deps, v.accountId, namesFromRows([row]));
-  const entry = { value: o.value, reason, by: { accountId: v.accountId, displayName }, byIsCredited: !!row.credited && row.credited.accountId === v.accountId, at };
+  const entry = { value: o.value, reason, by: { accountId: v.accountId, displayName }, byIsCredited: false, at };
   const prev = await deps.store.get(K.disp(key));
   const sameRow = prev && prev.transitionId === transitionOf(row);
   if (sameRow && prev.value === entry.value && prev.reason === entry.reason) return { ok: true, disposition: toPublicDisposition(prev), sentence: "That disposition is already recorded.", action: "" };
@@ -2328,7 +2393,7 @@ async function setDisposition(deps, v, input) {
   return {
     ok: true,
     disposition: toPublicDisposition(stored),
-    sentence: `Disposition recorded: ${DISPOSITIONS[stored.value].label}.${entry.byIsCredited ? " You are also the person Jira credits on this change; the record says so." : ""}`,
+    sentence: `Disposition recorded: ${DISPOSITIONS[stored.value].label}.`,
     action: "It shows on the row and goes into the next frozen population and its CSV. A population frozen earlier keeps what it held."
   };
 }
@@ -2422,9 +2487,11 @@ async function pageData(deps, v, payload) {
   health.trigger = await deps.store.get(K.trigger) ?? { events: 0, snapshots: 0 };
   const schedule = await deps.store.get(K.schedule) ?? null;
   const cfg = await getConfig(deps);
+  const rc = ledger && health.lastScan ? readCheck(ledger.keys, scanned, health.lastScan.startedAt) : null;
   return {
     allowed: true,
     admin: acc.admin,
+    unread: rc && rc.unread.length ? { n: rc.unread.length, total: rc.total, keys: rc.unread.slice(0, 20), sentence: unreadWords({ total: rc.total, n: rc.unread.length, keys: rc.unread }, scanned).page } : null,
     countsLine: ledger ? countsLine(counts) : "No scan yet.",
     counts,
     rows: sortRows(rows.map((r) => briefRow(toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)))),
@@ -2549,12 +2616,15 @@ async function rowDetail(deps, v, key) {
   if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
   const stored = await deps.store.get(K.answer(k));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
+  const own = isOwnChange(row, v.accountId);
   const snap = (await snapshotsFor(deps, k)).find((s) => s.changelogId === row.evidence.approvalTransitionId) ?? null;
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
     ok: true,
     row: toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row)),
-    canDispose: acc.admin || await canDispose(deps, v),
+    // D16 (r4 P0 8): the person Jira credits on this row never gets the form; they are told a second person records it.
+    canDispose: !own && (acc.admin || await canDispose(deps, v)),
+    disposeBlocked: own ? `${SELF_DISPOSITION.sentence} ${SELF_DISPOSITION.action}` : null,
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,
       // Event time of the approval transition (≈ History created, measured 0.8–2.7 s later in spike 1).
@@ -2699,6 +2769,11 @@ async function freezePopulation(deps, v, input) {
   if (!cu.ok) return staleRefusal(cu, last, (await getConfig(deps)).maxIssues);
   const cur = await currentPopulation(deps, pp.period);
   if (!cur.ledger) return { ok: false, sentence: "There is no finished scan to freeze yet.", action: "A Jira admin can press Scan now, or wait for the hourly re-check." };
+  const rc = readCheck(cur.ledger.keys, cur.all, last.startedAt);
+  if (rc.unread.length) {
+    deps.log("freeze: refused, unread changes", { total: rc.total, unread: rc.unread.length });
+    return { ok: false, sentence: unreadWords({ total: rc.total, n: rc.unread.length, keys: rc.unread }, cur.all).freeze, action: 'A Jira admin presses "Scan now" on this page (the hourly re-check also retries), then freeze again.' };
+  }
   const catalog = await deps.store.get(K.catalog);
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
   const rtIds = last.requestTypeIds ?? [];
@@ -2744,6 +2819,8 @@ async function freezePopulation(deps, v, input) {
     ...cov.readFrom ? { readFrom: cov.readFrom } : {},
     // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
     periodClosed: periodClosedAt(pp.period, at),
+    // D16 (r4 P0 7): in the v5 header line.
+    rowsRead: { read: rc.read, total: rc.total },
     // D15: where the (not fingerprinted) rule columns of this freeze came from.
     rulesFile: rulesFileWords(cur.ruleState ? { fileName: cur.ruleState.fileName, loadedAt: cur.ruleState.loadedAt, loadedBy: personWords(cur.ruleState.loadedByName, cur.ruleState.loadedBy), total: cur.ruleState.total, approving: cur.ruleState.approving } : null)
   };
@@ -2781,7 +2858,7 @@ async function getFreeze(deps, v, id) {
     completeness: completenessWords(meta),
     sinceFreeze: { scanId: (await deps.store.get(K.health))?.lastScan?.id ?? null, ...diff },
     ...hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {},
-    ...has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE] } : {}
+    ...has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE], rowsRead: rowsReadWords(meta) } : {}
   };
 }
 async function latestFreezeSummary(deps) {
@@ -2809,12 +2886,13 @@ async function exportFreeze(deps, v, input) {
   const base = `ghost-approval_${meta.period ? meta.period.label.replace(/[^A-Za-z0-9]+/g, "-") : "all-dates"}_${meta.fingerprint.slice(0, 12)}`;
   deps.log("freeze: export", { id: meta.id, format: o.format === "json" ? "json" : "csv", rows: rows.length, withheld });
   if (o.format === "json") {
+    const said = hasHeaderLine(meta.fpVersion) ? { ...meta, coverage: completenessWords(meta).text } : meta;
     return {
       ok: true,
       filename: `${base}.json`,
       mime: "application/json",
       withheld,
-      content: JSON.stringify({ freeze: meta, withheld, rows }, null, 2)
+      content: JSON.stringify({ freeze: said, withheld, rows }, null, 2)
     };
   }
   return { ok: true, filename: `${base}.csv`, mime: "text/csv", withheld, content: toCsv(meta, rows, withheld) };

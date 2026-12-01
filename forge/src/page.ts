@@ -6,14 +6,14 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD, deployStamp } from './ports.ts';
 import { K } from './keys.ts';
-import { countRows, countsLine, getConfig, loadRows, queuedOf, runScan, setupOf, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
+import { countRows, countsLine, getConfig, loadRows, queuedOf, readCheck, runScan, setupOf, unreadWords, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
 import { SEVERITY, EXCEPTION_VERDICTS, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
 import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
 import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
-import { canDispose, dispositionsFor, getManagers, needsDisposition, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
+import { canDispose, dispositionsFor, getManagers, isOwnChange, needsDisposition, SELF_DISPOSITION, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
 import { candidatesFor, ensureProjects, getRulesState, hasRuleQuestion, questionOf, type RuleFinding, type RulesState } from './rules.ts';
 export { ACCOUNT_ID };
 
@@ -117,9 +117,13 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
   health.trigger = (await deps.store.get<TriggerHealth>(K.trigger)) ?? { events: 0, snapshots: 0 };
   const schedule = (await deps.store.get<ScheduleHealth>(K.schedule)) ?? null;
   const cfg = await getConfig(deps);
+  // D16 (r4 P0 7): changes of the population the last finished scan could not read (no row, or a row left over from an
+  // earlier scan), worked out from the rows themselves, so the line goes away as soon as they are read again.
+  const rc = ledger && health.lastScan ? readCheck(ledger.keys, scanned, health.lastScan.startedAt) : null;
   return {
     allowed: true as const,
     admin: acc.admin,
+    unread: rc && rc.unread.length ? { n: rc.unread.length, total: rc.total, keys: rc.unread.slice(0, 20), sentence: unreadWords({ total: rc.total, n: rc.unread.length, keys: rc.unread }, scanned).page } : null,
     countsLine: ledger ? countsLine(counts) : 'No scan yet.',
     counts,
     rows: sortRows(rows.map((r) => briefRow(toPageRow(r, answers.get(r.key) ?? null, disps.get(r.key) ?? null, ruleState)))),
@@ -277,11 +281,14 @@ export async function rowDetail(deps: Deps, v: Viewer, key: unknown) {
   if (!row) return { ok: false, sentence: 'This change is not in the last scan.', action: 'Run a scan, then open it again.' };
   const stored = await deps.store.get<StoredAnswer>(K.answer(k));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? 'unknown') ? toPublic(stored) : null;
+  const own = isOwnChange(row, v.accountId);
   const snap = (await snapshotsFor(deps, k)).find((s) => s.changelogId === row.evidence.approvalTransitionId) ?? null;
   const step = snap?.steps.find((s) => s.id === row.evidence.approvalStepId) ?? null;
   return {
     ok: true, row: toPageRow(row, answer, await dispositionOf(deps, row), await rulesFor(deps, row)),
-    canDispose: acc.admin || await canDispose(deps, v),
+    // D16 (r4 P0 8): the person Jira credits on this row never gets the form; they are told a second person records it.
+    canDispose: !own && (acc.admin || await canDispose(deps, v)),
+    disposeBlocked: own ? `${SELF_DISPOSITION.sentence} ${SELF_DISPOSITION.action}` : null,
     detail: {
       transitionId: row.evidence.approvalTransitionId ?? null,
       // Event time of the approval transition (≈ History created, measured 0.8–2.7 s later in spike 1).

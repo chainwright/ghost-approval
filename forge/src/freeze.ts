@@ -7,7 +7,7 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
-import { catchUp, getConfig, loadRows, type CatchUp, type Health, type ScanConfig, type StoredRow } from './scan.ts';
+import { catchUp, getConfig, loadRows, readCheck, unreadWords, type CatchUp, type Health, type ScanConfig, type StoredRow } from './scan.ts';
 import { access, NOT_ALLOWED, pageData, toPageRow, type Viewer } from './page.ts';
 import { answersFor, type PublicAnswer } from './loop.ts';
 import { DISPOSITIONS, dispositionsFor, type PublicDisposition } from './disposition.ts';
@@ -15,7 +15,7 @@ import { displayNameOf, namesFromRows, personWords } from './people.ts';
 import type { Catalog } from './settings.ts';
 import {
   chunkRows, MAX_FREEZES, FINGERPRINT_METHOD, FP_VERSION, has13Columns, completenessWords, periodClosedAt, hasHeaderLine, COLUMN_NOTES, RULE_COLUMNS_NOTE, PERIOD_BASIS_WORDS, allowedProjects, compareKeys, coverage, diffRows, filterPeriod,
-  fingerprint, fpHeaderOf, headerLine, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
+  fingerprint, fpHeaderOf, headerLine, rowsReadWords, JQL_NOTE, WORKED_EXAMPLE_TEXT, listFreezes, loadFrozenRows, parsePeriod, periodDateOf, populationWords, projectOf, reproducibleJql, toCsv,
   type FreezeMeta, type FrozenRow, type Period,
 } from './period.ts';
 import { discoverFields } from './fields.ts';
@@ -90,6 +90,14 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
   if (!cu.ok) return staleRefusal(cu, last, (await getConfig(deps)).maxIssues);
   const cur = await currentPopulation(deps, pp.period);
   if (!cur.ledger) return { ok: false, sentence: 'There is no finished scan to freeze yet.', action: 'A Jira admin can press Scan now, or wait for the hourly re-check.' };
+  // D16 (r4 P0 7): the rows are checked against the scan's own list before anything is frozen. A change the last scan
+  // could not read has no row, or the row an earlier scan left; the app cannot tell which period it belongs to, so the
+  // freeze is refused for every period until it is read. What was counted goes into the hashed header line (v5).
+  const rc = readCheck(cur.ledger.keys, cur.all, last.startedAt);
+  if (rc.unread.length) {
+    deps.log('freeze: refused, unread changes', { total: rc.total, unread: rc.unread.length });
+    return { ok: false, sentence: unreadWords({ total: rc.total, n: rc.unread.length, keys: rc.unread }, cur.all).freeze, action: 'A Jira admin presses "Scan now" on this page (the hourly re-check also retries), then freeze again.' };
+  }
   const catalog = await deps.store.get<Catalog>(K.catalog);
   // D8 (P0 7/8): the request types by id and name, a JQL an auditor can re-run, and whether this period is complete.
   const names = new Map((catalog?.requestTypes ?? []).map((r) => [r.id, r.name]));
@@ -123,6 +131,8 @@ export async function freezePopulation(deps: Deps, v: Viewer, input: unknown) {
     complete: cov.complete, coverage: `${cov.sentence} ${fresh}`, ...(cov.readFrom ? { readFrom: cov.readFrom } : {}),
     // D13 (r4 P0 6): in the v4 header line. A quarter frozen before its last day is over is "complete as of" the freeze, not finished.
     periodClosed: periodClosedAt(pp.period, at),
+    // D16 (r4 P0 7): in the v5 header line.
+    rowsRead: { read: rc.read, total: rc.total },
     // D15: where the (not fingerprinted) rule columns of this freeze came from.
     rulesFile: rulesFileWords(cur.ruleState ? { fileName: cur.ruleState.fileName, loadedAt: cur.ruleState.loadedAt, loadedBy: personWords(cur.ruleState.loadedByName, cur.ruleState.loadedBy), total: cur.ruleState.total, approving: cur.ruleState.approving } : null),
   };
@@ -161,7 +171,7 @@ export async function getFreeze(deps: Deps, v: Viewer, id: unknown) {
   const diff = diffRows(rows, cur.rows, 50, has13Columns(meta.fpVersion));
   return { ok: true, freeze: meta, rows, completeness: completenessWords(meta), sinceFreeze: { scanId: (await deps.store.get<Health>(K.health))?.lastScan?.id ?? null, ...diff },
     ...(hasHeaderLine(meta.fpVersion) ? { example: WORKED_EXAMPLE_TEXT(meta.fpVersion), jqlNote: JQL_NOTE } : {}),
-    ...(has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE] } : {}) };
+    ...(has13Columns(meta.fpVersion) ? { columnNotes: [...COLUMN_NOTES, RULE_COLUMNS_NOTE], rowsRead: rowsReadWords(meta) } : {}) };
 }
 
 /** Summary line for the page: the newest freeze and how many of its rows differ on the latest scan. */
@@ -192,8 +202,12 @@ export async function exportFreeze(deps: Deps, v: Viewer, input: unknown) {
   const base = `ghost-approval_${meta.period ? meta.period.label.replace(/[^A-Za-z0-9]+/g, '-') : 'all-dates'}_${meta.fingerprint.slice(0, 12)}`;
   deps.log('freeze: export', { id: meta.id, format: o.format === 'json' ? 'json' : 'csv', rows: rows.length, withheld });
   if (o.format === 'json') {
+    // D16 (D14 todo #2): the same completeness words as the CSV and the frozen view, also for a freeze made before
+    // 0.13.0-d13, whose stored sentence starts with a bare "Complete:". Only the copy in the file is worded; the stored
+    // freeze is not touched, and the sentence is not in the fingerprint.
+    const said = hasHeaderLine(meta.fpVersion) ? { ...meta, coverage: completenessWords(meta).text } : meta;
     return { ok: true, filename: `${base}.json`, mime: 'application/json', withheld,
-      content: JSON.stringify({ freeze: meta, withheld, rows }, null, 2) };
+      content: JSON.stringify({ freeze: said, withheld, rows }, null, 2) };
   }
   return { ok: true, filename: `${base}.csv`, mime: 'text/csv', withheld, content: toCsv(meta, rows, withheld) };
 }

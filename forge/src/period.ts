@@ -115,23 +115,32 @@ export interface FpHeader {
   /** v4 (D13): was the period over when the population was frozen? Present = a v4 header. "false" for a period whose
    *  last day had not ended at frozen_at, and for "all dates" (no last day). */
   periodClosed?: 'true' | 'false';
+  /** v5 (D16): "N of M": of the M changes in the scanned population, N had a row read in or after the last finished
+   *  scan. Present = a v5 header. A freeze is refused unless N = M, so a stored v5 freeze always reads "M of M". */
+  rowsRead?: string;
 }
 export const FP_V2 = 'ghost-approval-freeze-v2';
 export const FP_V3 = 'ghost-approval-freeze-v3';
 export const FP_V4 = 'ghost-approval-freeze-v4';
+export const FP_V5 = 'ghost-approval-freeze-v5';
 /** The version new freezes are made with. */
-export const FP_VERSION = FP_V4;
-export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3 || v === FP_V4;
-/** v3 and v4 files share the column layout (26 columns since D15: the four rule-candidate columns were added after the older 22) and the 13 fingerprinted columns; v4 only adds period_closed to the header. */
-export const has13Columns = (v: string | undefined) => v === FP_V3 || v === FP_V4;
+export const FP_VERSION = FP_V5;
+export const hasHeaderLine = (v: string | undefined) => v === FP_V2 || v === FP_V3 || v === FP_V4 || v === FP_V5;
+/** v4 and v5 headers carry period_closed. */
+export const hasPeriodClosed = (v: string | undefined) => v === FP_V4 || v === FP_V5;
+/** v3 and v4 files share the column layout (26 columns since D15: the four rule-candidate columns were added after the older 22) and the 13 fingerprinted columns; v4 only adds period_closed to the header, and v5 (D16) rows_read after it. */
+export const has13Columns = (v: string | undefined) => v === FP_V3 || v === FP_V4 || v === FP_V5;
+const isV5 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined && h.periodClosed !== undefined && h.rowsRead !== undefined;
 const isV4 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined && h.periodClosed !== undefined;
 const isV3 = (h: FpHeader | undefined) => !!h && h.frozenBy !== undefined;
 /** How many leading CSV columns a row's fingerprint line holds. */
-export const FP_COLUMNS = { v2: 5, v3: 13, v4: 13 } as const;
+export const FP_COLUMNS = { v2: 5, v3: 13, v4: 13, v5: 13 } as const;
 
 /** One line of the canonical text: a JSON array of strings, compact (no spaces), non-ASCII left as UTF-8, "" for empty. */
 export const fpLine = (cells: string[]): string => JSON.stringify(cells.map((c) => (c === null || c === undefined ? '' : String(c))));
-export const headerLine = (h: FpHeader): string => isV4(h)
+export const headerLine = (h: FpHeader): string => isV5(h)
+  ? fpLine([FP_V5, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed!, h.rowsRead!, h.frozenBy!, h.frozenAt ?? ''])
+  : isV4(h)
   ? fpLine([FP_V4, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.periodClosed!, h.frozenBy!, h.frozenAt ?? ''])
   : isV3(h)
   ? fpLine([FP_V3, h.periodFrom, h.periodTo, h.jql, h.requestTypeIds, h.count, h.truncated, h.complete, h.frozenBy!, h.frozenAt ?? ''])
@@ -163,10 +172,19 @@ export const FINGERPRINT_METHOD_V3 = 'SHA-256, hex, of the UTF-8 bytes of these 
 
 /** D13 (v4, r4 P0 6): the header also says whether the period was over at the freeze (period_closed), so "complete"
  *  can never be read as "the quarter is finished". complete = the scan had read every change of the period that
- *  existed at frozen_at. */
-export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+ *  existed at frozen_at. v4 freezes (builds 0.13.0-d13 to 0.15.0-d15) carry this text in their own stored `method`. */
+export const FINGERPRINT_METHOD_V4 = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
   + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at]. '
   + 'complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. '
+  + ROWS_13;
+
+/** D16 (v5, r4 P0 7): the header also carries rows_read, "N of M". Until 0.15.0-d15 a change the scan failed to read
+ *  dropped out of the population without a word (or kept the row of an earlier scan), and the freeze did not check.
+ *  Now the freeze counts, refuses unless N = M, and writes what it counted into the hashed line. */
+export const FINGERPRINT_METHOD = 'SHA-256, hex, of the UTF-8 bytes of these lines joined by LF (\\n), no final newline. '
+  + 'Line 1 is the header line printed below as fingerprint_header_line: ["ghost-approval-freeze-v5", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, rows_read, frozen_by_account_id, frozen_at]. '
+  + 'complete is as of frozen_at; period_closed is "true" only when the last day of the period (UTC) had ended at frozen_at, and "false" for an open period and for all dates. '
+  + 'rows_read is "N of M": of the M changes in the scanned population (all periods, not only this one), N had a row read in or after the last finished scan; the app refuses to freeze unless N = M. '
   + ROWS_13;
 
 export function canonical(rows: FpRow[], header?: FpHeader): string {
@@ -214,8 +232,15 @@ export const WORKED_EXAMPLE_V4 = {
   sha256: '',
 };
 WORKED_EXAMPLE_V4.sha256 = fingerprint(WORKED_EXAMPLE_V4.rows, WORKED_EXAMPLE_V4.header);
+/** D16 (v5): the same two rows under a v5 header: the scanned population held 2 changes and both were read. A test recomputes it. */
+export const WORKED_EXAMPLE_V5 = {
+  header: { ...WORKED_EXAMPLE_V4.header, rowsRead: '2 of 2' } as FpHeader,
+  rows: WORKED_EXAMPLE.rows,
+  sha256: '',
+};
+WORKED_EXAMPLE_V5.sha256 = fingerprint(WORKED_EXAMPLE_V5.rows, WORKED_EXAMPLE_V5.header);
 export const WORKED_EXAMPLE_TEXT = (version: string = FP_VERSION): string => {
-  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : WORKED_EXAMPLE_V4;
+  const ex = version === FP_V2 ? WORKED_EXAMPLE_V2 : version === FP_V3 ? WORKED_EXAMPLE : version === FP_V4 ? WORKED_EXAMPLE_V4 : WORKED_EXAMPLE_V5;
   return `Example: the 2 rows CHG-10 (GHOST, "Lee Müller", pending, dated${version === FP_V2 ? '' : ', disposition exception'}) and CHG-9 (NO_APPROVAL_RECORD, "—", "—", no date${version === FP_V2 ? '' : ', no disposition'}) under the header ${headerLine(ex.header)} give the 3 lines `
     + `${canonical(ex.rows, ex.header).split('\n').join(' | ')} (CHG-9 sorts before CHG-10) and the SHA-256 ${ex.sha256}.`;
 };
@@ -332,19 +357,26 @@ export interface FreezeMeta {
   periodClosed?: boolean;
   /** D15: where the rule columns came from, as one sentence. Absent on freezes made before D15 (no rule columns). */
   rulesFile?: string;
+  /** D16 (v5): the read check made at the freeze: of `total` changes in the scanned population, `read` had a row read in
+   *  or after the last finished scan. In the fingerprinted header line as "read of total". Absent on older freezes. */
+  rowsRead?: { read: number; total: number };
 }
 
 /** The fingerprinted header of a v2 (D8) or v3 (D9) freeze; v3 adds who froze it and when. */
-export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'> & Partial<Pick<FreezeMeta, 'fpVersion' | 'frozenBy' | 'frozenAt' | 'periodClosed'>>): FpHeader {
+export function fpHeaderOf(m: Pick<FreezeMeta, 'period' | 'jql' | 'requestTypeIds' | 'count' | 'truncated' | 'complete'> & Partial<Pick<FreezeMeta, 'fpVersion' | 'frozenBy' | 'frozenAt' | 'periodClosed' | 'rowsRead'>>): FpHeader {
   return {
     periodFrom: m.period?.from ?? '', periodTo: m.period?.to ?? '', jql: m.jql, requestTypeIds: (m.requestTypeIds ?? []).join(','),
     count: String(m.count), truncated: m.truncated ? 'true' : 'false', complete: m.complete ? 'true' : 'false',
     ...(has13Columns(m.fpVersion) ? { frozenBy: m.frozenBy ?? '', frozenAt: m.frozenAt ?? '' } : {}),
-    ...(m.fpVersion === FP_V4 ? { periodClosed: m.periodClosed ? 'true' as const : 'false' as const } : {}),
+    ...(hasPeriodClosed(m.fpVersion) ? { periodClosed: m.periodClosed ? 'true' as const : 'false' as const } : {}),
+    ...(m.fpVersion === FP_V5 ? { rowsRead: rowsReadCell(m.rowsRead) } : {}),
   };
 }
 
-/** Recompute a stored freeze's fingerprint from its rows, the way its own method says (v4/v3/v2 with their header, D7 rows only). */
+/** "583 of 583": the rows_read value as the v5 header line and the file print it. */
+export const rowsReadCell = (r: { read: number; total: number } | undefined): string => (r ? `${r.read} of ${r.total}` : '');
+
+/** Recompute a stored freeze's fingerprint from its rows, the way its own method says (v5/v4/v3/v2 with their header, D7 rows only). */
 export function fingerprintOf(m: FreezeMeta, rows: FpRow[]): string {
   return hasHeaderLine(m.fpVersion) ? fingerprint(rows, fpHeaderOf(m)) : fingerprint(rows);
 }
@@ -490,7 +522,9 @@ export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): st
     `# period: ${meta.period ? `${meta.period.label} (${meta.period.from} to ${meta.period.to} inclusive, UTC)` : 'all dates'}`,
     `# period_basis: ${meta.basis}`,
     `# rows: ${meta.count}${meta.truncated ? ` · truncated: the scan stopped at ${meta.maxIssues} changes` : ' · not truncated'}${hl ? ` · ${meta.complete ? cw.text : `INCOMPLETE: ${cw.words}`}` : ''}`,
-    ...(hl ? [`# period_closed: ${cw.closed ? 'true' : 'false'}${meta.fpVersion === FP_V4 ? ' (in the fingerprinted header line)' : ' (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)'}`] : []),
+    ...(hl ? [`# period_closed: ${cw.closed ? 'true' : 'false'}${hasPeriodClosed(meta.fpVersion) ? ' (in the fingerprinted header line)' : ' (worked out from the period and frozen_at; this older file does not carry it in its fingerprint)'}`] : []),
+    // D16 (r4 P0 7): the read check made at the freeze. Older freezes did not make it, and the file says so.
+    ...(v3 ? [`# rows_read: ${rowsReadWords(meta)}`] : []),
     `# population: ${meta.population}`,
     ...(hl ? [`# request_type_ids: ${(meta.requestTypeIds ?? []).join(',') || 'none (issue types only)'}`] : []),
     `# jql: ${meta.jql}`,
@@ -503,6 +537,13 @@ export function toCsv(meta: FreezeMeta, rows: FrozenRow[], withheld: number): st
   ].map((l) => l.replace(/[\r\n]+/g, ' '));
   const lines = [cols.map((c) => c.head).join(','), ...[...rows].sort((a, b) => compareKeys(a.key, b.key)).map((r) => cols.map((c) => csvCell(c.get(r))).join(','))];
   return [...head, ...lines].join('\r\n') + '\r\n';
+}
+
+/** D16: the rows_read line of the file and the frozen view. */
+export function rowsReadWords(meta: Pick<FreezeMeta, 'rowsRead' | 'build' | 'fpVersion'>): string {
+  return meta.fpVersion === FP_V5 && meta.rowsRead
+    ? `${rowsReadCell(meta.rowsRead)} changes of the scanned population (all periods) had a row read in or after the last finished scan; a freeze is refused while any is unread (in the fingerprinted header line)`
+    : `not recorded: this population was frozen by build ${meta.build}, before a freeze checked every row against the scan`;
 }
 
 /** Nine lines of Python 3 (standard library) that recompute the fingerprint from this file alone; printed in the CSV.

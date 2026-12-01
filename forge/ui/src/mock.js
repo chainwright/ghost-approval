@@ -180,11 +180,13 @@ export function mockApi(q) {
       const shown = withAnswers();
       return {
         allowed: true, admin, canDispose, site,
+        // D16: ?unread=1 shows the line for changes the last scan could not read
+        unread: q.get('unread') === '1' ? { n: 2, total: c.total, keys: ['ENGS-31', 'ENGS-40'], sentence: `2 of the ${c.total} changes in the population could not be read in the last scan (ENGS-31, ENGS-40). Their rows are shown as last read earlier. A Jira admin can press Scan now (the hourly re-check also retries); a freeze is refused until every change is read.` } : null,
         dispositions: { recorded: shown.filter((r) => r.disposition).length, needed: shown.filter((r) => r.needsDisposition).length },
         countsLine: scanned ? `${c.total} change${c.total === 1 ? '' : 's'} · ${c.ghost} ghost · ${c.noRecord} no approval record` : 'No scan yet.',
         counts: c, rows: shown,
         answered: { ratified: 0, disputed: 0, rule: 0 },
-        health: { build: '0.15.0-d15', stamp: { commit: 'fixture', env: 'local', version: 'mock', line: '0.15.0-d15 · fixture · local mock' }, mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
+        health: { build: '0.16.0-d16', stamp: { commit: 'fixture', env: 'local', version: 'mock', line: '0.16.0-d16 · fixture · local mock' }, mode: 'trigger snapshot + asApp re-read (scheduled hourly)', lastScan: scanned ? { id: 's1', startedAt: iso(NOW - 49 * 60_000), finishedAt: iso(NOW - 47 * 60_000), total: c.total, counts: c, jql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC', truncated: false, order: 'updated-desc', windowDays: 90 } : undefined, trigger: { events: 9, snapshots: 2 } },
         scan: state === 'failure' ? { phase: 'failed', done: 0, total: 0, failure: "The app can't list the service spaces, so the population of changes is unknown." }
           : state === 'scanfailed' ? { phase: 'failed', done: 0, total: 0, failure: 'Not measured this time: Jira did not return the population. The schedule retries.', setup: null }
           : state === 'nosetup' || state === 'notypes' ? { phase: 'failed', done: 0, total: 0, setup: state === 'nosetup' ? 'no_approvals_field' : 'no_change_types', failure: state === 'nosetup' ? 'No service space with an approval step yet: this site has no Approvals field, so there is no approval record to read.' : 'No request type on this site reads like a change (change, deploy, release). 2 request types on issue type "Change": "Upgrade a server", "Add capacity". Tick them in Settings if they are changes.' }
@@ -225,12 +227,13 @@ export function mockApi(q) {
       const jql = 'issuetype in (10010) AND (cf[10010] in ("Request a change", "Standard change") OR cf[10010] is EMPTY)' + (P ? ` AND updated >= "${iso(P.a - 86_400_000).slice(0, 10)}" AND created < "${iso(P.b + 86_400_000).slice(0, 10)}"` : '') + ' ORDER BY key ASC';
       const frozenAt = iso(Date.now());
       const closed = !!P && Date.now() >= P.b; // D13 (v4): was the period over at the freeze?
-      const headerLine = JSON.stringify(['ghost-approval-freeze-v4', P ? P.from : '', P ? P.to : '', jql, '108,109', String(fr.length), 'false', 'true', String(closed), accountId, frozenAt]);
+      const rowsRead = { read: rows.length, total: rows.length }; // D16 (v5): every change of the fixture population was read
+      const headerLine = JSON.stringify(['ghost-approval-freeze-v5', P ? P.from : '', P ? P.to : '', jql, '108,109', String(fr.length), 'false', 'true', String(closed), `${rowsRead.read} of ${rowsRead.total}`, accountId, frozenAt]);
       const fp = await sha256([headerLine, ...fr.map((r) => JSON.stringify([r.key, r.verdict, r.credited, r.creditedAccountId, r.recordedVote, r.completedDate, r.approverDecisions, r.transitionId, r.stepId, r.disposition, r.dispositionReason, r.dispositionByAccountId, r.dispositionAt]))].join('\n'));
       const status = closed ? `Complete as of ${frozenAt}; period closed` : P ? `Complete as of ${frozenAt}; period still open (its last day is ${P.to}, UTC), so changes approved or created after this freeze are not in it` : `Complete as of ${frozenAt}; all dates has no last day, so changes approved or created after this freeze are not in it`;
       const detail = 'The scan read every change of the population updated in the last 90 days (admin setting). Checked at the freeze: no change was created or updated after the last scan.';
-      const m = { fpVersion: 'ghost-approval-freeze-v4', headerLine, frozenByName: NAMES[accountId] || '', requestTypeIds: ['108', '109'], complete: true, periodClosed: closed, coverage: `${status}: ${detail}`, completeness: { closed, status, words: detail, text: `${status}: ${detail}` }, scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
-        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.15.0-d15', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
+      const m = { fpVersion: 'ghost-approval-freeze-v5', rowsRead, headerLine, frozenByName: NAMES[accountId] || '', requestTypeIds: ['108', '109'], complete: true, periodClosed: closed, coverage: `${status}: ${detail}`, completeness: { closed, status, words: detail, text: `${status}: ${detail}` }, scanJql: 'issuetype in (10010) AND updated >= -90d ORDER BY updated DESC, key DESC',
+        id: `f${Date.now()}`, frozenAt, frozenBy: accountId, build: '0.16.0-d16', period: P ? { from: P.from, to: P.to, label: P.label } : null, basis: 'Period by the date the approval step was decided (UTC). Changes with no decided approval step are placed by their created date.', jql, population: POP, scanId: 's1', scanStartedAt: iso(NOW - 49 * 60_000), scanFinishedAt: iso(NOW - 47 * 60_000), count: fr.length, truncated: false, maxIssues: 2000, outsidePeriod: rows.length - fr.length, undated: 0, withheldProjects: 0, projects: [...new Set(fr.map((r) => r.key.split('-')[0]))].sort(), fingerprint: fp, method: 'DEV FIXTURE: see the real method in src/period.ts (FINGERPRINT_METHOD).', chunks: 1 };
       freezes.unshift({ meta: m, rows: fr });
       return { ok: true, freeze: m, sentence: `Frozen: ${m.count} changes${m.period ? ` in ${m.period.label}` : ''}. ${status}. Fingerprint ${fp.slice(0, 12)}…` };
     },
@@ -238,7 +241,7 @@ export function mockApi(q) {
       const f = freezes.find((x) => x.meta.id === id);
       if (!f) return { ok: false, sentence: 'That frozen population was not found.' };
       const changed = q.get('changed') === '1' ? [{ key: 'ENGS-71', kind: 'changed', changes: [{ field: 'verdict', from: 'GHOST', to: 'PERSON' }] }] : [];
-      return { ok: true, freeze: f.meta, rows: f.rows, completeness: f.meta.completeness, sinceFreeze: { scanId: 's2', changed: changed.length, items: changed }, example: 'DEV FIXTURE: the real worked example is in src/period.ts (WORKED_EXAMPLE).', jqlNote: 'DEV FIXTURE.', columnNotes: ['DEV FIXTURE: the real column notes are in src/period.ts (COLUMN_NOTES).'] };
+      return { ok: true, freeze: f.meta, rows: f.rows, completeness: f.meta.completeness, rowsRead: f.meta.rowsRead ? `${f.meta.rowsRead.read} of ${f.meta.rowsRead.total} changes of the scanned population (all periods) had a row read in or after the last finished scan; a freeze is refused while any is unread (in the fingerprinted header line)` : '', sinceFreeze: { scanId: 's2', changed: changed.length, items: changed }, example: 'DEV FIXTURE: the real worked example is in src/period.ts (WORKED_EXAMPLE).', jqlNote: 'DEV FIXTURE.', columnNotes: ['DEV FIXTURE: the real column notes are in src/period.ts (COLUMN_NOTES).'] };
     },
     async exportFreeze({ id, format }) {
       if (!id) return { ok: false, sentence: 'Only a frozen population can be downloaded.' };
@@ -269,7 +272,9 @@ export function mockApi(q) {
       if (!row) return { ok: false, sentence: 'This change is not in the last scan.', action: 'Run a scan, then open it again.' };
       const ghost = row.verdict === 'GHOST';
       return {
-        ok: true, row, canDispose,
+        // D16: ?self=1 = the viewer is the person Jira credits on this row: a sentence instead of the form
+        ok: true, row, canDispose: canDispose && q.get('self') !== '1',
+        disposeBlocked: q.get('self') === '1' && ghost ? 'A second person must record the disposition of a change Jira credits to you. Ask another Jira admin or a change manager on the list in Settings to record it. Your own account of this approval goes in "Was this you?" on the change.' : null,
         detail: {
           transitionId: '10457', transitionAt: '2026-11-29T12:06:12.000Z', statusFrom: 'Authorize', statusTo: 'Awaiting implementation',
           stepName: 'Change approval', finalDecision: ghost || row.verdict === 'PERSON' ? 'approved' : null, stepCompletedAt: '2026-11-29T12:06:12.000Z',
@@ -282,11 +287,12 @@ export function mockApi(q) {
     async setDisposition({ key, value, reason }) {
       await wait(300);
       if (!canDispose) return { ok: false, sentence: 'Only a Jira admin or a change manager on the list in Settings can record a disposition.', action: 'Ask a Jira admin to add your account under "Change managers" in Ghost Approval Settings.' };
+      if (accountId === LEE) return { ok: false, sentence: 'A second person must record the disposition of a change Jira credits to you.', action: 'Ask another Jira admin or a change manager on the list in Settings to record it. Your own account of this approval goes in "Was this you?" on the change.' };
       if (!DISP[value]) return { ok: false, sentence: 'Choose one of the three dispositions.', action: 'Pick Exception, Control documented, or Standard change (pre-approved).' };
       const text = String(reason || '').trim();
       if (text.length < 3) return { ok: false, sentence: 'A short reason is needed, so the next reader knows why.', action: 'Write one line: for example where the control or the standard-change entry is documented.' };
       const prev = disps[key];
-      disps[key] = { value, label: DISP[value], reason: text, by: NAMES[accountId] || '', byAccountId: accountId, byIsCredited: accountId === LEE, at: iso(Date.now()), changes: prev ? prev.changes + 1 : 0 };
+      disps[key] = { value, label: DISP[value], reason: text, by: NAMES[accountId] || '', byAccountId: accountId, byIsCredited: false, at: iso(Date.now()), changes: prev ? prev.changes + 1 : 0 };
       return { ok: true, disposition: disps[key], sentence: `Disposition recorded: ${DISP[value]}.`, action: 'It shows on the row and goes into the next frozen population and its CSV. A population frozen earlier keeps what it held.' };
     },
     async getSettings() { if (!admin) return { ok: false, sentence: 'Only a Jira admin can open Settings.', action: 'Ask a Jira admin to change these settings.' }; await wait(150); return JSON.parse(JSON.stringify({ ...settings, rules: rulesLoaded ? MOCK_RULES_SUMMARY : { loaded: false } })); },

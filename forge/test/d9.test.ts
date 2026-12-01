@@ -104,20 +104,23 @@ test('P0 9: a Jira admin or a listed change manager records a disposition with a
   assert.equal(pg.rows.find((r: any) => r.key === 'ENGS-31').needsDisposition, false, 'a hand approval needs none');
 });
 
-test('P0 9: a disposition can be changed, never silently replaced; the credited person setting it is said on the record', async () => {
+test('P0 9: a disposition can be changed, never silently replaced; the credited person cannot set it (D16: until 0.15.0-d15 they could, and the record only said so)', async () => {
   const d = await ready();
   const credited = { accountId: ROMAN, isAdmin: async () => true };
-  const a: any = await setDisposition(d, credited, { key: 'ENGS-41', value: 'standard_change', reason: 'Standard change SC-12 (patch window)' });
+  const self: any = await setDisposition(d, credited, { key: 'ENGS-41', value: 'standard_change', reason: 'Standard change SC-12 (patch window)' });
+  assert.equal(self.ok, false, 'D16 (r4 P0 8): refused; test/d16.test.ts covers the refusal and self-dispositions stored by older builds');
+  assert.equal(self.sentence, 'A second person must record the disposition of a change Jira credits to you.');
+  const a: any = await setDisposition(d, manager, { key: 'ENGS-41', value: 'standard_change', reason: 'Standard change SC-12 (patch window)' });
   assert.equal(a.ok, true);
-  assert.equal(a.disposition.byIsCredited, true);
-  assert.equal(a.disposition.by, 'Roman P.', 'the name Jira already gave for that account');
-  assert.match(a.sentence, /You are also the person Jira credits on this change; the record says so\./);
-  const same: any = await setDisposition(d, credited, { key: 'ENGS-41', value: 'standard_change', reason: 'Standard change SC-12 (patch window)' });
+  assert.equal(a.disposition.byIsCredited, false);
+  assert.equal(a.disposition.by, 'Dana Ortiz');
+  assert.doesNotMatch(a.sentence, /You are also the person Jira credits/);
+  const same: any = await setDisposition(d, manager, { key: 'ENGS-41', value: 'standard_change', reason: 'Standard change SC-12 (patch window)' });
   assert.equal(same.disposition.changes, 0, 'the same disposition again adds nothing');
   const b: any = await setDisposition(d, admin, { key: 'ENGS-41', value: 'exception', reason: 'SC-12 does not cover production' });
   assert.equal(b.disposition.changes, 1);
   const st: any = await d.store.get(K.disp('ENGS-41'));
-  assert.deepEqual([st.value, st.by.displayName, st.history.length, st.history[0].value, st.history[0].by.accountId], ['exception', 'Sam Okafor', 1, 'standard_change', ROMAN]);
+  assert.deepEqual([st.value, st.by.displayName, st.history.length, st.history[0].value, st.history[0].by.accountId], ['exception', 'Sam Okafor', 1, 'standard_change', MANAGER]);
   // a later approval of the same change (another transition) starts clean
   const row: any = await d.store.get(K.row('ENGS-41'));
   await d.store.set(K.row('ENGS-41'), { ...row, evidence: { ...row.evidence, approvalTransitionId: 'later-1' } });
@@ -238,7 +241,7 @@ test('P0 10 + P0 9: the export carries account ids, every approver\'s decision, 
   const fr: any = await freezePopulation(d, guest, {});
   assert.equal(fr.ok, true, fr.sentence);
   const m: FreezeMeta = fr.freeze;
-  assert.deepEqual([m.fpVersion, m.frozenBy, m.frozenByName], ['ghost-approval-freeze-v4', AUDITOR, 'Priya Nair']);
+  assert.deepEqual([m.fpVersion, m.frozenBy, m.frozenByName], ['ghost-approval-freeze-v5', AUDITOR, 'Priya Nair']);
   assert.equal(m.headerLine, headerLine(fpHeaderOf(m)));
   assert.deepEqual(JSON.parse(m.headerLine!).slice(-2), [AUDITOR, m.frozenAt], 'who froze it and when are in the hashed header line');
   const csv: any = await exportFreeze(d, guest, { id: m.id, format: 'csv' });

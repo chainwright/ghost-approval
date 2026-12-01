@@ -135,7 +135,10 @@ function dispositionBox(row, st, act) {
   const cur = x ? h('p', { class: 'dcur' }, h('b', null, x.label), ` · “${x.reason}”`, h('br'), `Recorded by ${who(x.by, x.byAccountId)}${x.byIsCredited ? ', who is also the person Jira credits on this change' : ''} · ${dateTimeLocal(x.at)}${x.changes ? ` · changed ${x.changes === 1 ? 'once' : x.changes + ' times'} before` : ''}`)
     : h('p', { class: 'dcur' }, h('b', null, 'No disposition yet. '), answered ? 'The credited person has answered; that is their own statement, not approval evidence. The change manager now decides what this row is.' : 'The change manager decides what this row is: an exception, a documented control, or a standard change.');
   let form = null;
-  if (act.canDispose) {
+  // D16 (r4 P0 8): the person Jira credits on this row is told a second person records it, and gets no form.
+  if (act.disposeBlocked) {
+    form = h('p', { class: 'msg warn', role: 'status', id: 'dself' }, act.disposeBlocked);
+  } else if (act.canDispose) {
     const val = st.dval || (x ? x.value : '');
     const input = h('input', { id: 'dreason', type: 'text', maxlength: '300', 'aria-describedby': 'dhelp', value: st.dreason ?? (x ? x.reason : ''), placeholder: 'For example: CAB minute 3 Nov, item 4', oninput: (e) => { st.dreason = e.target.value; } });
     form = h('form', { class: 'dform', onsubmit: (e) => { e.preventDefault(); act.dispose(row.key, st.dval || (x ? x.value : ''), input.value); } },

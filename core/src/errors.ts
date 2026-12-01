@@ -100,7 +100,9 @@ export const REASON_COPY: Record<ReasonCode, ReasonCopy> = {
   no_approval_step_implemented: { sentence: (v) => `No approval step on this request, and the change is in "${v.status}": it was implemented with no approval on record.`, action: (v) => `If "${v.requestType}" is a pre-approved kind of change, mark that request type as a standard change in Settings. Otherwise test it as a change-approval exception.` },
   approvals_not_read: { sentence: () => 'The approvals record was not read for this change, so no verdict is given. An approval-time snapshot alone is not enough.', action: RECHECK },
   changelog_not_read: { sentence: () => 'The change History was not read, so who Jira credits is unknown.', action: RECHECK },
-  no_access: { sentence: () => "The app can't read approvals in this project.", action: () => "Ask a Jira admin to re-approve the app's access." },
+  // D16 (r4 hound; ITO-173 answered 403 once on 2026-12-01 and never again): one refused read is said about that change.
+  // The old sentence ("The app can't read approvals in this project") claimed more than one 401/403 shows.
+  no_access: { sentence: () => "Jira refused the app's read of this change's approvals record (401 or 403). That is one refused read: the app cannot tell from it whether the whole project is closed to it.", action: () => "Nothing to do now: the scheduled re-check reads it again. If the same answer comes back on many changes of one space, ask a Jira admin to check the app's access to that space." },
   no_access_as_user: { sentence: () => "Your own Jira account can't open this service space, so the licensed fallback read was refused.", action: () => 'Use the app page, which reads as the app, or ask an admin for access to the space.' },
   not_found: { sentence: () => 'Jira answered 404 (not found) for this change: it was deleted, moved, or is hidden from the app. The app cannot tell which.', action: () => 'Open the change in Jira to see which. It stays in the scan ledger as Not measured until it can be read again.' },
   rate_limited: { sentence: () => 'Jira asked the app to slow down. Re-checking shortly.', action: RECHECK },

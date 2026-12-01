@@ -94,9 +94,11 @@ async function pageApp(ctx, live) {
     }
   };
   const open = async (key) => {
-    st.key = key; st.raw = false; st.ask = false; st.det = null; st.dnote = ''; st.dbusy = false;
+    st.key = key; st.raw = false; st.ask = false; st.det = null; st.dnote = ''; st.dbusy = false; st.dblock = '';
     const r = await optional('getRow', { key });
     st.det = r && r.ok ? r.detail || null : null;
+    // D16 (r4 P0 8): the viewer is the person Jira credits on this row: a sentence instead of the disposition form.
+    st.dblock = r && r.ok && r.disposeBlocked ? String(r.disposeBlocked) : '';
     // A change opened from the card may be outside the period in view: show it anyway (D9).
     if (r && r.ok && r.row) { const i = d.rows.findIndex((x) => x.key === key); if (i >= 0) d.rows[i] = r.row; else d.rows.push(r.row); }
     const cur = d.rows.find((x) => x.key === key);
@@ -196,7 +198,9 @@ async function pageApp(ctx, live) {
     if (st.key) {
       const row = d.rows.find((r) => r.key === st.key);
       if (!row) { st.key = null; return render(); }
-      const v = detailView(row, st.det, st, { ...act, admin: d.admin, canDispose: !!d.canDispose });
+      // D16: the detail's own answer decides (the credited person never gets the form); the page-level flag until it loads.
+      const blocked = st.dblock || '';
+      const v = detailView(row, st.det, st, { ...act, admin: d.admin, canDispose: !!d.canDispose && !blocked, disposeBlocked: blocked });
       st.cmp = v.cmp; st.after = v.after;
       mount(root, bar(), h('main', { class: 'pad' }, v.el));
       if (v.cmp) {

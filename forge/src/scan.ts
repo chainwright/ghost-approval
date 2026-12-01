@@ -8,7 +8,7 @@ import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { effectiveChangeTypes, loadCatalog, noChangeTypesSentence } from './settings.ts';
-import { chunkRows } from './period.ts';
+import { chunkRows, compareKeys } from './period.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
   type ApprovalsRead, type ChangelogEntry, type Row, type Snapshot, type StepType, type VerdictClass,
@@ -68,6 +68,11 @@ export interface ScanState {
   windowDays?: number | null;
   /** D7: changes on the population issue types left out because their request type is not a Change type. */
   excludedOtherType?: number;
+  /** D16 (r4 P0 7): classifies that threw during this scan (counted as they happen, across invocations). */
+  failed?: number;
+  /** D16: set when the scan finishes: changes of its population with no row read in this scan (readCheck), and up to 20 of their keys. */
+  unread?: number;
+  unreadKeys?: string[];
 }
 
 /** D12: one queue entry is about 165 B as JSON, so 2,000 of them in one value were about 330 KB, over the 240 KiB a
@@ -171,6 +176,8 @@ export interface Health {
     id: string; startedAt: string; finishedAt: string; total: number; counts: Counts; jql: string; truncated: boolean; maxIssues?: number; excludedOtherType?: number; requestTypeIds?: string[];
     /** D8 (P0 8): coverage facts; a period is complete when every change updated since its start was read. */
     readFrom?: string; windowDays?: number | null; issueTypeIds?: string[]; order?: 'updated-desc';
+    /** D16 (r4 P0 7): of `total` changes, how many had a row read in this scan, how many did not, and up to 20 of those keys. Absent on scans of older builds. */
+    rowsRead?: number; unread?: number; unreadKeys?: string[];
   };
   trigger?: TriggerHealth;
 }
@@ -190,6 +197,38 @@ export function countRows(rows: Pick<StoredRow, 'verdict'>[]): Counts {
     if (r.verdict === 'NO_APPROVAL_RECORD') c.noRecord += 1;
   }
   return c;
+}
+
+/** D16 (r4 P0 7, seat 13): a classify that failed was only logged, and nothing checked the stored rows against the scan:
+ *  a change with no row dropped out silently, and a row left from an earlier scan passed for a fresh one. A change is
+ *  "read" when its stored row was read at or after the start of the last finished scan (by that scan, by the trigger at
+ *  an approval, or by the re-read before a freeze). Everything else in the population is unread. */
+export interface ReadCheck { total: number; read: number; unread: string[] }
+export function readCheck(keys: string[], rows: Pick<StoredRow, 'key' | 'scannedAt'>[], scanStartedAt: string): ReadCheck {
+  const since = Date.parse(scanStartedAt);
+  const at = new Map(rows.map((r) => [r.key, Date.parse(r.scannedAt)]));
+  const unread = [...new Set(keys)].filter((k) => { const t = at.get(k); return t === undefined || !Number.isFinite(t) || !Number.isFinite(since) || t < since; }).sort(compareKeys);
+  const total = new Set(keys).size;
+  return { total, read: total - unread.length, unread };
+}
+const SHOWN = 5;
+/** The words for unread changes: after a scan, on the page, and when a freeze is refused. total = changes in the
+ *  population, n = how many are unread, keys = their keys (the first ones are enough), rows = the stored rows, to say
+ *  whether an unread change is missing from the list or shown with an older row. */
+export function unreadWords(u: { total: number; n: number; keys: string[] }, rows: Pick<StoredRow, 'key'>[] = []): { scan: string; page: string; freeze: string } {
+  const { total, n } = u;
+  const shown = u.keys.slice(0, SHOWN);
+  const names = `${shown.join(', ')}${n > shown.length ? ` and ${n - shown.length} more` : ''}`;
+  const have = new Set(rows.map((r) => r.key));
+  const old = u.keys.filter((k) => have.has(k)).length;
+  const where = old === 0 ? `${n === 1 ? 'It is' : 'They are'} not in the list or the counts below`
+    : old === u.keys.length ? `${n === 1 ? 'Its row is' : 'Their rows are'} shown as last read earlier`
+      : 'Some are not in the list or the counts below, and the others are shown as last read earlier';
+  return {
+    scan: `Scan finished: ${total - n} of ${total} changes read; ${n} could not be read (${names}). Press Scan now to read ${n === 1 ? 'it' : 'them'} again; the hourly re-check also retries.`,
+    page: `${n} of the ${total} changes in the population could not be read in the last scan (${names}). ${where}. A Jira admin can press Scan now (the hourly re-check also retries); a freeze is refused until every change is read.`,
+    freeze: `${n} change${n === 1 ? '' : 's'} could not be read; Scan now, then freeze. The last scan left no fresh row for ${n === 1 ? 'it' : 'them'} (${names}), so a freeze now would miss ${n === 1 ? 'it or keep its old row' : 'them or keep their old rows'}. Nothing was frozen.`,
+  };
 }
 
 export function countsLine(c: Counts): string {
@@ -362,7 +401,7 @@ export interface ScanProgress { scanId: string; phase: ScanState['phase']; done:
 function progressOf(s: ScanState, busy = false): ScanProgress {
   const total = queuedOf(s);
   const sentence = s.phase === 'failed' ? (s.failure ?? 'The scan could not read the population of changes.')
-    : s.phase === 'done' ? `Scan finished: ${total} changes classified.`
+    : s.phase === 'done' ? (s.unread ? unreadWords({ total, n: s.unread, keys: s.unreadKeys ?? [] }).scan : `Scan finished: ${total} changes classified.`)
     : s.phase === 'search' ? `Finding changes… ${total} so far.` : `Classifying… ${s.cursor} of ${total}.`;
   return { scanId: s.id, phase: s.phase, done: s.cursor, total, sentence, ...(busy ? { busy } : {}) };
 }
@@ -452,7 +491,9 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
     if (batch.length === 0) { s.phase = 'done'; break; }
     await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id).catch(() => {
-      deps.log('scan: classify failed', { key: e[0] });
+      // D16 (r4 P0 7): counted, not only logged. What the scan could not read is worked out again from the rows when it finishes.
+      s!.failed = (s!.failed ?? 0) + 1;
+      deps.log('scan: classify failed', { key: e[0], failed: s!.failed });
     })));
     s.cursor += batch.length;
     if (s.cursor >= queue.length) s.phase = 'done';
@@ -470,6 +511,11 @@ async function finish(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<vo
   const keys = queue.map((e) => e[0]);
   await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
   const rows = await loadRows(deps, keys);
+  // D16 (r4 P0 7): reconcile the rows with this scan's own list. A change whose classify failed has no row, or the row an
+  // earlier scan left; both are unread, said on the page and refused by the freeze.
+  const rc = readCheck(keys, rows, s.startedAt);
+  if (rc.unread.length) { s.unread = rc.unread.length; s.unreadKeys = rc.unread.slice(0, 20); deps.log('scan: finished with unread changes', { total: rc.total, read: rc.read, unread: rc.unread.length, thrown: s.failed ?? 0 }); }
+  else { delete s.unread; delete s.unreadKeys; }
   const health: Health = {
     build: APP_BUILD,
     mode: 'trigger snapshot + asApp re-read (scheduled hourly)',
@@ -477,6 +523,7 @@ async function finish(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<vo
       id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated,
       maxIssues: (await getConfig(deps)).maxIssues, excludedOtherType: s.excludedOtherType ?? 0, ...(s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}),
       ...(s.readFrom ? { readFrom: s.readFrom } : {}), windowDays: s.windowDays ?? null, issueTypeIds: s.issueTypeIds, order: 'updated-desc',
+      rowsRead: rc.read, unread: rc.unread.length, unreadKeys: rc.unread.slice(0, 20),
     },
   };
   await deps.store.set(K.health, health);

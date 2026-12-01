@@ -139,7 +139,7 @@ test('errors become sentences: 403, 429 retry, 5xx, changelog failure; no raw Ji
   j.faults.push({ match: `/request/${ghost.key}/approval`, status: 403, body: { errorMessage: 'RAW-JIRA-TEXT forbidden' } });
   let r = await classifyKey(d, ghost.key, DEFAULT_CONFIG);
   assert.equal(r.verdict, 'NOT_MEASURED');
-  assert.match(r.sentence, /can't read approvals/);
+  assert.match(r.sentence, /refused the app's read of this change's approvals record/); // D16: one refused read is said about that change, not the project
   j.faults.push({ match: `/request/${ghost.key}/approval`, status: 429 });
   r = await classifyKey(d, ghost.key, DEFAULT_CONFIG);
   assert.equal(r.verdict, 'GHOST', '429 retried once after Retry-After');

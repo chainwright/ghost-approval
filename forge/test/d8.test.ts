@@ -82,7 +82,7 @@ test('P0 7: an auditor recomputes a real export from the CSV alone: undated rows
   const fr: any = await freezePopulation(d, guest, {});
   assert.equal(fr.ok, true);
   const m = fr.freeze;
-  assert.equal(m.fpVersion, 'ghost-approval-freeze-v4', 'D9: 13 columns per row line; D13: new freezes are v4 (period_closed in the header)');
+  assert.equal(m.fpVersion, 'ghost-approval-freeze-v5', 'D9: 13 columns per row line; D13: v4 (period_closed in the header); D16: v5 (rows_read in the header)');
   assert.equal(m.headerLine, headerLine(fpHeaderOf(m)));
   const csv: any = await exportFreeze(d, guest, { id: m.id, format: 'csv' });
   assert.ok(/^ENGS-40,GHOST,''Quote Müller,/m.test(csv.content) && /^ENGS-41,GHOST,'=Formula,/m.test(csv.content));

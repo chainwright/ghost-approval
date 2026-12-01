@@ -165,7 +165,9 @@ test('P0 7: the freeze box says what the fingerprint covers, and the numbers it 
   assert.doesNotMatch(aud, /The scan time, display names, sentences and self-attested answers are not in the fingerprint/);
   // the header fields the sentence lists are the ones the method hashes; the scan time is not among them
   for (const f of ['period_from', 'period_to', 'jql', 'request_type_ids', 'count', 'truncated', 'complete', 'frozen_by_account_id', 'frozen_at']) assert.ok(FINGERPRINT_METHOD.includes(f), f);
-  assert.ok(!/scan/i.test(FINGERPRINT_METHOD.split('Then one line per row')[0] ?? ''), 'no scan time in the hashed header');
+  // D16: the v5 header names rows_read ("of the scanned population … the last finished scan"); it still holds no scan time or scan id
+  assert.ok(!/scan(ned)?[ _](time|at|id)|scan_/i.test(FINGERPRINT_METHOD.split('Then one line per row')[0] ?? ''), 'no scan time in the hashed header');
+  assert.ok(FINGERPRINT_METHOD.includes('rows_read') && FINGERPRINT_METHOD.includes('period_closed'));
 });
 
 test('P0 4: the skill names the measured production tool name and the two new verdicts', async () => {

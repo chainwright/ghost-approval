@@ -15,7 +15,7 @@ import { pageData, setViewers } from '../src/page.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from '../src/freeze.ts';
 import { classifyApproval } from '../src/mcp.ts';
 import {
-  CSV_COLUMNS, FP_COLUMNS, FP_V3, FP_V4, FP_VERSION, FINGERPRINT_METHOD, FINGERPRINT_METHOD_V3, RECOMPUTE_PY, WORKED_EXAMPLE, WORKED_EXAMPLE_V4, WORKED_EXAMPLE_TEXT,
+  CSV_COLUMNS, FP_COLUMNS, FP_V3, FP_V4, FP_V5, FP_VERSION, FINGERPRINT_METHOD, FINGERPRINT_METHOD_V3, RECOMPUTE_PY, WORKED_EXAMPLE, WORKED_EXAMPLE_V4, WORKED_EXAMPLE_TEXT,
   canonical, completenessWords, fingerprint, fingerprintOf, fpHeaderOf, headerLine, periodClosedAt, type FreezeMeta, type FrozenRow,
 } from '../src/period.ts';
 import { APP_BUILD, deployStamp } from '../src/ports.ts';
@@ -99,20 +99,21 @@ function recompute(csv: string): string {
   return createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
 }
 
-test('P0 6: a quarter frozen before its last day is "Complete as of <frozen_at>; period still open", in the file, the frozen view and the hashed v4 header', async () => {
+test('P0 6: a quarter frozen before its last day is "Complete as of <frozen_at>; period still open", in the file, the frozen view and the hashed header (v4; v5 since D16)', async () => {
   const d = await site();
   const now = d.now(); // the fake clock: 29 Nov 2026, inside Q4 2026
   assert.ok(now < Date.UTC(2027, 0, 1) && now > Date.UTC(2026, 9, 1));
   const fr: any = await freezePopulation(d, guest, { period: { quarter: '2026-Q4' } });
   assert.equal(fr.ok, true, fr.sentence);
   const m: FreezeMeta = fr.freeze;
-  assert.equal(FP_VERSION, FP_V4);
-  assert.deepEqual([m.fpVersion, m.complete, m.periodClosed], [FP_V4, true, false]);
-  // the header line: 11 values, period_closed after complete
+  // D16: new freezes are v5 (rows_read after period_closed); period_closed is where v4 put it. test/d16.test.ts covers v5 itself and a stored v4 freeze.
+  assert.equal(FP_VERSION, FP_V5);
+  assert.deepEqual([m.fpVersion, m.complete, m.periodClosed], [FP_V5, true, false]);
+  // the header line: 12 values, period_closed after complete
   const h = JSON.parse(m.headerLine!);
-  assert.equal(h.length, 11);
-  assert.deepEqual([h[0], h[1], h[2], h[7], h[8], h[9], h[10]], [FP_V4, '2026-10-01', '2026-12-31', 'true', 'false', AUDITOR, m.frozenAt]);
-  assert.match(FINGERPRINT_METHOD, /"ghost-approval-freeze-v4", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, frozen_by_account_id, frozen_at\]/);
+  assert.equal(h.length, 12);
+  assert.deepEqual([h[0], h[1], h[2], h[7], h[8], h[10], h[11]], [FP_V5, '2026-10-01', '2026-12-31', 'true', 'false', AUDITOR, m.frozenAt]);
+  assert.match(FINGERPRINT_METHOD, /"ghost-approval-freeze-v5", period_from, period_to, jql, request_type_ids, count, truncated, complete, period_closed, rows_read, frozen_by_account_id, frozen_at\]/);
   // flipping period_closed (or complete) in the header breaks the fingerprint
   const rows: FrozenRow[] = ((await getFreeze(d, guest, m.id)) as any).rows;
   assert.equal(fingerprintOf(m, rows), m.fingerprint);
@@ -174,7 +175,7 @@ test('P0 6: the v4 worked example recomputes; the v3 one is unchanged and still 
   assert.equal(WORKED_EXAMPLE.sha256, '01797f4b04c527b6eb3576bce24d64c984a204547e568331c97bec13b50644d8', 'the v3 example printed in files of builds 0.9.0-d9 to 0.12.0-d12');
   assert.notEqual(WORKED_EXAMPLE_V4.sha256, WORKED_EXAMPLE.sha256);
   assert.equal(JSON.parse(headerLine(WORKED_EXAMPLE.header)).length, 10, 'a v3 header line has no period_closed');
-  assert.ok(WORKED_EXAMPLE_TEXT().includes(WORKED_EXAMPLE_V4.sha256) && WORKED_EXAMPLE_TEXT(FP_V4).includes('"ghost-approval-freeze-v4"'));
+  assert.ok(WORKED_EXAMPLE_TEXT(FP_V4).includes(WORKED_EXAMPLE_V4.sha256) && WORKED_EXAMPLE_TEXT(FP_V4).includes('"ghost-approval-freeze-v4"'), 'D16: the v4 example is printed for v4 files; new files print the v5 one');
   assert.ok(WORKED_EXAMPLE_TEXT(FP_V3).includes(WORKED_EXAMPLE.sha256) && WORKED_EXAMPLE_TEXT(FP_V3).includes('"ghost-approval-freeze-v3"'));
   assert.equal(fingerprint(WORKED_EXAMPLE_V4.rows, { ...WORKED_EXAMPLE_V4.header, periodClosed: 'false' }) === WORKED_EXAMPLE_V4.sha256, false);
 });
