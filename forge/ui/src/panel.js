@@ -58,7 +58,7 @@ export async function panelApp(root) {
         ? ['Exception ', h('button', { class: 'linkbtn', onclick: () => openIssue(a.exceptionKey) }, a.exceptionKey), ' is open and linked for the change manager.']
         // D11: say why, and whose step it is. "Not open yet" alone left the person and the change manager guessing.
         : a.exceptionState === 'not_configured'
-          ? [h('b', null, 'No exception item was opened: '), 'this site has no exception project set in Ghost Approval. Your answer is on record. A Jira admin sets the project in Apps → Ghost Approval → Settings → “Exception project”; then press “Open the exception item” here.']
+          ? [h('b', null, 'No exception item was opened: '), 'no exception project was set in Ghost Approval when you answered. Your answer is on record. A Jira admin sets the project in Apps → Ghost Approval → Settings → “Exception project”. Once it is set, press “Open the exception item” here.']
           : 'No exception item is open yet: Jira did not take it. Press “Finish the write-back”.') : null,
       !a.complete ? h('div', { class: 'acts' }, h('button', { class: 'btn', disabled: busy, onclick: () => send(a.answer) }, busy ? 'Sending…' : a.exceptionState === 'not_configured' && a.commentWritten ? 'Open the exception item' : 'Finish the write-back')) : null);
   }
