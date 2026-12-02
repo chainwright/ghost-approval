@@ -108,6 +108,15 @@ function builtFrom() {
   }
 }
 var COMMIT = builtFrom();
+function builtScopes() {
+  try {
+    const s = require("./stamp.json");
+    return Array.isArray(s?.scopes) ? s.scopes.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+var CAN_REPORT = builtScopes().includes("report:personal-data");
 function forgeStamp() {
   try {
     const c = (0, import_api.getAppContext)();
@@ -122,7 +131,8 @@ var forgeDeps = {
   store: kvsStore,
   now: () => Date.now(),
   log: (msg, data) => console.log(`[ghost] ${msg}`, data === void 0 ? "" : JSON.stringify(data)),
-  sleep: (ms2) => new Promise((r) => setTimeout(r, ms2))
+  sleep: (ms2) => new Promise((r) => setTimeout(r, ms2)),
+  ...CAN_REPORT ? { reportPersonalData: (accounts) => import_api.privacy.reportPersonalData(accounts) } : {}
 };
 
 // src/keys.ts
@@ -147,6 +157,8 @@ var K = {
   schedule: "health:schedule",
   // scheduled-trigger runs (proof the hourly re-check fires)
   mcpLog: "health:mcp",
+  privacy: "health:privacy",
+  // D19: PrivacyState, the last personal-data report to Atlassian (privacy.ts)
   live: "health:live",
   // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: "cfg:catalog",
@@ -734,7 +746,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.18.0-d18";
+var APP_BUILD = "0.19.0-d19";
 var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
 function deployStamp(build, s) {
   const clean3 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
@@ -759,6 +771,7 @@ function namesFromRows(rows) {
 }
 var MISS_MS = 36e5;
 var CACHE_MAX = 500;
+var NAME_MS = 7 * 864e5;
 async function lookUp(deps, accountId) {
   const u = await deps.jira("GET", `/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`);
   if (u.status === 200 && u.body?.accountId === accountId && typeof u.body.displayName === "string" && u.body.displayName.trim()) return u.body.displayName.trim();
@@ -786,27 +799,38 @@ async function namesFor(deps, accountIds, maxLookups = 5, known) {
   if (!rest.length) return out;
   const cache = await deps.store.get(K.people) ?? { names: {} };
   const misses = cache.misses ?? {};
+  const at = cache.at ?? {};
   const now = deps.now();
   let asked = 0, dirty = false;
   for (const id of rest) {
-    if (cache.names[id]) {
-      out.set(id, cache.names[id]);
+    const cached = cache.names[id];
+    if (cached && at[id] !== void 0 && now - at[id] < NAME_MS) {
+      out.set(id, cached);
       continue;
     }
-    if (misses[id] !== void 0 && now - misses[id] < MISS_MS) continue;
-    if (asked >= maxLookups) continue;
+    if (!cached && misses[id] !== void 0 && now - misses[id] < MISS_MS) continue;
+    if (asked >= maxLookups) {
+      if (cached) out.set(id, cached);
+      continue;
+    }
     asked += 1;
     dirty = true;
     const name = await lookUp(deps, id).catch(() => "");
     if (name) {
       cache.names[id] = name;
+      at[id] = now;
       delete misses[id];
       out.set(id, name);
-    } else misses[id] = now;
+    } else {
+      delete cache.names[id];
+      delete at[id];
+      misses[id] = now;
+    }
   }
   if (dirty) {
-    const live = Object.fromEntries(Object.entries(misses).filter(([, at]) => now - at < MISS_MS).slice(-CACHE_MAX));
-    await deps.store.set(K.people, { names: Object.fromEntries(Object.entries(cache.names).slice(-CACHE_MAX)), ...Object.keys(live).length ? { misses: live } : {} });
+    const live = Object.fromEntries(Object.entries(misses).filter(([, t]) => now - t < MISS_MS).slice(-CACHE_MAX));
+    const names = Object.fromEntries(Object.entries(cache.names).slice(-CACHE_MAX));
+    await deps.store.set(K.people, { names, at: Object.fromEntries(Object.entries(at).filter(([id]) => id in names)), ...Object.keys(live).length ? { misses: live } : {} });
   }
   return out;
 }
@@ -2518,6 +2542,164 @@ async function dispositionsFor(deps, rows) {
   return m;
 }
 
+// src/privacy.ts
+var REPORT_CYCLE_MS = 7 * 864e5;
+var OFF = "Personal data reporting is off: this install does not have the scope report:personal-data, so the account ids the app stores are not reported to Atlassian.";
+async function storedAccounts(deps) {
+  const at = /* @__PURE__ */ new Map();
+  const nowIso = new Date(deps.now()).toISOString();
+  const add = (id, when) => {
+    if (typeof id !== "string" || !ACCOUNT_ID.test(id)) return;
+    const t = Date.parse(when ?? nowIso);
+    const ms2 = Number.isFinite(t) ? t : deps.now();
+    if (!at.has(id) || at.get(id) < ms2) at.set(id, ms2);
+  };
+  for (const { value: r } of await deps.store.list(K.rowPrefix)) {
+    if (!r) continue;
+    add(r.credited?.accountId, r.scannedAt);
+    for (const s of r.approvers ?? []) for (const v of s.votes) add(v.accountId, r.scannedAt);
+  }
+  for (const { value: d } of await deps.store.list(K.dispPrefix)) {
+    if (!d) continue;
+    add(d.by?.accountId, d.at);
+    for (const h of d.history ?? []) add(h.by?.accountId, h.at);
+  }
+  for (const { key, value: a } of await deps.store.list(K.answerPrefix)) if (a && !key.startsWith("ans-lock:")) add(a.by?.accountId, a.updatedAt ?? a.at);
+  for (const { value: s } of await deps.store.list("snap:")) {
+    for (const sn of Object.values(s?.snaps ?? {})) {
+      add(sn.actor?.accountId, sn.storedAt);
+      for (const st of sn.steps ?? []) for (const ap of st.approvers ?? []) add(ap.approver?.accountId, sn.storedAt);
+    }
+  }
+  for (const k of [K.viewers, K.managers]) for (const id of (await deps.store.get(k))?.accountIds ?? []) add(id);
+  for (const id of Object.keys((await deps.store.get(K.people))?.names ?? {})) add(id);
+  const rules = await deps.store.get(K.rules);
+  if (rules) {
+    add(rules.loadedBy, rules.loadedAt);
+    for (const r of rules.rules ?? []) {
+      add(r.owner, rules.loadedAt);
+      add(r.actor, rules.loadedAt);
+    }
+  }
+  for (const fz of (await deps.store.get(K.freezeIndex))?.freezes ?? []) {
+    add(fz.frozenBy, fz.frozenAt);
+    for (const row of await loadFrozenRows(deps, fz)) {
+      add(row.creditedAccountId, fz.frozenAt);
+      add(row.dispositionByAccountId, fz.frozenAt);
+      for (const m of String(row.approverDecisions ?? "").matchAll(/([A-Za-z0-9:_-]+)=(?:approved|declined|pending)/g)) add(m[1], fz.frozenAt);
+    }
+  }
+  return [...at.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([accountId, ms2]) => ({ accountId, updatedAt: new Date(ms2).toISOString() }));
+}
+async function eraseNames(deps, ids) {
+  if (!ids.size) return 0;
+  const people = await deps.store.get(K.people);
+  if (people && Object.keys(people.names ?? {}).some((id) => ids.has(id))) {
+    await deps.store.set(K.people, { ...people, names: Object.fromEntries(Object.entries(people.names).filter(([id]) => !ids.has(id))) });
+  }
+  for (const { key, value: d } of await deps.store.list(K.dispPrefix)) {
+    if (!d) continue;
+    let hit = false;
+    const blank = (e) => e.by && ids.has(e.by.accountId) && e.by.displayName ? (hit = true, { ...e, by: { ...e.by, displayName: "" } }) : e;
+    const next = { ...blank(d), history: (d.history ?? []).map(blank) };
+    if (hit) await deps.store.set(key, next);
+  }
+  for (const { key, value: a } of await deps.store.list(K.answerPrefix)) {
+    if (a && !key.startsWith("ans-lock:") && a.by && ids.has(a.by.accountId) && a.by.displayName) await deps.store.set(key, { ...a, by: { accountId: a.by.accountId } });
+  }
+  const rules = await deps.store.get(K.rules);
+  if (rules && (rules.loadedByName && ids.has(rules.loadedBy) || Object.keys(rules.names ?? {}).some((id) => ids.has(id)))) {
+    await deps.store.set(K.rules, { ...rules, loadedByName: ids.has(rules.loadedBy) ? "" : rules.loadedByName, names: Object.fromEntries(Object.entries(rules.names ?? {}).filter(([id]) => !ids.has(id))) });
+  }
+  for (const { key, value: r } of await deps.store.list(K.rowPrefix)) {
+    if (!r) continue;
+    const named = r.credited && ids.has(r.credited.accountId) && !!r.credited.displayName || (r.approvers ?? []).some((s) => s.votes.some((v) => ids.has(v.accountId) && !!v.displayName));
+    if (named) await deps.store.del(key);
+  }
+  let frozenRows = 0;
+  const index = await deps.store.get(K.freezeIndex);
+  if (index?.freezes?.length) {
+    let dirty = false;
+    const freezes = [];
+    for (const fz of index.freezes) {
+      for (let i = 0; i < fz.chunks; i++) {
+        const chunk = await deps.store.get(K.freezeChunk(fz.id, i)) ?? [];
+        let touched = false;
+        const next = chunk.map((row) => {
+          if (row.creditedAccountId && ids.has(row.creditedAccountId)) frozenRows += 1;
+          if (row.dispositionBy && row.dispositionByAccountId && ids.has(row.dispositionByAccountId)) {
+            touched = true;
+            return { ...row, dispositionBy: "" };
+          }
+          return row;
+        });
+        if (touched) await deps.store.set(K.freezeChunk(fz.id, i), next);
+      }
+      if (fz.frozenByName && ids.has(fz.frozenBy)) {
+        dirty = true;
+        freezes.push({ ...fz, frozenByName: "" });
+      } else freezes.push(fz);
+    }
+    if (dirty) await deps.store.set(K.freezeIndex, { ...index, freezes });
+  }
+  return frozenRows;
+}
+function privacyWords(s) {
+  if (!s) return "Personal data reporting: not run yet (it runs with the hourly re-check, once every 7 days).";
+  return s.outcome === "off" ? `Not reported. ${s.sentence}` : s.sentence;
+}
+async function reportCycle(deps) {
+  const at = new Date(deps.now()).toISOString();
+  const prev = await deps.store.get(K.privacy).catch(() => void 0);
+  const keep = async (s) => {
+    await deps.store.set(K.privacy, s).catch(() => void 0);
+    return s;
+  };
+  if (!deps.reportPersonalData) return prev?.outcome === "off" ? prev : keep({ outcome: "off", at, ...prev?.lastReportAt ? { lastReportAt: prev.lastReportAt } : {}, sentence: OFF });
+  if (prev?.outcome === "reported" && prev.lastReportAt && deps.now() - Date.parse(prev.lastReportAt) < REPORT_CYCLE_MS) return prev;
+  let accounts = [];
+  let updates;
+  try {
+    accounts = await storedAccounts(deps);
+    updates = accounts.length ? await deps.reportPersonalData(accounts) : [];
+  } catch (e) {
+    const status = Number(e?.status);
+    deps.log("privacy: report failed", { accounts: accounts.length, ...Number.isFinite(status) ? { status } : {} });
+    return keep({
+      outcome: "failed",
+      at,
+      ...prev?.lastReportAt ? { lastReportAt: prev.lastReportAt } : {},
+      ...Number.isFinite(status) ? { status } : {},
+      sentence: `Personal data reporting failed${Number.isFinite(status) ? ` (Atlassian answered ${status})` : ""}: nothing was reported and nothing was erased. The next hourly re-check tries again.`
+    });
+  }
+  const sent = new Set(accounts.map((a) => a.accountId));
+  const hit = (Array.isArray(updates) ? updates : []).filter((u) => u && sent.has(u.accountId) && (u.status === "closed" || u.status === "updated"));
+  const closed = new Set(hit.filter((u) => u.status === "closed").map((u) => u.accountId));
+  const updated = new Set(hit.filter((u) => u.status === "updated").map((u) => u.accountId));
+  let frozenRows = 0;
+  try {
+    frozenRows = await eraseNames(deps, /* @__PURE__ */ new Set([...closed, ...updated]));
+  } catch {
+    deps.log("privacy: erase failed", { closed: closed.size, updated: updated.size });
+    return keep({ outcome: "failed", at, ...prev?.lastReportAt ? { lastReportAt: prev.lastReportAt } : {}, sentence: "Personal data reporting: Atlassian named accounts to erase, and the app could not finish erasing them. The next hourly re-check tries again." });
+  }
+  const n = closed.size + updated.size;
+  const erased = n ? ` Atlassian said ${closed.size} closed and ${updated.size} updated: the names the app held for ${n === 1 ? "that account" : "those accounts"} were erased and the rows are read again from Jira.` : " None was closed or updated, so nothing was erased.";
+  const frozen = frozenRows ? ` ${frozenRows} row${frozenRows === 1 ? "" : "s"} of frozen populations still ${frozenRows === 1 ? "names" : "name"} such an account: a frozen population is never rewritten.` : "";
+  deps.log("privacy: reported", { accounts: accounts.length, closed: closed.size, updated: updated.size, frozenRows });
+  return keep({
+    outcome: "reported",
+    at,
+    lastReportAt: at,
+    reported: accounts.length,
+    closed: closed.size,
+    updated: updated.size,
+    ...frozenRows ? { frozenRows } : {},
+    sentence: `Reported ${accounts.length} account id${accounts.length === 1 ? "" : "s"} to Atlassian on ${at.slice(0, 16).replace("T", " ")} UTC (once every 7 days).${erased}${frozen}`
+  });
+}
+
 // src/page.ts
 async function getViewers(deps) {
   return (await deps.store.get(K.viewers))?.accountIds ?? [];
@@ -2620,6 +2802,8 @@ async function pageData(deps, v, payload) {
     scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: await deps.store.get(K.live) ?? null,
+    // D19: what the last personal-data report to Atlassian did (admins only; no name or id in the line).
+    privacy: acc.admin ? privacyWords(await deps.store.get(K.privacy)) : null,
     mcpCalls: acc.admin ? (await deps.store.get(K.mcpLog))?.calls ?? [] : [],
     config: { periodDays: cfg.periodDays },
     period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,
@@ -3078,6 +3262,7 @@ async function onSchedule() {
     h.firstRunAt = h.firstRunAt ?? start;
     h.recent = [start, ...h.recent ?? []].slice(0, 24);
     await forgeDeps.store.set(K.schedule, h);
+    await reportCycle(forgeDeps).catch(() => void 0);
     const p = await runScan(forgeDeps, { budgetMs: 8e5, force: false });
     h.lastEndAt = new Date(forgeDeps.now()).toISOString();
     h.last = { phase: p.phase, done: p.done, total: p.total };

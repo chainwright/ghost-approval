@@ -226,7 +226,8 @@ for (const f of files(src)) {
     if (re.test(tt)) bad(`${name}: ${why} (D13, r4 P0 4)`);
   }
 }
-if (!/approval while your own vote is still pending/.test(card) || !/7 min 19 s from “Create space” to the ghost on this page/.test(card) || !/clicks sent by a script/.test(card)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give the measured time of the Free path with how it was measured (7 min 19 s, one run, clicks sent by a script) (D17, r5 P0 6)');
+if (!/approval while your own vote is still pending/.test(card) || !/14 min 29 s from the install link to the ghost on this page/.test(card) || !/clicks were sent by a script/.test(card) || /7 min 19 s|the one time we timed it|opened the boards 8 s after/.test(lst)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give ONE measured setup time and say what it spans and how it was measured (14 min 29 s, the install link to the ghost, one walk, clicks sent by a script); the D17 numbers are gone (D19, r6 P0 7)');
+if (/no rescan|without a new scan|no new scan/i.test(lst) || !/export the flows first/.test(card) || !/put Reporter and Assignee back/.test(card) || !/'Show the steps'/.test(lst)) bad('list.js: never "no rescan" (the trigger does scan; say no "Scan now"); the card says to export the flows before deleting and to put the exclusion back; the link reads "Show the steps" (D19)');
 if (!/the credited person’s display name and account id/.test(aud) || !/approvers’ display names, the name of who set a disposition or froze the population/.test(aud)) bad('audit.js: the freeze box must say the credited display name IS in the fingerprint and which names are not (D13, r4 P0 4)');
 // P0 6: "complete" is as of the freeze; an open period is said to be open, on the list and in the frozen view.
 if (!/complete as of the freeze; \$\{L\.periodClosed \? 'period closed' : L\.period \? 'period still open'/.test(aud) || !/r\.completeness/.test(fzv) || !/'Period closed at the freeze'/.test(fzv) || /\? 'complete' : 'incomplete'/.test(aud)) bad('audit.js: the freeze box and the frozen view must say "complete as of the freeze" with whether the period is still open; no bare "complete" (D13, r4 P0 6)');
@@ -354,6 +355,27 @@ if (/approved: all\.filter\(\(r\) => \(r\.verdict === 'PERSON' \|\| r\.verdict =
   if (!/d\.unread \? h\('div', \{ class: 'msg warn', role: 'status', id: 'unread' \}/.test(aud)) bad('audit.js: changes the last scan could not read must be said on the list (D16, P0 7)');
   if (!/rows read as “N of M”/.test(aud) || !/it refuses while one could not be read/.test(aud) || !/fact\('Rows read'/.test(aud)) bad('audit.js: the freeze box and the frozen view must name the read check (rows read)');
   if (!/ghost-approval-freeze-v5/.test(mock) || /ghost-approval-freeze-v4/.test(mock)) bad('mock.js: fixture freezes are v5, like the app\'s');
+}
+// D19 (r6 P0 3): people by display name and avatar; a raw account id is never the proof of "who" on the page. Ids stay
+// in the file, and behind "Show account ids" / the "Account ids and record ids" disclosure.
+{
+  const v = await import(new URL('../src/verdict.js', import.meta.url));
+  if (v.who('Dana Ortiz', '712020:x') !== 'Dana Ortiz' || /account id|712020/.test(v.who('', '712020:x'))) bad('verdict.js who(): a name, or words for "no name", never an id');
+  if (v.plainPeople('Sam K. (account id 712020:5c1d77b2-0000) · runs as account id 712020:9b2e44a0 (no display name on record): the account Jira credits') !== `Sam K. · runs as ${v.NO_NAME}: the account Jira credits`) bad('verdict.js plainPeople(): server sentences lose their ids on the page');
+  if (v.initials('Dana Ortiz') !== 'DO' || v.initials('Roman P.') !== 'RP' || v.initials('') !== '?' || v.initials('Automation for Jira (app)') !== 'AJ') bad('verdict.js initials()');
+  if (/account id \$\{|'account id ' \+|· account id '/.test(det + lst + readFileSync(new URL('verdict.js', src), 'utf8') + readFileSync(new URL('panel.js', src), 'utf8'))) bad('a row prints an account id beside or instead of a name again (D19)');
+  if (!/'Recorded by ', person\(x\.by\)/.test(det) || !/fact\('Disposition recorded by'/.test(det)) bad('detail.js: the decider is shown by name and avatar; the id sits in the "Account ids and record ids" disclosure');
+  if (!/fact\('Frozen by', \[person\(m\.frozenByName\)/.test(fzv) || !/idsToggle\(\)/.test(fzv) || (fzv.match(/class: 'idl[^']* acct'/g) || []).length < 3) bad('audit.js: the frozen view names people; account ids show only on "Show account ids"');
+  const css = readFileSync(new URL('style.css', src), 'utf8');
+  if (!/\.acct\{display:none\}/.test(css) || !/\.showids \.acct\{display:block\}/.test(css)) bad('style.css: account ids are hidden until asked for');
+  const rb2 = readFileSync(new URL('rulebox.js', src), 'utf8'), set2 = readFileSync(new URL('settings.js', src), 'utf8');
+  if (!/plainPeople\(c\.owner\)/.test(rb2) || !/plainPeople\(c\.actor\)/.test(rb2) || !/plainPeople\(rules\.loadedBy\)/.test(set2)) bad('rule owners and actors are shown by name on the page (ids stay in the file)');
+  if (/avatarUrls|\.png|gravatar/.test(readFileSync(new URL('verdict.js', src), 'utf8'))) bad('the avatar is drawn from the name; no picture is fetched');
+}
+// D19: a failed scan's sentence must not outlive the failed scan (first run: the ghost landed under "No service space…").
+{
+  const mj = readFileSync(new URL('main.js', src), 'utf8');
+  if (!/st\.note = p\.sentence; st\.noteScan = true;/.test(mj) || !/dropScanNote\(st, d\); await loadCard\(\)/.test(mj) || !/d\.scan\.phase !== 'failed'\) \{ st\.note = ''; st\.noteScan = false; \}/.test(mj)) bad('main.js: the note of a failed scan must be dropped once the stored scan is no longer failed (D19)');
 }
 console.log(`fonts ${(woff / 1024).toFixed(1)} KB · ${fail ? fail + ' failure(s)' : 'check: all green'}`);
 process.exit(fail ? 1 : 0);

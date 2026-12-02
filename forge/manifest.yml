@@ -11,6 +11,9 @@
 #   write:jira-work           "Was this you?" loop only (D4): the internal comment that writes the credited person's answer
 #                             back to the change, the exception work item opened on "No", and the "Relates" link between
 #                             them. All asApp, all triggered by that person's click; the scan and the page never write.
+# Not requested: report:personal-data (D19). Atlassian's personal data reporting API needs it. The code is in
+# src/privacy.ts and runs with the hourly re-check, but only on a deploy whose scope list below has that line
+# (scripts/stamp.mjs copies the list into the bundle). Adding it is a major version: every install must consent again.
 # Not requested: write:servicedesk-request (the internal comment goes through the Jira comment API with
 # sd.public.comment internal=true).
 modules:

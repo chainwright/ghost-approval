@@ -3,6 +3,7 @@
 // to do. The heading always says "candidates, not proof": Jira's History does not name the rule, and apps cannot read
 // Automation's audit log, which does.
 import { h } from './dom.js';
+import { plainPeople } from './verdict.js';
 
 export const utc = (iso) => (iso ? `${String(iso).slice(0, 16).replace('T', ' ')} UTC` : 'not in the file');
 const STATE = { ENABLED: 'enabled in the file', DISABLED: 'disabled in the file', UNKNOWN: 'state not in the file' };
@@ -12,8 +13,8 @@ function candidate(c) {
   return h('li', { class: 'rcand' },
     h('p', { class: 'rname' }, h('b', null, c.name), ' ', h('span', { class: 'rstate' + (c.state === 'ENABLED' ? '' : ' off') }, STATE[c.state] || STATE.UNKNOWN)),
     h('dl', { class: 'facts rfacts' },
-      fact('Rule owner', c.owner),
-      fact('Actor setting', c.actor),
+      fact('Rule owner', plainPeople(c.owner)),
+      fact('Actor setting', plainPeople(c.actor)),
       fact('Last edited', [utc(c.lastEdited), c.editedAfter === true ? h('b', { class: 'rwarn' }, ' · edited after this approval, so the file may not show the rule as it ran') : null]),
       fact('Scope · action', `${c.scope} · ${c.actions}`)));
 }

@@ -5,7 +5,7 @@
 // always shows the final frame. Non-ghost rows get the calm card (direction 1), NOT MEASURED its own card.
 import { h, timeLocal, dateTimeLocal, copyText } from './dom.js';
 import { flap, fit, spin, still, later, cancelAll, seenOnce } from './flap.js';
-import { meta, isGhost, tag, answerLine, headline, voteKind, EXCEPTIONS, DISPOSITION_OPTIONS, who } from './verdict.js';
+import { meta, isGhost, tag, answerLine, headline, voteKind, EXCEPTIONS, DISPOSITION_OPTIONS, person } from './verdict.js';
 import { openIssue } from './api.js';
 import { ruleBox } from './rulebox.js';
 
@@ -114,11 +114,13 @@ function askText(row) {
 
 /** D9 (P0 10): what an auditor needs to re-perform the row from Jira: ids, not display names. */
 function identity(row) {
-  if (!row.creditedAccountId && !row.transitionId && !row.stepId && !row.approverDecisions) return null;
+  if (!row.creditedAccountId && !row.transitionId && !row.stepId && !row.approverDecisions && !(row.disposition && row.disposition.byAccountId)) return null;
   const fact = (k, v) => (v ? h('div', { class: 'fact' }, h('dt', null, k), h('dd', null, v)) : null);
   return h('details', { class: 'fold idn' }, h('summary', null, 'Account ids and record ids (to re-perform this row from Jira)'),
     h('dl', { class: 'facts' },
       fact('Jira credits', row.creditedAccountId ? h('span', null, `${row.credited} · `, h('code', { class: 'mono' }, row.creditedAccountId)) : ''),
+      // D19: the decider's account id sits here, not beside the name on the row.
+      fact('Disposition recorded by', row.disposition && row.disposition.byAccountId ? h('span', null, `${row.disposition.by || 'no display name on record'} · `, h('code', { class: 'mono' }, row.disposition.byAccountId)) : ''),
       fact('History entry id', row.transitionId ? h('code', { class: 'mono' }, row.transitionId) : ''),
       fact('Approval step id', row.stepId ? h('code', { class: 'mono' }, row.stepId) : ''),
       fact('Every approver, by name', row.approverNames || ''),
@@ -132,7 +134,7 @@ function dispositionBox(row, st, act) {
   if (!EXCEPTIONS.includes(row.verdict)) return null;
   const x = row.disposition;
   const answered = row.answer && row.answer.status !== 'disputed';
-  const cur = x ? h('p', { class: 'dcur' }, h('b', null, x.label), ` · “${x.reason}”`, h('br'), `Recorded by ${who(x.by, x.byAccountId)}${x.byIsCredited ? ', who is also the person Jira credits on this change' : ''} · ${dateTimeLocal(x.at)}${x.changes ? ` · changed ${x.changes === 1 ? 'once' : x.changes + ' times'} before` : ''}`)
+  const cur = x ? h('p', { class: 'dcur' }, h('b', null, x.label), ` · “${x.reason}”`, h('br'), 'Recorded by ', person(x.by), `${x.byIsCredited ? ', who is also the person Jira credits on this change' : ''} · ${dateTimeLocal(x.at)}${x.changes ? ` · changed ${x.changes === 1 ? 'once' : x.changes + ' times'} before` : ''}`)
     : h('p', { class: 'dcur' }, h('b', null, 'No disposition yet. '), answered ? 'The credited person has answered; that is their own statement, not approval evidence. The change manager now decides what this row is.' : 'The change manager decides what this row is: an exception, a documented control, or a standard change.');
   let form = null;
   // D16 (r4 P0 8): the person Jira credits on this row is told a second person records it, and gets no form.

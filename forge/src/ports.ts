@@ -28,9 +28,13 @@ export interface Deps {
   sleep: (ms: number) => Promise<void>;
   /** D13: which deploy is answering (commit of the code, Forge environment, Forge app version). Absent in tests. */
   stamp?: () => Partial<DeployStamp>;
+  /** D19: Atlassian's personal data reporting API (POST /app/report-accounts through @forge/api). Present only on a
+   *  deploy whose manifest asks for the scope report:personal-data; absent in most tests. May throw (a refused call). */
+  reportPersonalData?: (accounts: { accountId: string; updatedAt: string }[]) => Promise<PersonalDataUpdate[]>;
 }
+export interface PersonalDataUpdate { accountId: string; status: 'closed' | 'updated' }
 
-export const APP_BUILD = '0.18.0-d18';
+export const APP_BUILD = '0.19.0-d19';
 
 /** D13 (r4 tie-break: one build name covered two production deploys, 2.12.0 and 2.13.0, with different first-run code).
  *  The footer names the build, the short commit the deploy was built from, and the Forge environment with its app

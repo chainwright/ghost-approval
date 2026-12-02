@@ -1,7 +1,7 @@
 // A: the global page. Split-flap count headline, then the calm list (direction 1), filters by verdict.
 import { h, timeLocal, plural } from './dom.js';
 import { flap, flipOnce } from './flap.js';
-import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, EXCEPTION_WORDS, GHOSTS_FILTER, meta, isGhost, tag, answerLine, voteLabel, dispositionLine } from './verdict.js';
+import { ORDER, EXCEPTIONS, OPEN_QUESTIONS, EXCEPTION_WORDS, GHOSTS_FILTER, meta, isGhost, tag, answerLine, voteLabel, dispositionLine, avatar } from './verdict.js';
 import { matchBoard } from './detail.js';
 import { openIssue } from './api.js';
 import { banner } from './states.js';
@@ -115,8 +115,8 @@ export function reproduceCard(d, act) {
   // only when the scan found nothing to show (then it is the lead), or before the first scan.
   if (act.reproOpen === false) {
     return h('section', { class: 'repro shut', 'aria-labelledby': 'reproh' },
-      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test request. On a new Free site the whole path, from “Create space” to the ghost on this page, took 7 min 19 s the one time we timed it. ',
-        h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the 3 steps')));
+      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test request. On a brand-new Free site our one timed walk took 14 min 29 s from the install link to the ghost on this page. ',
+        h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the steps')));
   }
   const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
   const scanned = !!(d.health && d.health.lastScan);
@@ -127,10 +127,14 @@ export function reproduceCard(d, act) {
   return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
     h('div', { class: 'over' }, 'No ghost on this site yet'),
     // D13 (r4 P0 4): the heading promises no time and says what the records say: the vote is still pending.
-    // D17 (r5 P0 6): the times are those of the 2026-12-02 Free-site run (7 min 19 s, script-driven, UI only) and of the
-    // 2026-12-01 film run on the same site (approval 1.60 s by Jira's record, page +7.53 s). "About 5 min" is gone.
+    // D17 (r5 P0 6): measured times only; the rounded guesses of the first site are gone.
+    // D19 (r6 P0 7, P0 4): ONE setup number, and it says what it spans: the walk of 2026-12-02 on a brand-new Free site,
+    // production 3.0.0, from the install link to the ghost on this page (d19/SITE4_WALK.md: 869 s; rule on at 701 s;
+    // approval +3.36 s by our poll; boards +13.49 s; no "Scan again", no "Scan now"). The page times are the six runs of
+    // 1–2 Dec 2026: 7.53, 7.98, 8.96, 9.65, 10.3 and 13.49 s. The D17 time (a second space on a site that already had
+    // the app and a scan) is no longer quoted here.
     h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval while your own vote is still pending'),
-    h('p', { class: 'cand' }, h('b', null, 'How long: '), 'on a new Free site, 7 min 19 s from “Create space” to the ghost on this page, with the app already installed. That is one run (2 Dec 2026) with the clicks sent by a script, so allow more by hand. Jira decided the approval within 2.5 s of the comment and this page opened the boards 8 s after it.'),
+    h('p', { class: 'cand' }, h('b', null, 'How long: '), '14 min 29 s from the install link to the ghost on this page, on a brand-new Free site with nothing set up. That is one walk (2 Dec 2026): the clicks were sent by a script, with stops to read each screen, so allow about that by hand. Jira decided the approval within 4 s of the comment, and this page opened the boards 7.5 to 13.5 s after it (six runs, 1–2 Dec 2026) with no “Scan now”.'),
     mb ? h('div', { class: 'rboard' },
       h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
         h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
@@ -149,7 +153,7 @@ export function reproduceCard(d, act) {
           : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
       h('li', null, h('b', null, 'Add a rule: '), 'Space settings → Automation → Create flow → Create from scratch. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. Then ⋯ (top right) → Settings → ', h('b', { class: 'hl' }, 'Actor: you'), '. If you are not offered, pick ', h('i', null, 'User who triggered the event'), ' (then the comment in step 3 must be your own), not Automation for Jira. ', h('b', null, 'Save and enable.')),
       h('li', null, h('b', null, 'Comment on that change, then come back to this tab. '), 'The rule approves it under your name. Within seconds, without waiting for the hourly re-check, this page opens the two boards for that change, with your name on them.')),
-    h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, a Jira admin presses Scan now first, so the freeze holds this change as Jira has it now. Delete the flow when you are done (Automation → the flow’s ⋯ → Delete flow).'),
+    h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, a Jira admin presses Scan now first, so the freeze holds this change as Jira has it now. When you are done: export the flows first if you want “Which rule?” to name yours (Space settings → Automation → Global administration → More actions → Export flows, then load the file in Settings here), delete the flow (Automation → the flow’s ⋯ → Delete flow), and on a site you keep, put Reporter and Assignee back under “Exclude approvers from:” (the same workflow dialog as in the Free-plan steps).'),
     scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',
       site.approved.map((a, i) => [i ? ' · ' : '', h('button', { class: 'linkbtn', onclick: () => act.open(a.key) }, a.key), ` ${a.credited}, ${day(a.completedAt)}`])) : null,
     scanned && !site.approved.length ? h('p', { class: 'cand' }, site.total ? `None of the ${site.total} changes scanned on this site has an approval a person made by hand, so there is no approved change to show the boards on yet.` : 'The scan found no change on this site yet.') : null,
@@ -189,7 +193,8 @@ function row(r, open) {
     onclick: go, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } } },
   h('span', { class: 'k' }, r.key),
   h('span', { class: 'rt' }, r.requestType),
-  h('span', { class: 'cr' }, h('span', { class: 'pill' + (noPerson ? ' dash' : '') }, noPerson ? 'nobody' : r.credited)),
+  // D19: a person Jira credits gets an initials avatar beside the name (an app account does not).
+  h('span', { class: 'cr' }, h('span', { class: 'pill' + (noPerson ? ' dash' : '') }, noPerson || / \(app\)$/.test(r.credited) ? null : avatar(r.credited), noPerson ? 'nobody' : r.credited)),
   h('span', { class: 'seam', 'aria-hidden': 'true' }, g ? h('span', { class: 'ne' }, '≠') : h('span', { class: 'eq' + (m.seam === '=' ? '' : ' n') }, m.seam)),
   h('span', { class: 'rc' }, r.recordedVote === '—'
     ? h('span', { class: 'pill dash' }, gap ? 'no record' : '—')
@@ -325,6 +330,7 @@ function about(d, act) {
       h('span', null, 'How it reads: a copy of both records at the approval moment, plus an hourly re-read as the app'),
       h('span', null, `Jira update events seen ${t.events} · approval-time copies kept ${t.snapshots}`),
       h('span', null, s ? `Hourly re-check: ${plural(s.runs, 'run')} · last ${timeLocal(s.lastStartAt)}` : 'Hourly re-check: not run yet'),
+      d.privacy ? h('span', null, d.privacy) : null,
       d.mcpCalls && d.mcpCalls.length ? h('span', null, `Rovo tool calls: ${d.mcpCalls.slice(0, 3).map((x) => `${timeLocal(x.at)} ${x.key} ${said(x.outcome)}`).join(' · ')}`) : null) : null,
     d.admin ? h('div', { class: 'acts' }, h('button', { class: 'btn', onclick: () => act.scan(true), disabled: !!act.busy }, 'Scan now')) : null);
 }

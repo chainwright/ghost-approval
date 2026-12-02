@@ -15,6 +15,7 @@ import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, an
 import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
 import { canDispose, dispositionsFor, getManagers, isOwnChange, missingNames, needsDisposition, SELF_DISPOSITION, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
+import { privacyWords, type PrivacyState } from './privacy.ts';
 import { candidatesFor, ensureProjects, getRulesState, hasRuleQuestion, questionOf, type RuleFinding, type RulesState } from './rules.ts';
 export { ACCOUNT_ID };
 
@@ -140,6 +141,8 @@ export async function pageData(deps: Deps, v: Viewer, payload?: { period?: unkno
     scan: state ? { phase: state.phase, done: state.cursor, total: queuedOf(state), failure: state.failure ?? null, setup: setupOf(state) } : null,
     schedule,
     live: (await deps.store.get<LivePulse>(K.live)) ?? null,
+    // D19: what the last personal-data report to Atlassian did (admins only; no name or id in the line).
+    privacy: acc.admin ? privacyWords(await deps.store.get<PrivacyState>(K.privacy)) : null,
     mcpCalls: acc.admin ? ((await deps.store.get<{ calls: unknown[] }>(K.mcpLog))?.calls ?? []) : [],
     config: { periodDays: cfg.periodDays },
     period: period ? { from: period.from, to: period.to, label: period.label, basis: PERIOD_BASIS_WORDS, scanned: scanned.length, undated: fp.undated, byCreated: fp.byCreated } : null,

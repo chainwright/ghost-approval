@@ -1,5 +1,5 @@
 // Real implementations of the ports: Jira asApp via @forge/api, storage via @forge/kvs. Nothing else in src imports Forge.
-import { asApp, asUser, assumeTrustedRoute, getAppContext } from '@forge/api';
+import { asApp, asUser, assumeTrustedRoute, getAppContext, privacy } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import type { Deps, HttpResult, JiraCall, Store } from './ports.ts';
 
@@ -63,6 +63,13 @@ function builtFrom(): string | undefined {
   try { const s = require('./stamp.json'); return typeof s?.commit === 'string' ? s.commit : undefined; } catch { return undefined; }
 }
 const COMMIT = builtFrom();
+// D19: the scopes of the manifest this deploy was made from (scripts/stamp.mjs copies them into stamp.json). Atlassian's
+// personal data reporting needs the scope report:personal-data; the port exists only on a deploy that has it, so an
+// install without it never calls an API it has no scope for.
+function builtScopes(): string[] {
+  try { const s = require('./stamp.json'); return Array.isArray(s?.scopes) ? s.scopes.map(String) : []; } catch { return []; }
+}
+const CAN_REPORT = builtScopes().includes('report:personal-data');
 function forgeStamp(): { commit?: string; env?: string; version?: string } {
   try { const c = getAppContext(); return { ...(COMMIT ? { commit: COMMIT } : {}), env: String(c.environmentType ?? ''), version: String(c.appVersion ?? '') }; }
   catch { return COMMIT ? { commit: COMMIT } : {}; }
@@ -75,4 +82,5 @@ export const forgeDeps: Deps = {
   now: () => Date.now(),
   log: (msg, data) => console.log(`[ghost] ${msg}`, data === undefined ? '' : JSON.stringify(data)),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  ...(CAN_REPORT ? { reportPersonalData: (accounts) => privacy.reportPersonalData(accounts) as Promise<any> } : {}),
 };

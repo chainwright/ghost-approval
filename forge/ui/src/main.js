@@ -29,7 +29,12 @@ async function pageApp(ctx, live) {
     const r = await optional('getRow', { key: latest.key });
     st.card = { key: latest.key, row: r && r.ok ? r.row : null, det: r && r.ok ? r.detail || null : null };
   };
-  const load = async () => { d = await call('getPage', { period: st.period }); await loadCard(); };
+  // D19 (found on the site-4 walk, 2026-12-02): the sentence of a failed scan was kept in st.note for the life of the
+  // page. On a first run the first scan finds nothing to scan ("No service space with an approval step yet…"); when
+  // the trigger later scanned the new population and the ghost landed, that sentence still sat under it on the list.
+  // A scan note now lives only while the stored scan is still the failed one.
+  const dropScanNote = (st, d) => { if (st.noteScan && d && d.scan && d.scan.phase !== 'failed') { st.note = ''; st.noteScan = false; } };
+  const load = async () => { d = await call('getPage', { period: st.period }); dropScanNote(st, d); await loadCard(); };
   // D7 (P0 4): period, freeze, frozen view, export.
   const setNote = (text, warn = false) => { st.fnote = text; st.fnoteWarn = warn; };
   const pickPeriod = async (v) => {
@@ -78,7 +83,7 @@ async function pageApp(ctx, live) {
       if (p.error || p.allowed === false) { st.note = p.sentence; break; }
       // D10 (P0 6): the first screen shows the scan's own count while it runs.
       st.busy = p.sentence; st.prog = { phase: p.phase, done: p.done || 0, total: p.total || 0 }; render(false);
-      if (p.phase === 'done' || p.phase === 'failed') { if (p.phase === 'failed') st.note = p.sentence; break; } // the note shows only for a real failure on a page with rows
+      if (p.phase === 'done' || p.phase === 'failed') { if (p.phase === 'failed') { st.note = p.sentence; st.noteScan = true; } break; } // the note shows only for a real failure on a page with rows
       if (p.busy) await new Promise((r) => setTimeout(r, 3000));
     }
     st.busy = ''; st.prog = null;

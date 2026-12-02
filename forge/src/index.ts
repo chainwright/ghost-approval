@@ -13,6 +13,7 @@ import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from './freeze.ts';
 import { clearRules, loadRules } from './rules.ts';
+import { reportCycle } from './privacy.ts';
 
 const GENERIC = { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
 
@@ -73,6 +74,9 @@ export async function onSchedule(): Promise<void> {
     h.runs += 1; h.lastStartAt = start; h.firstRunAt = h.firstRunAt ?? start;
     h.recent = [start, ...(h.recent ?? [])].slice(0, 24);
     await forgeDeps.store.set(K.schedule, h);
+    // D19: personal data reporting, once per 7 days, before the scan: a row dropped because its account was closed or
+    // updated is read again from Jira by the scan below. Never throws; without the scope it calls nothing.
+    await reportCycle(forgeDeps).catch(() => undefined);
     const p = await runScan(forgeDeps, { budgetMs: 800_000, force: false });
     h.lastEndAt = new Date(forgeDeps.now()).toISOString();
     h.last = { phase: p.phase, done: p.done, total: p.total };

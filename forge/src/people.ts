@@ -7,6 +7,8 @@
 // D18: the app now asks Jira's user API, GET /rest/api/3/user?accountId=… (scope read:jira-user, added for this alone),
 // before the work-item search. An account Jira gives no name for is remembered for an hour, so a page view does not ask
 // again. Only the display name is read and kept; no email address, no avatar.
+// D19: a cached name lives 7 days, then Jira is asked again (NAME_MS); privacy.ts drops it sooner when Atlassian reports
+// the account closed or updated.
 import type { Deps } from './ports.ts';
 import { K } from './keys.ts';
 import { ACCOUNT_ID } from './ids.ts';
@@ -23,9 +25,12 @@ export function namesFromRows(rows: { credited?: { accountId?: string; displayNa
   return m;
 }
 
-interface PeopleCache { names: Record<string, string>; misses?: Record<string, number> }
+interface PeopleCache { names: Record<string, string>; at?: Record<string, number>; misses?: Record<string, number> }
 const MISS_MS = 3600_000;
 const CACHE_MAX = 500;
+/** D19: a cached name is asked of Jira again after 7 days, so a name a person changed, or one Jira no longer gives,
+ *  does not stay in the cache. A name cached by 0.18.0-d18 has no time and is asked again once. */
+export const NAME_MS = 7 * 86_400_000;
 
 /** One account: the user API first, then the work-item search. '' when neither has a name. Never throws. */
 async function lookUp(deps: Deps, accountId: string): Promise<string> {
@@ -44,8 +49,9 @@ async function lookUp(deps: Deps, accountId: string): Promise<string> {
   return '';
 }
 
-/** Names for several accounts. From the cache where it has them; at most maxLookups accounts are asked of Jira in one
- *  call, and an account Jira had no name for is not asked again for an hour. Accounts with no name are left out. */
+/** Names for several accounts. From the cache where it has them and they are younger than 7 days; at most maxLookups
+ *  accounts are asked of Jira in one call, and an account Jira had no name for is not asked again for an hour. Accounts
+ *  with no name are left out. */
 export async function namesFor(deps: Deps, accountIds: (string | undefined)[], maxLookups = 5, known?: NameMap): Promise<NameMap> {
   const out: NameMap = new Map();
   const ids = [...new Set(accountIds.filter((x): x is string => !!x && ACCOUNT_ID.test(x)))];
@@ -55,19 +61,24 @@ export async function namesFor(deps: Deps, accountIds: (string | undefined)[], m
   if (!rest.length) return out;
   const cache = (await deps.store.get<PeopleCache>(K.people)) ?? { names: {} };
   const misses = cache.misses ?? {};
+  const at = cache.at ?? {};
   const now = deps.now();
   let asked = 0, dirty = false;
   for (const id of rest) {
-    if (cache.names[id]) { out.set(id, cache.names[id]!); continue; }
-    if (misses[id] !== undefined && now - misses[id]! < MISS_MS) continue;
-    if (asked >= maxLookups) continue;
+    const cached = cache.names[id];
+    if (cached && at[id] !== undefined && now - at[id]! < NAME_MS) { out.set(id, cached); continue; }
+    if (!cached && misses[id] !== undefined && now - misses[id]! < MISS_MS) continue;
+    // Over the limit for this call: a stale name is still shown; it is asked again on a later call.
+    if (asked >= maxLookups) { if (cached) out.set(id, cached); continue; }
     asked += 1; dirty = true;
     const name = await lookUp(deps, id).catch(() => '');
-    if (name) { cache.names[id] = name; delete misses[id]; out.set(id, name); } else misses[id] = now;
+    if (name) { cache.names[id] = name; at[id] = now; delete misses[id]; out.set(id, name); }
+    else { delete cache.names[id]; delete at[id]; misses[id] = now; }
   }
   if (dirty) {
-    const live = Object.fromEntries(Object.entries(misses).filter(([, at]) => now - at < MISS_MS).slice(-CACHE_MAX));
-    await deps.store.set(K.people, { names: Object.fromEntries(Object.entries(cache.names).slice(-CACHE_MAX)), ...(Object.keys(live).length ? { misses: live } : {}) } satisfies PeopleCache);
+    const live = Object.fromEntries(Object.entries(misses).filter(([, t]) => now - t < MISS_MS).slice(-CACHE_MAX));
+    const names = Object.fromEntries(Object.entries(cache.names).slice(-CACHE_MAX));
+    await deps.store.set(K.people, { names, at: Object.fromEntries(Object.entries(at).filter(([id]) => id in names)), ...(Object.keys(live).length ? { misses: live } : {}) } satisfies PeopleCache);
   }
   return out;
 }

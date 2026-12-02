@@ -11,6 +11,7 @@ export const K = {
   trigger: 'health:trigger',     // trigger counters
   schedule: 'health:schedule',   // scheduled-trigger runs (proof the hourly re-check fires)
   mcpLog: 'health:mcp',
+  privacy: 'health:privacy',     // D19: PrivacyState, the last personal-data report to Atlassian (privacy.ts)
   live: 'health:live',           // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: 'cfg:catalog',        // request-type catalogue, cached 1 h (Settings + population)
   liveAsk: 'live:asked',         // D18: { asked: {requestTypeId: time}, reads: time[] } bound on catalogue reads by the live path

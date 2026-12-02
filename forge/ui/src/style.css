@@ -461,3 +461,15 @@ button.lr.sum:hover b{color:var(--ink)}
 .set input[type=file]{font:inherit;font-size:13.5px;max-width:100%}
 .pcard + .rbox{margin-top:12px}
 @media (max-width:560px){.rfacts{grid-template-columns:1fr;gap:2px 0}.rfacts dt{margin-top:6px}.rbox{padding:14px}}
+
+/* D19: people by display name and avatar (Atlassian profile-visibility guidance, 2026-12-02). The avatar is initials
+   drawn from the name; account ids stay off the page until "Show account ids". */
+.person{display:inline-flex;align-items:center;gap:7px;vertical-align:middle;max-width:100%}
+.av{flex:none;display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--ink);color:var(--surf);font-size:10px;font-weight:700;letter-spacing:.02em;line-height:1}
+.av.none{background:transparent;color:var(--mut);border:1px dashed var(--rule2)}
+.pill .av{width:20px;height:20px;font-size:9.5px}
+.lr.g .pill .av{background:var(--red-text);color:var(--surf)}
+.acct{display:none}
+.showids .acct{display:block}
+.idsline{margin:10px 0 6px}
+.idsbtn{white-space:nowrap}
