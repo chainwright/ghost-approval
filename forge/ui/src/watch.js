@@ -38,3 +38,17 @@ export function watchWords(w, fmt = (ms) => new Date(ms).toLocaleTimeString('en-
   if (w && w.stopped) return { text: `Watching for new approvals… stopped after ${WATCH_MINUTES} min.`, again: true };
   return { text: '', again: false };
 }
+
+/**
+ * D18: what the page does with the pulse it just read. The trigger writes one pulse when it classifies a change at the
+ * approval moment. When that change sits in a request type made after the last scan, the app scans the new population
+ * and writes a second, quiet pulse (`quiet`, `after` = the seq of the first) once the list is complete.
+ * fresh = a pulse this page has not handled; loud = open the boards / say what landed (a quiet pulse is loud only when
+ * the page never saw the one it completes: both were written between two polls); ghost = the change is a ghost.
+ */
+export function pulseAction(L, lastSeq) {
+  if (!L || typeof L.seq !== 'number' || L.seq === lastSeq) return { fresh: false, loud: false, ghost: false };
+  const ghost = L.verdict === 'GHOST' || L.verdict === 'GHOST_NO_SNAPSHOT';
+  const missed = !!L.quiet && typeof L.after === 'number' && (lastSeq || 0) < L.after;
+  return { fresh: true, loud: !L.quiet || missed, ghost };
+}

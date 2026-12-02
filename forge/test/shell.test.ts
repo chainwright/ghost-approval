@@ -238,10 +238,11 @@ test('C8: no err.message anywhere in the Forge shell or its UI', () => {
   }
 });
 
-test('manifest: modules and exactly the four scopes (write:jira-work only for the loop)', () => {
+test('manifest: modules and exactly the five scopes (write:jira-work only for the loop; D18: read:jira-user for display names)', () => {
   const m = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'manifest.yml'), 'utf8');
   for (const s of ['jira:globalPage:', 'unlicensedAccess:', 'jira:issuePanel:', 'avi:jira:updated:issue', 'scheduledTrigger:', 'interval: hour', 'rovo:mcp:', 'classify-approval']) assert.ok(m.includes(s), s);
   const scopes = m.split('scopes:')[1]!.split('\napp:')[0]!.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- ')).map((l) => l.slice(2));
-  assert.deepEqual(scopes, ['read:jira-work', 'read:servicedesk-request', 'storage:app', 'write:jira-work']);
+  assert.deepEqual(scopes, ['read:jira-work', 'read:jira-user', 'read:servicedesk-request', 'storage:app', 'write:jira-work']);
   assert.match(m, /write:jira-work\s+"Was this you\?" loop only/, 'scope justified in the manifest');
+  assert.match(m, /read:jira-user\s+GET \/rest\/api\/3\/user\?accountId=/, 'the D18 scope is justified too');
 });

@@ -256,7 +256,22 @@ const W = await import(new URL('../src/watch.js', import.meta.url));
   await new Promise((r) => setTimeout(r, 20));
   if (!w2.state().stopped || n2 !== 3 + expected) bad(`watch.js: a restart must replace the running watch (polls ${n2}, expected ${3 + expected})`);
 }
-if (!/import \{ makeWatch, watchWords \} from '\.\/watch\.js'/.test(mn) || /LIVE_FOR_MS/.test(mn) || !/act\.watchAgain = /.test(mn)) bad('main.js: the live watch must come from watch.js and be restartable (D13, r4 P0 13)');
+if (!/import \{ makeWatch, watchWords, pulseAction \} from '\.\/watch\.js'/.test(mn) || /LIVE_FOR_MS/.test(mn) || !/act\.watchAgain = /.test(mn)) bad('main.js: the live watch must come from watch.js and be restartable (D13, r4 P0 13)');
+// D18: the pulse rules. A quiet pulse (the list behind an earlier pulse is complete) opens nothing, unless the page never
+// saw the loud one; and the page carries on a scan the trigger started, with no button.
+{
+  const g = { seq: 1, verdict: 'GHOST', key: 'SC-1' };
+  const eq = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad(`watch.js pulseAction: ${what}: got ${JSON.stringify(got)}`); };
+  eq(W.pulseAction(null, 0), { fresh: false, loud: false, ghost: false }, 'no pulse');
+  eq(W.pulseAction(g, 1), { fresh: false, loud: false, ghost: false }, 'a pulse already handled');
+  eq(W.pulseAction(g, 0), { fresh: true, loud: true, ghost: true }, 'a new ghost opens its boards');
+  eq(W.pulseAction({ ...g, verdict: 'PERSON' }, 0), { fresh: true, loud: true, ghost: false }, 'another verdict only reloads');
+  eq(W.pulseAction({ ...g, seq: 2, quiet: true, after: 1 }, 1), { fresh: true, loud: false, ghost: true }, 'the quiet pulse after a loud one the page saw opens nothing');
+  eq(W.pulseAction({ ...g, seq: 2, quiet: true, after: 1 }, 0), { fresh: true, loud: true, ghost: true }, 'both pulses between two polls: the boards still open');
+  eq(W.pulseAction({ ...g, seq: 7, quiet: true, after: 6 }, 6), { fresh: true, loud: false, ghost: true }, 'quiet, later seq');
+}
+if (!/const a = pulseAction\(p && p\.live, liveSeq\);\n\s+if \(!a\.fresh\) return;/.test(mn) || !/const ghost = a\.ghost && a\.loud;/.test(mn)) bad('main.js: the live poll must go through pulseAction (D18: a quiet pulse opens nothing)');
+if (!/await load\(\);\n\s+driveScan\(\);/.test(mn) || !/call\('scanNow', \{ force: false \}\)/.test(mn) || !/else \{ followScan\(\); driveScan\(\); \}/.test(mn)) bad('main.js: a scan the trigger started must be carried on by the open page, without a button (D18)');
 if (!/export function watchLine/.test(lst) || !/'Watch again'/.test(lst) || !/watchLine\(act\),\n\s+\/\/ D13 \(D13_TODO\)/.test(card) || !/: watchLine\(act\),/.test(lst)) bad('list.js: the watch line (with "Watch again") must show on the recipe card and, with no card, on the list (D13, r4 P0 13)');
 // P1 safety: the fixture mock never loads inside Forge. With no bridge anywhere but a developer's own machine the page
 // fails closed with "Could not reach Jira".

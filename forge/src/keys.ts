@@ -13,6 +13,7 @@ export const K = {
   mcpLog: 'health:mcp',
   live: 'health:live',           // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: 'cfg:catalog',        // request-type catalogue, cached 1 h (Settings + population)
+  liveAsk: 'live:asked',         // D18: { asked: {requestTypeId: time}, reads: time[] } bound on catalogue reads by the live path
   snap: (key: string) => `snap:${key}`,
   answer: (key: string) => `ans:${key}`,       // "Was this you?" answer + write-back progress
   answerLock: (key: string) => `ans-lock:${key}`,

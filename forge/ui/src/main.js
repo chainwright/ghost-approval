@@ -10,7 +10,7 @@ import { panelApp } from './panel.js';
 import { settingsView } from './settings.js';
 import { blocked, failure, empty } from './states.js';
 import { frozenView, download } from './audit.js';
-import { makeWatch, watchWords } from './watch.js';
+import { makeWatch, watchWords, pulseAction } from './watch.js';
 
 const root = document.getElementById('root');
 
@@ -150,19 +150,41 @@ async function pageApp(ctx, live) {
   async function pollLive() {
     if (document.hidden || st.busy) return;
     const p = await optional('getPulse');
-    if (!p || !p.live || p.live.seq === liveSeq) return;
+    // D18: a quiet pulse (the list behind an earlier pulse is complete) reloads the rows and opens nothing, unless this
+    // page never saw the pulse it completes (watch.js pulseAction).
+    const a = pulseAction(p && p.live, liveSeq);
+    if (!a.fresh) return;
     liveSeq = p.live.seq;
     const L = p.live;
-    const ghost = L.verdict === 'GHOST' || L.verdict === 'GHOST_NO_SNAPSHOT';
+    const ghost = a.ghost && a.loud;
     // Only a ghost earns a line; any other re-check (e.g. a change entering approval) just refreshes the rows.
     if (ghost) st.liveNote = `Reproduced on this site, ${fmt(L.at)}: ${L.key}. Jira credits ${L.credited || 'a person'} with the approval; that person's own vote is not recorded as approved.`;
     await load();
+    driveScan();
     // D10 (P0 6, ADV-12-2): a ghost that lands while the list is open opens its own two boards, with the credited
     // name on them, instead of asking the viewer to find the new row. Never while another view or a form is open.
     if (ghost && !st.key && !st.fz && st.tab === 'changes' && !st.freezing) { await open(L.key); return; }
-    if (!st.key && st.tab === 'changes') render(true);
+    if (!st.key && st.tab === 'changes') render(a.loud);
   }
   const onList = () => !st.key && !st.fz && st.tab === 'changes';
+  // D18: an approval in a request type made after the last scan makes the app scan the new population from its trigger.
+  // On a large site that scan does not finish in the trigger's own run. A Jira admin's open page carries it on, without
+  // a button and without redrawing an open board; anyone else's page follows it until the hourly run has finished it.
+  let driving = false;
+  async function driveScan() {
+    const running = () => !!(d && d.scan && (d.scan.phase === 'search' || d.scan.phase === 'classify'));
+    if (!live || driving || st.busy || !running()) return;
+    if (!d.admin) { followScan(); return; }
+    driving = true;
+    try {
+      for (let i = 0; i < 200 && !st.busy; i++) {
+        const p = await call('scanNow', { force: false });
+        if (!p || p.error || p.allowed === false || p.phase === 'done' || p.phase === 'failed') break;
+        if (p.busy) await new Promise((r) => setTimeout(r, 3000));
+      }
+      if (!st.busy) { await load(); if (onList()) render(false); }
+    } finally { driving = false; }
+  }
   const watch = makeWatch({ poll: pollLive, onChange: (w) => { st.watch = { ...w }; if (w.stopped && d && onList() && !st.busy) render(false); } });
   function watchLive() {
     if (!d || d.allowed === false || d.error) { st.watch = { watching: false, stopped: false, until: 0 }; return; }
@@ -231,7 +253,7 @@ async function pageApp(ctx, live) {
   if (!live && q.get('watch') === 'stopped') { watch.stop(); st.watch = watch.state(); }
   render();
   if (d && d.allowed && d.admin && !d.scan && live) scan(false);
-  else followScan();
+  else { followScan(); driveScan(); }
 }
 
 (async () => {

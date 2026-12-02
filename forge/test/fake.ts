@@ -76,7 +76,10 @@ export interface FakeJira {
  *  name an account without a user-read scope. */
 /** D11: updated / created = per-key times served by the population search (ISO). When `updated` holds any key, the
  *  search answers newest-updated first, as Jira does for ORDER BY updated DESC; the object may be changed after a scan. */
-export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string>; updated?: Record<string, string>; created?: Record<string, string>; projects?: Record<string, string> }
+/** D18: rt / it = per-key request type and issue type id (default: "Request a change" 108 on 10009), so a test can put
+ *  a change on a request type the last scan did not know; users = account id → display name, served by the user API
+ *  (GET /rest/api/3/user, scope read:jira-user). Without `users` that call answers 404, as for an unknown account. */
+export interface FakeOpts { reporter?: (key: string) => string | undefined; approvals?: Record<string, { status: number; body: any }>; status?: Record<string, string>; people?: Record<string, string>; updated?: Record<string, string>; created?: Record<string, string>; projects?: Record<string, string>; rt?: Record<string, { id: string; name: string }>; it?: Record<string, string>; users?: Record<string, string> }
 export const FAKE_PROJECTS: Record<string, string> = { ENGS: '10018', ITO: '10003', HR: '10005' };
 export const lastStatusOf = (fx: Fx): string | undefined => [...(fx.changelog?.values ?? [])].reverse().flatMap((e: any) => e.items ?? []).find((i: any) => i.field === 'status')?.toString ?? undefined;
 export const FAKE_UPDATED_BASE = Date.parse('2026-11-29T11:00:00Z');
@@ -93,6 +96,8 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
       if (fi >= 0) { const f = fj.faults[fi]!; if (f.once !== false) fj.faults.splice(fi, 1); return { status: f.status, body: f.body ?? null, ...(f.status === 429 ? { retryAfter: 1 } : {}) }; }
       let m0: RegExpExecArray | null;
       if (path === '/rest/api/3/field') return { status: 200, body: FIELDS };
+      m0 = /^\/rest\/api\/3\/user\?accountId=([^&]+)$/.exec(path);
+      if (m0) { const id = decodeURIComponent(m0[1]!); const name = opts.users?.[id]; return name ? { status: 200, body: { accountId: id, accountType: 'atlassian', displayName: name, active: true } } : { status: 404, body: { errorMessages: ['Specified user does not exist or you do not have required permissions'] } }; }
       // D15: project key → id (Automation rules are scoped by project id).
       m0 = /^\/rest\/api\/3\/project\/([A-Z][A-Z0-9_]+)$/.exec(path);
       if (m0) { const id = (opts.projects ?? FAKE_PROJECTS)[m0[1]!]; return id ? { status: 200, body: { id, key: m0[1] } } : { status: 404, body: { errorMessages: ['No project could be found with key'] } }; }
@@ -141,7 +146,7 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
         return { status: 200, body: { issues: page.map((k) => {
           const fx = by.get(k)!; const st = opts.status?.[k] ?? lastStatusOf(fx); const rep = opts.reporter?.(k);
           return { key: k, fields: {
-            customfield_10010: fx.expectedClass === 'no-record' && fx.approvals.status === 404 ? null : { requestType: { id: '108', name: 'Request a change' } },
+            customfield_10010: fx.expectedClass === 'no-record' && fx.approvals.status === 404 ? null : { requestType: opts.rt?.[k] ?? { id: '108', name: 'Request a change' } },
             updated: upd(k), ...(opts.created?.[k] ? { created: opts.created[k] } : {}), ...(st ? { status: { name: st } } : {}), ...(rep ? { reporter: { accountId: rep } } : {}),
           } };
         }), ...(next ? { nextPageToken: next } : { isLast: true }) } };
@@ -151,7 +156,7 @@ export function fakeJira(fxs: Fx[], pageSize = 20, opts: FakeOpts = {}): FakeJir
       m = /^\/rest\/api\/3\/issue\/([^/]+)\/changelog/.exec(path);
       if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { values: f.changelog.values, isLast: true } } : { status: 404, body: null }; }
       m = /^\/rest\/api\/3\/issue\/([^/?]+)\?/.exec(path);
-      if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { key: f.key, fields: { customfield_10010: { requestType: { id: '108', name: 'Request a change' } }, issuetype: { id: '10009' }, created: '2026-11-29T05:00:00.000-0600' } } } : { status: 404, body: null }; }
+      if (m) { const f = by.get(decodeURIComponent(m[1]!)); return f ? { status: 200, body: { key: f.key, fields: { customfield_10010: { requestType: opts.rt?.[f.key] ?? { id: '108', name: 'Request a change' } }, issuetype: { id: opts.it?.[f.key] ?? '10009' }, created: '2026-11-29T05:00:00.000-0600' } } } : { status: 404, body: null }; }
       return { status: 418, body: { errorMessage: 'unexpected path in fake: ' + path } };
     },
   };

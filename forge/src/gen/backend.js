@@ -151,6 +151,8 @@ var K = {
   // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: "cfg:catalog",
   // request-type catalogue, cached 1 h (Settings + population)
+  liveAsk: "live:asked",
+  // D18: { asked: {requestTypeId: time}, reads: time[] } bound on catalogue reads by the live path
   snap: (key) => `snap:${key}`,
   answer: (key) => `ans:${key}`,
   // "Was this you?" answer + write-back progress
@@ -732,7 +734,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.17.0-d17";
+var APP_BUILD = "0.18.0-d18";
 var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
 function deployStamp(build, s) {
   const clean3 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
@@ -755,26 +757,62 @@ function namesFromRows(rows) {
   }
   return m;
 }
-async function displayNameOf(deps, accountId, known) {
-  if (!accountId || !ACCOUNT_ID.test(accountId)) return "";
-  const hit = known?.get(accountId);
-  if (hit) return hit;
-  const cache = await deps.store.get(K.people) ?? { names: {} };
-  if (cache.names[accountId]) return cache.names[accountId];
+var MISS_MS = 36e5;
+var CACHE_MAX = 500;
+async function lookUp(deps, accountId) {
+  const u = await deps.jira("GET", `/rest/api/3/user?accountId=${encodeURIComponent(accountId)}`);
+  if (u.status === 200 && u.body?.accountId === accountId && typeof u.body.displayName === "string" && u.body.displayName.trim()) return u.body.displayName.trim();
   const jql = `reporter = "${accountId}" OR creator = "${accountId}" OR assignee = "${accountId}" ORDER BY updated DESC`;
   const r = await deps.jira("POST", "/rest/api/3/search/jql", { jql, fields: ["reporter", "creator", "assignee"], maxResults: 5 });
   if (r.status !== 200) return "";
   for (const i of r.body?.issues ?? []) {
     for (const f of ["reporter", "creator", "assignee"]) {
-      const u = i?.fields?.[f];
-      if (u?.accountId === accountId && typeof u.displayName === "string" && u.displayName) {
-        const names = Object.entries({ ...cache.names, [accountId]: u.displayName }).slice(-500);
-        await deps.store.set(K.people, { names: Object.fromEntries(names) });
-        return u.displayName;
-      }
+      const p = i?.fields?.[f];
+      if (p?.accountId === accountId && typeof p.displayName === "string" && p.displayName) return p.displayName;
     }
   }
   return "";
+}
+async function namesFor(deps, accountIds, maxLookups = 5, known) {
+  const out = /* @__PURE__ */ new Map();
+  const ids = [...new Set(accountIds.filter((x) => !!x && ACCOUNT_ID.test(x)))];
+  if (!ids.length) return out;
+  const rest = [];
+  for (const id of ids) {
+    const hit = known?.get(id);
+    if (hit) out.set(id, hit);
+    else rest.push(id);
+  }
+  if (!rest.length) return out;
+  const cache = await deps.store.get(K.people) ?? { names: {} };
+  const misses = cache.misses ?? {};
+  const now = deps.now();
+  let asked = 0, dirty = false;
+  for (const id of rest) {
+    if (cache.names[id]) {
+      out.set(id, cache.names[id]);
+      continue;
+    }
+    if (misses[id] !== void 0 && now - misses[id] < MISS_MS) continue;
+    if (asked >= maxLookups) continue;
+    asked += 1;
+    dirty = true;
+    const name = await lookUp(deps, id).catch(() => "");
+    if (name) {
+      cache.names[id] = name;
+      delete misses[id];
+      out.set(id, name);
+    } else misses[id] = now;
+  }
+  if (dirty) {
+    const live = Object.fromEntries(Object.entries(misses).filter(([, at]) => now - at < MISS_MS).slice(-CACHE_MAX));
+    await deps.store.set(K.people, { names: Object.fromEntries(Object.entries(cache.names).slice(-CACHE_MAX)), ...Object.keys(live).length ? { misses: live } : {} });
+  }
+  return out;
+}
+async function displayNameOf(deps, accountId, known) {
+  if (!accountId || !ACCOUNT_ID.test(accountId)) return "";
+  return (await namesFor(deps, [accountId], 1, known)).get(accountId) ?? "";
 }
 function personWords(name, accountId) {
   return name ? `${name} (account id ${accountId})` : `account id ${accountId} (no display name on record)`;
@@ -1854,34 +1892,99 @@ async function classifyKey(deps, entry, cfg, scanId) {
   return stored;
 }
 function shouldClassifyLive(outcome, event, state) {
-  if (!state || !state.issueTypeIds?.length) return false;
   if (outcome === "stored") return true;
   if (outcome !== "no_approvals_in_payload") return false;
-  const it = event?.issue?.fields?.issuetype?.id;
-  return it === void 0 || it === null || state.issueTypeIds.includes(String(it));
+  const t = event?.issue?.fields?.issuetype;
+  const known = state?.issueTypeIds ?? [];
+  if (t?.id === void 0 || t?.id === null) return known.length > 0;
+  if (known.includes(String(t.id))) return true;
+  const name = typeof t.name === "string" ? t.name : "";
+  return isChangeIssueType({ name }) || isApprovalIssueType({ name });
 }
-async function classifyLive(deps, key) {
+async function liveGate(deps, outcome, event, state) {
+  if (shouldClassifyLive(outcome, event, state)) return true;
+  const id = event?.issue?.fields?.issuetype?.id;
+  if (outcome !== "no_approvals_in_payload" || id === void 0 || id === null) return false;
+  const chosen = (await deps.store.get(K.config))?.changeRequestTypes ?? [];
+  if (!chosen.length) return false;
+  const cat = await deps.store.get(K.catalog);
+  return !!cat?.requestTypes.some((r) => chosen.includes(r.id) && r.issueTypeId === String(id));
+}
+var LIVE_FRESH_WINDOW_MS = 10 * 6e4;
+var LIVE_FRESH_MAX = 6;
+var LIVE_SCAN_BUDGET_MS = 12e3;
+async function mayReadCatalog(deps, requestTypeId) {
+  const now = deps.now();
+  const st = await deps.store.get(K.liveAsk) ?? { asked: {}, reads: [] };
+  const asked = Object.fromEntries(Object.entries(st.asked ?? {}).filter(([, at]) => now - at < LIVE_FRESH_WINDOW_MS));
+  const reads = (st.reads ?? []).filter((at) => now - at < LIVE_FRESH_WINDOW_MS);
+  if (asked[requestTypeId] !== void 0 || reads.length >= LIVE_FRESH_MAX) return false;
+  asked[requestTypeId] = now;
+  reads.push(now);
+  await deps.store.set(K.liveAsk, { asked: Object.fromEntries(Object.entries(asked).slice(-50)), reads });
+  return true;
+}
+async function populationNow(deps, cfg, requestTypeId) {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return populationIssueTypes(deps, cfg);
+  const cached = await deps.store.get(K.catalog);
+  const held = !!requestTypeId && !!cached?.requestTypes?.some((r) => r.id === requestTypeId);
+  const fresh = !held && !!requestTypeId && await mayReadCatalog(deps, requestTypeId);
+  return populationIssueTypes(deps, cfg, fresh);
+}
+async function classifyLive(deps, key, opts = {}) {
   const state = await deps.store.get(K.scanState);
-  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: "no_scan_yet" };
   const cfg = await getConfig(deps);
   const f = await discoverFields(deps);
   const r = await call2(deps, "GET", `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), "issuetype", "created"].join(",")}`);
   if (r.status !== 200) return { admitted: false, reason: "issue_not_read" };
   const fields = r.body?.fields ?? {};
-  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ""))) return { admitted: false, reason: "not_a_change_type" };
+  const issueType = String(fields.issuetype?.id ?? "");
   const e = entryFrom({ ...r.body, key }, f);
-  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: "other_request_type" };
-  const row = await classifyKey(deps, e, cfg, state.id);
-  const ledger = await deps.store.get(K.ledger);
-  let admitted = !!ledger && ledger.keys.includes(key);
-  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
+  const inLists = (ids, rts) => !ids.includes(issueType) ? "not_a_change_type" : rts && e[1] && !rts.includes(e[1]) ? "other_request_type" : "ok";
+  let changed = false;
+  if (!state || !state.issueTypeIds?.length || inLists(state.issueTypeIds, state.requestTypeIds) !== "ok") {
+    const pop = await populationNow(deps, cfg, e[1]);
+    const now = pop.failure ? "population_not_read" : inLists(pop.ids, pop.requestTypeIds);
+    if (now !== "ok") return { admitted: false, reason: now };
+    changed = true;
+  }
+  const row = await classifyKey(deps, e, cfg, state?.id);
+  const admit = async () => {
+    const ledger = await deps.store.get(K.ledger);
+    if (!ledger) return false;
+    if (ledger.keys.includes(key)) return true;
+    if (ledger.keys.length >= cfg.maxIssues) return false;
     ledger.keys.push(key);
     await deps.store.set(K.ledger, ledger);
-    admitted = true;
+    return true;
+  };
+  const beat = async (admitted2, quietAfter) => {
+    const prev = await deps.store.get(K.live);
+    const seq = (prev?.seq ?? 0) + 1;
+    await deps.store.set(K.live, { seq, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted: admitted2, ...quietAfter !== void 0 ? { quiet: true, after: quietAfter } : {} });
+    return seq;
+  };
+  if (!changed) {
+    const admitted2 = await admit();
+    await beat(admitted2);
+    deps.log("live: classified at approval time", { key, verdict: row.verdict, admitted: admitted2 });
+    return { row, admitted: admitted2, reason: "ok" };
   }
-  const prev = await deps.store.get(K.live);
-  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted });
-  deps.log("live: classified at approval time", { key, verdict: row.verdict, admitted });
+  const loud = await beat(false);
+  deps.log("live: classified at approval time; the population changed since the last scan, scanning it", { key, verdict: row.verdict });
+  const t0 = deps.now();
+  const budget = opts.scanBudgetMs ?? LIVE_SCAN_BUDGET_MS;
+  let p;
+  for (let i = 0; i < 2; i++) {
+    p = await runScan(deps, { budgetMs: Math.max(0, budget - (deps.now() - t0)), force: true, freshCatalog: false });
+    const s2 = await deps.store.get(K.scanState);
+    if (p.phase !== "done" || s2 && inLists(s2.issueTypeIds ?? [], s2.requestTypeIds) === "ok") break;
+  }
+  const s = await deps.store.get(K.scanState);
+  const scanned = !!p && p.phase === "done" && !!s && inLists(s.issueTypeIds ?? [], s.requestTypeIds) === "ok";
+  const admitted = scanned ? await admit() : false;
+  if (scanned) await beat(admitted, loud);
+  deps.log("live: scan after a population change", { key, phase: p?.phase ?? "none", admitted });
   return { row, admitted, reason: "ok" };
 }
 async function getConfig(deps) {
@@ -1900,7 +2003,7 @@ async function runScan(deps, opts) {
   const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
   if (stale) {
     const f2 = await discoverFields(deps);
-    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
+    const pop = await populationIssueTypes(deps, cfg, opts.freshCatalog ?? !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
     await dropQueues(deps, s.id);
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
@@ -2365,8 +2468,11 @@ var SELF_DISPOSITION = {
 var isOwnChange = (row, accountId) => !!accountId && needsDisposition(row.verdict) && !!row.credited && row.credited.accountId === accountId;
 var transitionOf = (r) => r.evidence.approvalTransitionId ?? "none";
 var needsDisposition = (verdict) => EXCEPTION_VERDICTS.includes(verdict);
-function toPublicDisposition(d) {
-  return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName, byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
+function toPublicDisposition(d, names) {
+  return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName || names?.get(d.by.accountId) || "", byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
+}
+async function missingNames(deps, ds) {
+  return namesFor(deps, ds.filter((d) => !d.by.displayName).map((d) => d.by.accountId));
 }
 var clean2 = (s) => String(s ?? "").replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
 async function setDisposition(deps, v, input) {
@@ -2405,8 +2511,10 @@ async function setDisposition(deps, v, input) {
 async function dispositionsFor(deps, rows) {
   const all = await deps.store.list(K.dispPrefix);
   const want = new Map(rows.filter((r) => needsDisposition(r.verdict)).map((r) => [r.key, transitionOf(r)]));
+  const mine = all.map((x) => x.value).filter((value) => value && want.get(value.key) === value.transitionId);
+  const names = await missingNames(deps, mine);
   const m = /* @__PURE__ */ new Map();
-  for (const { value } of all) if (value && want.get(value.key) === value.transitionId) m.set(value.key, toPublicDisposition(value));
+  for (const value of mine) m.set(value.key, toPublicDisposition(value, names));
   return m;
 }
 
@@ -2604,7 +2712,7 @@ async function rulesFor(deps, row) {
 async function dispositionOf(deps, row) {
   if (!needsDisposition(row.verdict)) return null;
   const d = await deps.store.get(K.disp(row.key));
-  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d) : null;
+  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d, await missingNames(deps, [d])) : null;
 }
 function isoOf(d) {
   if (!d) return null;
@@ -2952,11 +3060,14 @@ panel.define("getPanel", (req) => safe("getPanel", () => panelData(forgeDeps, vi
 panel.define("answer", (req) => safe("answer", () => answerGhost(forgeDeps, { accountId: req.context?.accountId }, req.context?.extension?.issue?.key, req.payload?.answer, req.payload?.note)));
 panel.define("answerHow", (req) => safe("answerHow", () => answerHow(forgeDeps, { accountId: req.context?.accountId }, req.context?.extension?.issue?.key, req.payload?.choice, req.payload?.text)));
 var panelResolver = panel.getDefinitions();
+var LIVE_INVOCATION_MS = 17e3;
 async function onIssueUpdated(event) {
+  const t0 = forgeDeps.now();
   const r = await handleUpdated(event, forgeDeps);
   if (!r.key) return;
   const state = await forgeDeps.store.get(K.scanState).catch(() => void 0);
-  if (shouldClassifyLive(r.outcome, event, state)) await safe("livePath", () => classifyLive(forgeDeps, r.key));
+  const go = await liveGate(forgeDeps, r.outcome, event, state).catch(() => false);
+  if (go) await safe("livePath", () => classifyLive(forgeDeps, r.key, { scanBudgetMs: Math.max(0, LIVE_INVOCATION_MS - (forgeDeps.now() - t0)) }));
 }
 async function onSchedule() {
   const start = new Date(forgeDeps.now()).toISOString();

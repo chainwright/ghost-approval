@@ -46,10 +46,10 @@ test('build is 0.15.0-d15 or later', () => {
   assert.match(APP_BUILD, /^0\.(1[5-9]|[2-9]\d)\.\d+-d(1[5-9]|[2-9]\d)$/);
 });
 
-test('no new scope: the manifest still asks for the same four, and the app never calls an Automation endpoint', () => {
+test('no scope for Automation: the manifest asks for the D15 four plus read:jira-user (D18, display names only), and the app never calls an Automation endpoint', () => {
   const man = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
   const scopes = man.slice(man.indexOf('permissions:'), man.indexOf('app:\n')).split('\n').filter((l) => /^\s+- /.test(l)).map((l) => l.trim().slice(2));
-  assert.deepEqual(scopes, ['read:jira-work', 'read:servicedesk-request', 'storage:app', 'write:jira-work']);
+  assert.deepEqual(scopes, ['read:jira-work', 'read:jira-user', 'read:servicedesk-request', 'storage:app', 'write:jira-work']);
   assert.doesNotMatch(man, /external:|fetch:|remotes:/, 'no egress');
   const src = readFileSync(new URL('../src/rules.ts', import.meta.url), 'utf8');
   const calls = [...src.matchAll(/deps\.jira\(\s*'(\w+)',\s*`?'?([^,`')]+)/g)].map((m) => `${m[1]} ${m[2]}`);

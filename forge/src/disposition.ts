@@ -11,7 +11,7 @@ import type { Deps } from './ports.ts';
 import { K } from './keys.ts';
 import { EXCEPTION_VERDICTS } from './core-adapter.ts';
 import type { StoredRow } from './scan.ts';
-import { displayNameOf, namesFromRows } from './people.ts';
+import { displayNameOf, namesFor, namesFromRows, type NameMap } from './people.ts';
 
 export type DispositionValue = 'exception' | 'control_documented' | 'standard_change';
 export const DISPOSITIONS: Record<DispositionValue, { label: string; csv: string; help: string }> = {
@@ -61,8 +61,14 @@ export const isOwnChange = (row: Pick<StoredRow, 'credited' | 'verdict'>, accoun
 export const transitionOf = (r: { evidence: { approvalTransitionId?: string } }) => r.evidence.approvalTransitionId ?? 'none';
 export const needsDisposition = (verdict: string) => (EXCEPTION_VERDICTS as readonly string[]).includes(verdict);
 
-export function toPublicDisposition(d: StoredDisposition): PublicDisposition {
-  return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName, byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
+/** D18: `names` fills in a display name the stored record does not hold (recorded on a build up to 0.17.0-d17 by
+ *  someone the app could not name then). The stored record is left as it is; the id is always carried beside it. */
+export function toPublicDisposition(d: StoredDisposition, names?: NameMap): PublicDisposition {
+  return { value: d.value, label: DISPOSITIONS[d.value].label, reason: d.reason, by: d.by.displayName || names?.get(d.by.accountId) || '', byAccountId: d.by.accountId, byIsCredited: d.byIsCredited, at: d.at, changes: d.history.length };
+}
+/** D18: names for the dispositions that were stored without one (cache first; a few asked of Jira, misses remembered). */
+export async function missingNames(deps: Deps, ds: StoredDisposition[]): Promise<NameMap> {
+  return namesFor(deps, ds.filter((d) => !d.by.displayName).map((d) => d.by.accountId));
 }
 
 // eslint-disable-next-line no-control-regex
@@ -106,7 +112,9 @@ export async function setDisposition(deps: Deps, v: DispositionViewer, input: un
 export async function dispositionsFor(deps: Deps, rows: { key: string; verdict: string; evidence: { approvalTransitionId?: string } }[]): Promise<Map<string, PublicDisposition>> {
   const all = await deps.store.list<StoredDisposition>(K.dispPrefix);
   const want = new Map(rows.filter((r) => needsDisposition(r.verdict)).map((r) => [r.key, transitionOf(r)]));
+  const mine = all.map((x) => x.value).filter((value) => value && want.get(value.key) === value.transitionId);
+  const names = await missingNames(deps, mine);
   const m = new Map<string, PublicDisposition>();
-  for (const { value } of all) if (value && want.get(value.key) === value.transitionId) m.set(value.key, toPublicDisposition(value));
+  for (const value of mine) m.set(value.key, toPublicDisposition(value, names));
   return m;
 }

@@ -1,5 +1,6 @@
 // Resolvers for the global page and the issue panel. They read only the app's own storage (snapshots + rows written by
-// the scan), so the page is fast and makes no Jira or external call on render; "Scan now" is the one exception.
+// the scan), so the page is fast and makes no Jira or external call on render; "Scan now" is one exception, and (D18)
+// a disposition stored without a display name is the other: its account is asked of Jira's user API once, then kept.
 // Access: accountIds on the admin-set allow-list, or a Jira admin (checked asUser). ctx.accountType can't detect a Guest
 // (measured in spike 1: a Guest's context read "licensed", although Atlassian's docs call Guests unlicensed), so the
 // allow-list is by accountId.
@@ -13,7 +14,7 @@ import { ACCOUNT_ID } from './ids.ts';
 import { ANSWERS, HOW_CHOICES, HOW_QUESTION, HOW_TEXT_MAX, NEXT_STEP_MANAGER, answersFor, type PublicAnswer, type StoredAnswer, toPublic } from './loop.ts';
 import { coverage, filterPeriod, parsePeriod, populationWords, PERIOD_BASIS_WORDS, type Period } from './period.ts';
 import type { Catalog } from './settings.ts';
-import { canDispose, dispositionsFor, getManagers, isOwnChange, needsDisposition, SELF_DISPOSITION, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
+import { canDispose, dispositionsFor, getManagers, isOwnChange, missingNames, needsDisposition, SELF_DISPOSITION, transitionOf, toPublicDisposition, type PublicDisposition, type StoredDisposition } from './disposition.ts';
 import { candidatesFor, ensureProjects, getRulesState, hasRuleQuestion, questionOf, type RuleFinding, type RulesState } from './rules.ts';
 export { ACCOUNT_ID };
 
@@ -260,7 +261,7 @@ async function rulesFor(deps: Deps, row: StoredRow): Promise<RulesState | undefi
 async function dispositionOf(deps: Deps, row: StoredRow): Promise<PublicDisposition | null> {
   if (!needsDisposition(row.verdict)) return null;
   const d = await deps.store.get<StoredDisposition>(K.disp(row.key));
-  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d) : null;
+  return d && d.transitionId === transitionOf(row) ? toPublicDisposition(d, await missingNames(deps, [d])) : null;
 }
 
 /** JiraDate {iso8601, epochMillis} → ISO string for the UI (it parses strings only). */

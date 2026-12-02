@@ -4,7 +4,7 @@ import ResolverModule from '@forge/resolver';
 const Resolver: typeof ResolverModule = (ResolverModule as any).default ?? ResolverModule;
 import { forgeDeps, viewerIsAdmin } from './forge.ts';
 import { handleUpdated } from './snapshot.ts';
-import { classifyLive, runScan, shouldClassifyLive, type ScanState } from './scan.ts';
+import { classifyLive, liveGate, runScan, type ScanState } from './scan.ts';
 import { panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { answerGhost, answerHow } from './loop.ts';
@@ -52,12 +52,17 @@ panel.define('answerHow', (req) => safe('answerHow', () => answerHow(forgeDeps, 
 export const panelResolver = panel.getDefinitions();
 
 /** avi:jira:updated:issue → snapshot; then classify that change at the approval moment and admit it to the population
- *  (D6), so the open page flips without waiting for the hourly run. */
+ *  (D6), so the open page flips without waiting for the hourly run. D18: the gate and the live path no longer need the
+ *  last scan to have known the change's request type; when the population changed, the live path starts its scan with
+ *  what is left of this invocation (the function may run 25 s), and the page or the hourly run finishes a long one. */
+const LIVE_INVOCATION_MS = 17_000;
 export async function onIssueUpdated(event: any): Promise<void> {
+  const t0 = forgeDeps.now();
   const r = await handleUpdated(event, forgeDeps);
   if (!r.key) return;
   const state = await forgeDeps.store.get<ScanState>(K.scanState).catch(() => undefined);
-  if (shouldClassifyLive(r.outcome, event, state)) await safe('livePath', () => classifyLive(forgeDeps, r.key!));
+  const go = await liveGate(forgeDeps, r.outcome, event, state).catch(() => false);
+  if (go) await safe('livePath', () => classifyLive(forgeDeps, r.key!, { scanBudgetMs: Math.max(0, LIVE_INVOCATION_MS - (forgeDeps.now() - t0)) }));
 }
 
 /** Hourly: re-check every row of the population (a lost trigger never leaves a green row). Each run is recorded. */

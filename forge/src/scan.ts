@@ -7,7 +7,7 @@ import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
-import { effectiveChangeTypes, loadCatalog, noChangeTypesSentence } from './settings.ts';
+import { effectiveChangeTypes, isApprovalIssueType, isChangeIssueType, loadCatalog, noChangeTypesSentence, type Catalog } from './settings.ts';
 import { chunkRows, compareKeys } from './period.ts';
 import {
   classifyChange, pickSnapshot, toApprovalsRead, toChangelog, VERDICT_LABEL, EXCEPTION_VERDICTS,
@@ -348,47 +348,145 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
   return stored;
 }
 
-export interface LivePulse { seq: number; at: string; key: string; verdict: VerdictClass; credited: string | null; admitted: boolean }
+/** D18: `quiet` = not a new approval: the list behind an earlier pulse is now complete (the population had changed and
+ *  was scanned again). The page reloads its rows and opens nothing. `after` = the seq of the pulse it completes, so a
+ *  page that polled only once between the two still opens the boards. */
+export interface LivePulse { seq: number; at: string; key: string; verdict: VerdictClass; credited: string | null; admitted: boolean; quiet?: boolean; after?: number }
 
-/** Which trigger outcomes start a live classify (D6, P0 1). A stored snapshot always does. A status change whose payload
- *  carried no approvals (customFieldsStatus OMITTED, hound C) does too, but only on a population issue type when the
- *  payload names one, so ordinary status changes elsewhere on the site cost nothing. */
-export function shouldClassifyLive(outcome: string, event: any, state: Pick<ScanState, 'issueTypeIds'> | undefined): boolean {
-  if (!state || !state.issueTypeIds?.length) return false;
+/** Which trigger outcomes start a live classify (D6, P0 1). A stored snapshot always does: it is an approval decided
+ *  seconds ago on a request with an Approvals field, and classifyLive decides whether that change is in the population.
+ *  D18: also with no scan yet, or after a scan that found no population (a judge's first run: the request type is made
+ *  after the app was first opened). A status change whose payload carried no approvals (customFieldsStatus OMITTED,
+ *  hound C) does too, but only on an issue type of the last scan or, D18, on a work type that carries the default
+ *  population by its name ("Change", "Service request with approvals"), so ordinary status changes elsewhere on the
+ *  site cost nothing. */
+export function shouldClassifyLive(outcome: string, event: any, state: Pick<ScanState, 'issueTypeIds'> | undefined | null): boolean {
   if (outcome === 'stored') return true;
   if (outcome !== 'no_approvals_in_payload') return false;
-  const it = event?.issue?.fields?.issuetype?.id;
-  return it === undefined || it === null || state.issueTypeIds.includes(String(it));
+  const t = event?.issue?.fields?.issuetype;
+  const known = state?.issueTypeIds ?? [];
+  if (t?.id === undefined || t?.id === null) return known.length > 0;
+  if (known.includes(String(t.id))) return true;
+  const name = typeof t.name === 'string' ? t.name : '';
+  return isChangeIssueType({ name }) || isApprovalIssueType({ name });
+}
+
+/** D18: the gate with the admin's own choice in it. When request types are ticked in Settings, a status change with no
+ *  approvals in its payload also goes on if a ticked request type sits on that issue type. Storage reads only (the
+ *  setting, then the cached catalogue), and only for an event the pure gate turned down. Never a Jira call. */
+export async function liveGate(deps: Deps, outcome: string, event: any, state: Pick<ScanState, 'issueTypeIds'> | undefined | null): Promise<boolean> {
+  if (shouldClassifyLive(outcome, event, state)) return true;
+  const id = event?.issue?.fields?.issuetype?.id;
+  if (outcome !== 'no_approvals_in_payload' || id === undefined || id === null) return false;
+  const chosen = (await deps.store.get<ScanConfig>(K.config))?.changeRequestTypes ?? [];
+  if (!chosen.length) return false;
+  const cat = await deps.store.get<Catalog>(K.catalog);
+  return !!cat?.requestTypes.some((r) => chosen.includes(r.id) && r.issueTypeId === String(id));
+}
+
+/** D18: how often the live path may read the request-type catalogue from Jira. A request type the cached catalogue
+ *  does not hold is asked about once per window; all of them together at most LIVE_FRESH_MAX times per window. One
+ *  read is 2 calls plus one per service space. */
+export const LIVE_FRESH_WINDOW_MS = 10 * 60_000;
+export const LIVE_FRESH_MAX = 6;
+/** What the trigger leaves for the scan when the population changed (the page or the hourly run goes on with it). */
+export const LIVE_SCAN_BUDGET_MS = 12_000;
+
+async function mayReadCatalog(deps: Deps, requestTypeId: string): Promise<boolean> {
+  const now = deps.now();
+  const st = (await deps.store.get<{ asked: Record<string, number>; reads: number[] }>(K.liveAsk)) ?? { asked: {}, reads: [] };
+  const asked = Object.fromEntries(Object.entries(st.asked ?? {}).filter(([, at]) => now - at < LIVE_FRESH_WINDOW_MS));
+  const reads = (st.reads ?? []).filter((at) => now - at < LIVE_FRESH_WINDOW_MS);
+  if (asked[requestTypeId] !== undefined || reads.length >= LIVE_FRESH_MAX) return false;
+  asked[requestTypeId] = now; reads.push(now);
+  await deps.store.set(K.liveAsk, { asked: Object.fromEntries(Object.entries(asked).slice(-50)), reads });
+  return true;
+}
+
+/** D18: the population as it is now, for one change the last scan's lists do not cover. The rule is the scan's own
+ *  (populationIssueTypes: the admin's ticked request types, else the default). The catalogue comes from the cache when
+ *  it already holds this change's request type; otherwise it is read from Jira, within the bound above. */
+async function populationNow(deps: Deps, cfg: ScanConfig, requestTypeId: string) {
+  if (cfg.issueTypeIds && cfg.issueTypeIds.length && !(cfg.changeRequestTypes && cfg.changeRequestTypes.length)) return populationIssueTypes(deps, cfg);
+  const cached = await deps.store.get<Catalog>(K.catalog);
+  const held = !!requestTypeId && !!cached?.requestTypes?.some((r) => r.id === requestTypeId);
+  const fresh = !held && !!requestTypeId && await mayReadCatalog(deps, requestTypeId);
+  return populationIssueTypes(deps, cfg, fresh);
 }
 
 /**
  * D6 (P0 1, seat 12 "land on your own name"): classify one change at the approval moment and admit it to the population
- * ledger, so the page shows the new row without waiting for the hourly run. Membership is the last scan's rule: its issue
- * types, its request types and its period. Writes health:live, which the open page polls.
+ * ledger, so the page shows the new row without waiting for the hourly run. Writes health:live, which the open page polls.
+ *
+ * D18 (found on the Free site, 2026-12-02: SC-1, raised in a request type made after the last scan, was not listed for
+ * 90 s). Membership used to be the last scan's stored lists: its issue types, its request types. A request type that did
+ * not exist at that scan was "another request type", and with no scan (or a scan that found no population) the live
+ * path never ran. Now the last scan's lists are only the cheap path. A change they do not cover is checked against the
+ * population as it is now (populationNow). If it is in: the row is classified and the pulse written at once, and
+ * because the population itself has changed, a scan of it is started here (same code as "Scan now"), so the ledger,
+ * the counts and what a freeze would hash all describe the new population. A second, quiet pulse says when the list is
+ * complete. Cost: nothing extra for a change the last scan covers; else one storage read, at most one catalogue read
+ * per unknown request type (bounded above), and one scan per change of the population.
  */
-export async function classifyLive(deps: Deps, key: string): Promise<{ row?: StoredRow; admitted: boolean; reason: string }> {
+export async function classifyLive(deps: Deps, key: string, opts: { scanBudgetMs?: number } = {}): Promise<{ row?: StoredRow; admitted: boolean; reason: string }> {
   const state = await deps.store.get<ScanState>(K.scanState);
-  if (!state || !state.issueTypeIds?.length) return { admitted: false, reason: 'no_scan_yet' };
   const cfg = await getConfig(deps);
   const f = await discoverFields(deps);
   const r = await call(deps, 'GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${[...SEARCH_FIELDS(f), 'issuetype', 'created'].join(',')}`);
   if (r.status !== 200) return { admitted: false, reason: 'issue_not_read' };
   const fields = r.body?.fields ?? {};
-  if (!state.issueTypeIds.includes(String(fields.issuetype?.id ?? ''))) return { admitted: false, reason: 'not_a_change_type' };
+  const issueType = String(fields.issuetype?.id ?? '');
   const e = entryFrom({ ...r.body, key }, f);
-  if (state.requestTypeIds && e[1] && !state.requestTypeIds.includes(e[1])) return { admitted: false, reason: 'other_request_type' };
+  const inLists = (ids: string[], rts: string[] | undefined) => (!ids.includes(issueType) ? 'not_a_change_type' : rts && e[1] && !rts.includes(e[1]) ? 'other_request_type' : 'ok');
+  // The cheap path: the last scan's own lists cover this change.
+  let changed = false;
+  if (!state || !state.issueTypeIds?.length || inLists(state.issueTypeIds, state.requestTypeIds) !== 'ok') {
+    const pop = await populationNow(deps, cfg, e[1]);
+    const now = pop.failure ? 'population_not_read' : inLists(pop.ids, pop.requestTypeIds);
+    if (now !== 'ok') return { admitted: false, reason: now };
+    changed = true;
+  }
   // D8: the scan window is on the updated date, and this change was just updated, so it is always inside it.
-  const row = await classifyKey(deps, e, cfg, state.id);
-  const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
-  let admitted = !!ledger && ledger.keys.includes(key);
-  if (ledger && !admitted && ledger.keys.length < cfg.maxIssues) {
+  const row = await classifyKey(deps, e, cfg, state?.id);
+  const admit = async (): Promise<boolean> => {
+    const ledger = await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger);
+    if (!ledger) return false;
+    if (ledger.keys.includes(key)) return true;
+    if (ledger.keys.length >= cfg.maxIssues) return false;
     ledger.keys.push(key);
     await deps.store.set(K.ledger, ledger);
-    admitted = true;
+    return true;
+  };
+  const beat = async (admitted: boolean, quietAfter?: number): Promise<number> => {
+    const prev = await deps.store.get<LivePulse>(K.live);
+    const seq = (prev?.seq ?? 0) + 1;
+    await deps.store.set(K.live, { seq, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted, ...(quietAfter !== undefined ? { quiet: true, after: quietAfter } : {}) } satisfies LivePulse);
+    return seq;
+  };
+  if (!changed) {
+    const admitted = await admit();
+    await beat(admitted);
+    deps.log('live: classified at approval time', { key, verdict: row.verdict, admitted });
+    return { row, admitted, reason: 'ok' };
   }
-  const prev = await deps.store.get<LivePulse>(K.live);
-  await deps.store.set(K.live, { seq: (prev?.seq ?? 0) + 1, at: new Date(deps.now()).toISOString(), key, verdict: row.verdict, credited: row.credited?.displayName ?? null, admitted } satisfies LivePulse);
-  deps.log('live: classified at approval time', { key, verdict: row.verdict, admitted });
+  // The population is not the one the last scan read. Pulse first (the open page opens the boards from the row), then
+  // scan the population as it is now. A scan already under way is carried on, not replaced; then one more try.
+  const loud = await beat(false);
+  deps.log('live: classified at approval time; the population changed since the last scan, scanning it', { key, verdict: row.verdict });
+  const t0 = deps.now();
+  const budget = opts.scanBudgetMs ?? LIVE_SCAN_BUDGET_MS;
+  let p: ScanProgress | undefined;
+  for (let i = 0; i < 2; i++) {
+    p = await runScan(deps, { budgetMs: Math.max(0, budget - (deps.now() - t0)), force: true, freshCatalog: false });
+    const s = await deps.store.get<ScanState>(K.scanState);
+    if (p.phase !== 'done' || (s && inLists(s.issueTypeIds ?? [], s.requestTypeIds) === 'ok')) break;
+  }
+  const s = await deps.store.get<ScanState>(K.scanState);
+  const scanned = !!p && p.phase === 'done' && !!s && inLists(s.issueTypeIds ?? [], s.requestTypeIds) === 'ok';
+  // Jira's search index can be seconds behind a new request: the scan may not have found it yet. It is in the population.
+  const admitted = scanned ? await admit() : false;
+  if (scanned) await beat(admitted, loud);
+  deps.log('live: scan after a population change', { key, phase: p?.phase ?? 'none', admitted });
   return { row, admitted, reason: 'ok' };
 }
 
@@ -408,9 +506,10 @@ function progressOf(s: ScanState, busy = false): ScanProgress {
 
 /**
  * Advance the scan until budgetMs runs out. force = start a new scan even if the last one is fresh.
- * Called by the hourly scheduled trigger (re-check of every row) and by the page's "Scan now".
+ * Called by the hourly scheduled trigger (re-check of every row), by the page's "Scan now" and, D18, by the live path
+ * when an approval lands in a population the last scan did not read (classifyLive).
  */
-export async function runScan(deps: Deps, opts: { budgetMs: number; force?: boolean }): Promise<ScanProgress> {
+export async function runScan(deps: Deps, opts: { budgetMs: number; force?: boolean; freshCatalog?: boolean }): Promise<ScanProgress> {
   const t0 = deps.now();
   const cfg = await getConfig(deps);
   let s = await deps.store.get<ScanState>(K.scanState);
@@ -418,7 +517,8 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   const stale = !s || ((s.phase === 'done' || s.phase === 'failed') && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS));
   if (stale) {
     const f = await discoverFields(deps);
-    const pop = await populationIssueTypes(deps, cfg, !!opts.force);
+    // D18: the live path has just resolved the population itself and passes freshCatalog false, so one event reads the catalogue once.
+    const pop = await populationIssueTypes(deps, cfg, opts.freshCatalog ?? !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
     await dropQueues(deps, s.id);
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;

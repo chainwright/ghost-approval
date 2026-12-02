@@ -1,14 +1,18 @@
 # Ghost Approval. Scopes, each with why:
 #   read:jira-work            JQL population search, changelog (who Jira credits), /field discovery, issue types,
 #                             mypermissions (is the viewer a Jira admin)
+#   read:jira-user            GET /rest/api/3/user?accountId=… (D18): the display name of whoever records a disposition or
+#                             freezes a population, shown beside their account id. Before 0.18.0-d18 the app had no user
+#                             read, and a second person with no work item of their own read "no display name on record"
+#                             on the row and in the auditor's CSV. Only the display name is kept; no email, no avatar.
 #   read:servicedesk-request  GET /rest/servicedeskapi/request/{key}/approval (the recorded votes), service spaces and
 #                             request types (which issue types are Change types)
 #   storage:app               Forge KVS: snapshots, rows, scan ledger, allow-list, answers, About/health
 #   write:jira-work           "Was this you?" loop only (D4): the internal comment that writes the credited person's answer
 #                             back to the change, the exception work item opened on "No", and the "Relates" link between
 #                             them. All asApp, all triggered by that person's click; the scan and the page never write.
-# Not requested: read:jira-user (display names already come with changelog authors), write:servicedesk-request (the
-# internal comment goes through the Jira comment API with sd.public.comment internal=true).
+# Not requested: write:servicedesk-request (the internal comment goes through the Jira comment API with
+# sd.public.comment internal=true).
 modules:
   jira:globalPage:
     - key: ghost-approval-page
@@ -90,6 +94,7 @@ resources:
 permissions:
   scopes:
     - read:jira-work
+    - read:jira-user
     - read:servicedesk-request
     - storage:app
     - write:jira-work
