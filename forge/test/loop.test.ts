@@ -189,8 +189,8 @@ test('MCP: every call is logged (allowed and refused) with a shortened caller id
   const { d } = await scanned();
   await setViewers(d, admin, ['agent-user-0123456789']);
   await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'agent-user-0123456789' } });
-  await classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'agent-user-0123456789' } });
-  await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'nobody-0001' } });
+  await assert.rejects(classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'agent-user-0123456789' } }), /Refused: /); // D17: a refusal is thrown
+  await assert.rejects(classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'nobody-0001' } }), /Refused: /);
   const log: any = await d.store.get(K.mcpLog);
   assert.deepEqual(log.calls.map((c: any) => c.outcome), ['refused:caller_off_list', 'refused:key_off_list', 'answered:GHOST']);
   assert.equal(log.calls[2].caller, 'agent-user-0');

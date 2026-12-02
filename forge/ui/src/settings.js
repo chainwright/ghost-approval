@@ -45,7 +45,7 @@ export async function settingsView(root, onSaved) {
   }
   const errs = (f) => (msg && msg.errors ? msg.errors.filter((e) => e.field === f) : []).map((e) => h('p', { class: 'err', role: 'alert' }, e.sentence));
   const toggle = (list, id, on) => { const i = list.indexOf(id); if (on && i < 0) list.push(id); if (!on && i >= 0) list.splice(i, 1); };
-  const isChange = (r) => (form.changeRequestTypes.length ? form.changeRequestTypes.includes(r.id) : (r.systemChange && r.changeLike));
+  const isChange = (r) => (form.changeRequestTypes.length ? form.changeRequestTypes.includes(r.id) : ((r.systemChange || r.approvalType) && r.changeLike));
 
   function render() {
     const rt = s.requestTypes || [];
@@ -66,12 +66,12 @@ export async function settingsView(root, onSaved) {
       h('input', { id: 'periodDays', type: 'text', inputmode: 'numeric', value: form.periodDays, oninput: (e) => { form.periodDays = e.target.value; } }),
       errs('periodDays')),
     h('fieldset', null, h('legend', null, 'Request types that are changes'),
-      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: request types on the change issue type ("[System] Change", or "Change" on some sites) whose name reads like a change (change, deploy, release). Laptop operations or an HR "Change request" type count only if you tick them.' : 'Only the ticked request types are scanned.'),
+      h('p', { class: 'help' }, s.usingDefault && !form.changeRequestTypes.length ? 'Default: request types whose name reads like a change (change, deploy, release), on a “Change” work type ("[System] Change", or "Change" on some sites) or on “Service request with approvals”. Laptop operations or an HR "Change request" type count only if you tick them.' : 'Only the ticked request types are scanned.'),
       // D11: an empty list says why and what to do, instead of an empty box.
-      rt.length ? null : h('p', { class: 'help', role: 'status' }, 'Jira lists no request types on this site right now. Create a service space (IT service management template), then open Settings again: the list is read from Jira each time Settings opens.'),
+      rt.length ? null : h('p', { class: 'help', role: 'status' }, 'Jira lists no request types on this site right now. Create a service space (on the Free plan: the “Basic IT service management” template), then open Settings again: the list is read from Jira each time Settings opens.'),
       h('div', { class: 'checks' }, rt.map((r) => h('label', null,
         h('input', { type: 'checkbox', checked: isChange(r), onchange: (e) => {
-          if (!form.changeRequestTypes.length) form.changeRequestTypes = rt.filter((x) => x.systemChange && x.changeLike).map((x) => x.id);
+          if (!form.changeRequestTypes.length) form.changeRequestTypes = rt.filter((x) => (x.systemChange || x.approvalType) && x.changeLike).map((x) => x.id);
           toggle(form.changeRequestTypes, r.id, e.target.checked); render();
         } }),
         h('span', null, `${r.projectKey} · ${r.name} `, h('small', null, r.issueTypeName || `issue type ${r.issueTypeId}`))))),
@@ -96,7 +96,7 @@ export async function settingsView(root, onSaved) {
       errs('viewers')),
     // D9 (P0 9): who may record a disposition on an exception row, besides Jira admins.
     h('fieldset', null, h('legend', null, 'Change managers'),
-      h('p', { class: 'help' }, 'Jira admins can always record a disposition on an exception row (exception, control documented, standard change). Add change managers who are not Jira admins by Atlassian account id, one per line. They can open this page too. The person Jira credits on a row can still record its disposition if they are listed, and the record then says so.'),
+      h('p', { class: 'help' }, 'Jira admins can always record a disposition on an exception row (exception, control documented, standard change). Add change managers who are not Jira admins by Atlassian account id, one per line. They can open this page too. The person Jira credits on a row cannot record its disposition, listed or not: a second person has to.'),
       h('label', { class: 'lbl', for: 'managers' }, 'Account ids'),
       h('textarea', { id: 'managers', rows: '3', oninput: (e) => { form.changeManagers = e.target.value.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean); } }, form.changeManagers.join('\n')),
       errs('changeManagers')),

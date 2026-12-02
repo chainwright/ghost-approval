@@ -217,9 +217,9 @@ test('MCP: refuses caller/project off the list before any Jira call; answers all
   const d = deps(j);
   await scanAll(d);
   const n0 = j.calls.length;
-  assert.match(await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'nobody-0001' } }), /^Refused:/);
+  await assert.rejects(classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'nobody-0001' } }), /Refused:/);
   await setViewers(d, admin, ['agent-user-01']);
-  assert.match(await classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'agent-user-01' } }), /^Refused: The tool does not answer for this project/);
+  await assert.rejects(classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'agent-user-01' } }), /Refused: The tool does not answer for this project/);
   assert.equal(j.calls.length, n0);
   const out = JSON.parse(await classifyApproval(d, { issueKey: 'engs-40' }, { principal: { accountId: 'agent-user-01' } }));
   assert.equal(out.verdict, 'GHOST');

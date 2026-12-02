@@ -46,7 +46,7 @@ test('deviation 1: an issue type named "Change" is the change issue type too (na
   const s: any = await d.store.get(K.scanState);
   assert.deepEqual([s.issueTypeIds, s.requestTypeIds, s.queued], [['10009'], ['108'], 45]);
   const ok: any = await saveSettings(d, admin, {});
-  assert.match(ok.sentence, /1 request type counts as changes \(default: change-like request types on the "\[System\] Change" or "Change" issue type\)/);
+  assert.match(ok.sentence, /1 request type counts as changes \(default: request types whose name reads like a change, on a "Change" or "Service request with approvals" work type\)/);
 });
 
 test('deviation 1: the no-population sentence names what was found and the next step, on the page and in Settings', async () => {
@@ -56,8 +56,8 @@ test('deviation 1: the no-population sentence names what was found and the next 
   assert.equal(s2, 'No request type on this site reads like a change (change, deploy, release). 2 request types on issue type "Change": "Upgrade a server", "Add capacity". Tick them in Settings if they are changes.');
   assert.match(noChangeTypesSentence([two[0]!]), /1 request type on issue type "Change": "Upgrade a server"\. Tick it in Settings if it is a change\.$/);
   assert.match(noChangeTypesSentence([...two, rt('18', 'Patch', 'Change', true), rt('19', 'Reboot', 'Change', true)].filter((r) => r.systemChange)), /4 request types on issue type "Change": "Upgrade a server", "Add capacity", "Patch" and 1 more\./);
-  assert.match(noChangeTypesSentence([two[2]!]), /^No request type on this site reads like a change: 1 request type found, none on an issue type named "Change" or "\[System\] Change"\. Tick the request types that are changes in Settings\.$/);
-  assert.match(noChangeTypesSentence([]), /the app found no request types at all\. Create a service space from the IT service management template, then press Scan again\.$/);
+  assert.match(noChangeTypesSentence([two[2]!]), /^No request type on this site reads like a change: 1 request type found, none on a "Change" or "Service request with approvals" work type\. Add a request type on "Service request with approvals" \(the first step below\), or tick the request types that are changes in Settings\.$/);
+  assert.match(noChangeTypesSentence([]), /the app found no request types at all\. Create a service space \(on the Free plan: the "Basic IT service management" template; on Premium or Enterprise: "IT service management"\), then press Scan again\.$/);
   for (const c of [two, [two[2]!], []]) { assert.doesNotMatch(noChangeTypesSentence(c), /fail|error/i); assert.equal(setupOf({ phase: 'failed', failure: noChangeTypesSentence(c) }), 'no_change_types', 'an older page still reads it as the setup state'); }
   const v = validateSettings({}, two);
   assert.ok(!v.ok); assert.equal(v.errors[0]!.sentence, s2);
@@ -104,7 +104,7 @@ test('deviation 2: an empty catalogue is never cached; "Scan again" and opening 
   assert.equal(await d.store.get(K.catalog), undefined);
   j.faults.length = 0;
   // Opening Settings always asks Jira, even over a fresh non-empty cache: a request type made a minute ago is listed.
-  const one = { at: d.now(), requestTypes: [{ id: '108', name: 'Request a change', projectKey: 'ENGS', serviceDeskId: '1', issueTypeId: '10009', issueTypeName: '[System] Change', systemChange: true, changeLike: true }] };
+  const one = { at: d.now(), requestTypes: [{ id: '108', name: 'Request a change', projectKey: 'ENGS', serviceDeskId: '1', issueTypeId: '10009', issueTypeName: '[System] Change', systemChange: true, approvalType: false, changeLike: true }] };
   await d.store.set(K.catalog, one);
   assert.equal((await loadCatalog(d)).requestTypes.length, 1, 'an ordinary read within the hour uses the cache');
   let before = calls(j, '/rest/servicedeskapi/servicedesk?');

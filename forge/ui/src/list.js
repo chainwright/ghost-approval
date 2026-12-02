@@ -95,16 +95,27 @@ export function leadFinding(d, act) {
  *  latest ones a person approved, with the two boards playing on the newest. Nothing here is seeded or invented. */
 export const showReproduce = (d) => (d.site ? d.site.ghost === 0 : !!d.counts && d.counts.ghost === 0 && !d.period);
 
-/** D13 (r4 P0 5): the Free-plan approval step, click by click, in order. The same list is in kit/JUDGES_GUIDE.md
- *  ("Before step 1", item 2) and in the Devpost "Free plan first" row; scripts/check.mjs and d13/card_vs_guide.py compare
- *  the full ordered list, not single phrases (the D12 card stopped at "Update approval" and still passed). */
-export const FREE_PLAN_STEPS = ['Space settings', 'Workflows', 'the Change Management workflow', 'Edit', '“Peer review / change manager approval”', 'Update approval', 'Approvers field', 'Next', 'approved = Approve, declined = Decline', 'Add', 'Update workflow'];
+/** D17 (r5 P0 1): the Free-plan path, click by click, as walked in the Jira screens of a Free site on 2026-12-02 with no
+ *  REST call and no trial (../../../../d17/FREE_PATH_WALK.md). The D13 list started at the change-management workflow,
+ *  which a Free site cannot have: the template that brings it is marked Premium, and both of our fresh sites had made that
+ *  space by REST. The same four chains, word for word, are in kit/JUDGES_GUIDE.md ("Before step 1") and in the Devpost
+ *  "Free plan first" row; scripts/check.mjs and d17/path_vs_texts.py compare them. */
+export const FREE_PATH = [
+  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'Create space']],
+  ['A request type with an approval step', ['Space settings', 'Request management', 'Request types', 'Service requests', 'Create request type', 'Create blank', 'Name “Request a change”', 'any Portal group', 'Work type “[System] Service request with approvals”', 'Add to space']],
+  ['Let yourself approve', ['Space settings', 'Request management', 'Workflows', 'Edit workflow on “Service Request Fulfilment with Approvals”', 'status “Waiting for approval”', '“1 person added to the Approvers field must approve”', 'Next', 'under “Exclude approvers from:” remove Reporter and Assignee', 'Add', 'Update workflow']],
+  ['A request waiting for you', ['Create', 'Request type “Request a change”', 'switch off “Use request type fields”', 'Approvers: you', 'Create']],
+];
+export const FREE_PLAN_STEPS = FREE_PATH.flatMap(([, steps]) => steps);
+export const freePath = () => h('ol', { class: 'steps free' }, FREE_PATH.map(([head, steps]) => h('li', null, h('b', null, head + ': '), steps.join(' → ') + '.')));
+export const FREE_WHY = 'On the Free plan the “IT service management” template, the one with change requests, is marked Premium. The Basic one is enough:';
+export const FREE_AFTER = 'Step 3 is there because that workflow keeps the reporter and the assignee out of the approvers, and alone on a site you are the reporter. A request raised before step 3 does not list you: raise a new one. On Premium or Enterprise the “IT service management” template works as well; its change requests come with an approval step.';
 export function reproduceCard(d, act) {
   // D10 (P0 6, seat 02): when a real finding leads the screen, the recipe waits behind one line; it is open by default
   // only when the scan found nothing to show (then it is the lead), or before the first scan.
   if (act.reproOpen === false) {
     return h('section', { class: 'repro shut', 'aria-labelledby': 'reproh' },
-      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test change: about 5 min once a change waits for your approval (we measured it once: 4.5 min to build the rule). ',
+      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test request. On a new Free site the whole path, from “Create space” to the ghost on this page, took 7 min 19 s the one time we timed it. ',
         h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the 3 steps')));
   }
   const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
@@ -115,10 +126,11 @@ export function reproduceCard(d, act) {
   const day = (iso) => { const t = new Date(iso); return isNaN(t) ? '' : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
   return h('section', { class: 'repro', 'aria-labelledby': 'reproh' },
     h('div', { class: 'over' }, 'No ghost on this site yet'),
-    // D13 (r4 P0 4): the heading no longer promises a time nobody measured (the rule alone took 4.5 min the one time
-    // it was timed) and says what the records say: the vote is still pending.
+    // D13 (r4 P0 4): the heading promises no time and says what the records say: the vote is still pending.
+    // D17 (r5 P0 6): the times are those of the 2026-12-02 Free-site run (7 min 19 s, script-driven, UI only) and of the
+    // 2026-12-01 film run on the same site (approval 1.60 s by Jira's record, page +7.53 s). "About 5 min" is gone.
     h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval while your own vote is still pending'),
-    h('p', { class: 'cand' }, h('b', null, 'How long: '), 'about 5 min for the rule and the comment once a change waits for your approval (measured once: 4.5 min to build the rule; the page had opened the boards within 9 s of the comment). On a brand-new Free site the one timed run took about 25 min from install to the first ghost, with the approval step below and about 8 min lost to a frozen workflow editor.'),
+    h('p', { class: 'cand' }, h('b', null, 'How long: '), 'on a new Free site, 7 min 19 s from “Create space” to the ghost on this page, with the app already installed. That is one run (2 Dec 2026) with the clicks sent by a script, so allow more by hand. Jira decided the approval within 2.5 s of the comment and this page opened the boards 8 s after it.'),
     mb ? h('div', { class: 'rboard' },
       h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
         h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
@@ -128,7 +140,8 @@ export function reproduceCard(d, act) {
       ? 'No change on this site is a ghost yet. Make one with your own name. You need project admin on a service space whose change requests have a working approval step.'
       : 'No change from this site is listed here yet. The recipe works the same: make a ghost with your own name. You need project admin on a service space whose change requests have a working approval step.'),
     // D12: the card says what kit/JUDGES_GUIDE.md says, in today's Jira words (fresh free site, 2026-12-01).
-    h('p', { class: 'cand' }, h('b', null, 'Free plan first: '), 'the template’s change approval step is off (Change management is Premium). Turn it on: ' + FREE_PLAN_STEPS.join(' → ') + '. Then raise a NEW change with you in Approvers. A change raised before that never gets an approval.'),
+    // D17: on the new-site setup state the same path is the first step of the page, so the card does not print it twice.
+    act.freeShown ? null : [h('p', { class: 'cand' }, h('b', null, 'Free plan first: '), FREE_WHY), freePath(), h('p', { class: 'cand' }, FREE_AFTER)],
     h('ol', { class: 'steps' },
       h('li', null, h('b', null, 'Pick a change waiting for approval'), ' with you as an approver. Alone on the site? Raise it yourself: a rule approval stays a ghost.',
         scanned ? h('span', { class: 'cand' }, site.waiting.length

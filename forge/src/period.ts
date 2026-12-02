@@ -572,7 +572,7 @@ export function populationWords(cfg: ScanConfig, catalog: Catalog | undefined, l
   const parts: string[] = [];
   parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length
     ? `Request types chosen by a Jira admin: ${shown || 'none'}.`
-    : `Request types on the change issue type ("[System] Change" or "Change") whose name reads like a change (change, deploy, release): ${shown || 'none found'}.`);
+    : `Request types whose name reads like a change (change, deploy, release), on a "Change" work type ("[System] Change" or "Change") or on "Service request with approvals": ${shown || 'none found'}.`);
   parts.push('Changes with no request type on those issue types are kept.');
   if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? '' : 's'}' changes on the same issue types were left out.`);
   if (cfg.periodDays) parts.push(`The scan reads only changes updated in the last ${cfg.periodDays} days (admin setting).`);

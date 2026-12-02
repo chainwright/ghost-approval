@@ -27,13 +27,13 @@ test('P0 2: a Jira admin who is not on the viewer list may ask the MCP tool (Set
   const d = deps(j);
   await scanAll(d);
   const isAdmin = async () => true, notAdmin = async () => false;
-  assert.match(await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'admin-0001' } }, notAdmin), /^Refused: /, 'non-admin off the list: refused');
+  await assert.rejects(classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'admin-0001' } }, notAdmin), /Refused: /, 'non-admin off the list: refused');
   const out = JSON.parse(await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'admin-0001' } }, isAdmin));
   assert.equal(out.verdict, 'GHOST');
-  assert.match(await classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'admin-0001' } }, isAdmin), /^Refused: The tool does not answer for this project/, 'admins still get the project check');
-  assert.match(await classifyApproval(d, { issueKey: 'ENGS-40' }, {}, isAdmin), /^Refused: /, 'no caller id: refused even if the check says admin');
+  await assert.rejects(classifyApproval(d, { issueKey: 'PAY-1' }, { principal: { accountId: 'admin-0001' } }, isAdmin), /Refused: The tool does not answer for this project/, 'admins still get the project check');
+  await assert.rejects(classifyApproval(d, { issueKey: 'ENGS-40' }, {}, isAdmin), /Refused: /, 'no caller id: refused even if the check says admin');
   const throws = async () => { throw new Error('asUser failed'); };
-  assert.match(await classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'admin-0001' } }, throws), /^Refused: /, 'admin check failing → refused, not an error');
+  await assert.rejects(classifyApproval(d, { issueKey: 'ENGS-40' }, { principal: { accountId: 'admin-0001' } }, throws), /Refused: /, 'admin check failing → refused, not an error');
   const log: any = await d.store.get(K.mcpLog);
   assert.ok(log.calls.some((c: any) => c.outcome === 'answered:GHOST'));
   // the viewer list is not changed by an admin call

@@ -30,7 +30,7 @@ export interface Deps {
   stamp?: () => Partial<DeployStamp>;
 }
 
-export const APP_BUILD = '0.16.0-d16';
+export const APP_BUILD = '0.17.0-d17';
 
 /** D13 (r4 tie-break: one build name covered two production deploys, 2.12.0 and 2.13.0, with different first-run code).
  *  The footer names the build, the short commit the deploy was built from, and the Forge environment with its app

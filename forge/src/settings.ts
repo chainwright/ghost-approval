@@ -13,7 +13,10 @@ export interface RequestTypeInfo {
   /** The JSM ITSM change issue type ("[System] Change", or "Change" on sites whose template names it so): the default
    *  population when the admin has chosen nothing. */
   systemChange: boolean;
-  /** Name reads like a change (change / deploy / release). With systemChange, this is the default population. */
+  /** D17: the request type sits on the "Service request with approvals" work type, the one work type with an approval
+   *  step that a Free site's UI offers (Basic IT service management template). Absent on a catalogue cached before D17. */
+  approvalType?: boolean;
+  /** Name reads like a change (change / deploy / release). With systemChange or approvalType, the default population. */
   changeLike: boolean;
 }
 export interface Catalog { at: number; requestTypes: RequestTypeInfo[]; failure?: string }
@@ -25,10 +28,18 @@ export const SYSTEM_CHANGE = '[System] Change';
  *  type "Change" (untranslatedName "Change" too), not "[System] Change". Both are the change issue type. */
 export const CHANGE_ISSUE_TYPE = /^(\[System\] )?Change$/;
 export const isChangeIssueType = (t: { name?: string; untranslated?: string } | undefined): boolean => !!t && (CHANGE_ISSUE_TYPE.test((t.untranslated ?? '').trim()) || CHANGE_ISSUE_TYPE.test((t.name ?? '').trim()));
-/** D4 (Hana): default = change-like request types only, so laptop operations on "[System] Change" don't inflate the count. */
+/** D17 (Free-site walk, 2026-12-02, ../../d17/FREE_PATH_WALK.md): on the Free plan the "IT service management" template
+ *  with changes is Premium, so the UI cannot make a "Change" work type there. The "Basic IT service management" template
+ *  brings "[System] Service request with approvals" ("Service Request with Approvals" on older templates), whose workflow
+ *  has a working approval step. A request type on it whose name reads like a change is a change request by default. */
+export const APPROVAL_ISSUE_TYPE = /^(\[System\] )?Service request with approvals$/i;
+export const isApprovalIssueType = (t: { name?: string; untranslated?: string } | undefined): boolean => !!t && (APPROVAL_ISSUE_TYPE.test((t.untranslated ?? '').trim()) || APPROVAL_ISSUE_TYPE.test((t.name ?? '').trim()));
+/** D4: default = change-like request types only, so laptop operations on "[System] Change" don't inflate the count. */
 export const CHANGE_LIKE = /\b(change|changes|deploy\w*|release\w*)\b/i;
 // A catalogue cached before D4 has no changeLike field: derive it from the name rather than reading undefined as false.
-export const isDefaultChange = (r: Pick<RequestTypeInfo, 'systemChange' | 'changeLike' | 'name'>) => r.systemChange && (typeof r.changeLike === 'boolean' ? r.changeLike : CHANGE_LIKE.test(r.name));
+export const isDefaultChange = (r: Pick<RequestTypeInfo, 'systemChange' | 'approvalType' | 'changeLike' | 'name'>) => (r.systemChange || r.approvalType === true) && (typeof r.changeLike === 'boolean' ? r.changeLike : CHANGE_LIKE.test(r.name));
+/** The default population in plain words; Settings, the saved sentence and the page say it the same way. */
+export const DEFAULT_TYPES_WORDS = 'request types whose name reads like a change, on a "Change" or "Service request with approvals" work type';
 export const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
 export const NOTE_MAX = 1000;
 
@@ -42,7 +53,7 @@ async function call(deps: Deps, path: string): Promise<HttpResult> {
  *  (D11: a first visit before the service space existed cached "no request types" for an hour, so Settings stayed empty). */
 export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
   const cached = await deps.store.get<Catalog>(K.catalog);
-  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === 'boolean')) return cached;
+  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === 'boolean' && typeof r.approvalType === 'boolean')) return cached; // D17: a catalogue cached by an older build has no approvalType
   const it = await call(deps, '/rest/api/3/issuetype');
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
   const types = new Map<string, { name: string; untranslated: string }>();
@@ -60,7 +71,7 @@ export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
           const ty = types.get(String(rt.issueTypeId));
           out.push({
             id: String(rt.id), name: String(rt.name ?? ''), projectKey: String(sd.projectKey ?? ''), serviceDeskId: String(sd.id),
-            issueTypeId: String(rt.issueTypeId), issueTypeName: ty?.name ?? '', systemChange: isChangeIssueType(ty),
+            issueTypeId: String(rt.issueTypeId), issueTypeName: ty?.name ?? '', systemChange: isChangeIssueType(ty), approvalType: isApprovalIssueType(ty),
             changeLike: CHANGE_LIKE.test(String(rt.name ?? '')),
           });
         }
@@ -79,7 +90,7 @@ export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
 }
 
 /** The request types that make up the population: the admin's choice, else every change-like request type on the change
- *  issue type ("[System] Change" or "Change"). */
+ *  issue type ("[System] Change" or "Change") or, from D17, on "Service request with approvals". */
 export function effectiveChangeTypes(cfg: Pick<ScanConfig, 'changeRequestTypes'>, catalog: RequestTypeInfo[]): RequestTypeInfo[] {
   const chosen = cfg.changeRequestTypes ?? [];
   return chosen.length ? catalog.filter((r) => chosen.includes(r.id)) : catalog.filter(isDefaultChange);
@@ -90,14 +101,16 @@ export function effectiveChangeTypes(cfg: Pick<ScanConfig, 'changeRequestTypes'>
 export function noChangeTypesSentence(catalog: RequestTypeInfo[]): string {
   const head = 'No request type on this site reads like a change';
   const q = (s: string) => `"${s}"`;
-  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space from the IT service management template, then press Scan again.`;
-  const on = catalog.filter((r) => r.systemChange);
+  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space (on the Free plan: the "Basic IT service management" template; on Premium or Enterprise: "IT service management"), then press Scan again.`;
+  const on = catalog.filter((r) => r.systemChange || r.approvalType === true);
   if (on.length === 0) {
-    return `${head}: ${catalog.length} request type${catalog.length === 1 ? '' : 's'} found, none on an issue type named "Change" or "[System] Change". Tick the request types that are changes in Settings.`;
+    return `${head}: ${catalog.length} request type${catalog.length === 1 ? '' : 's'} found, none on a "Change" or "Service request with approvals" work type. Add a request type on "Service request with approvals" (the first step below), or tick the request types that are changes in Settings.`;
   }
   const types = [...new Set(on.map((r) => r.issueTypeName || 'Change'))].map(q).join(' and ');
   const names = on.slice(0, 3).map((r) => q(r.name)).join(', ') + (on.length > 3 ? ` and ${on.length - 3} more` : '');
-  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? '' : 's'} on issue type ${types}: ${names}. Tick ${on.length === 1 ? 'it' : 'them'} in Settings if ${on.length === 1 ? 'it is a change' : 'they are changes'}.`;
+  // D17: "work type" (today's Jira word) when an approvals work type is among them; the D11 wording is kept otherwise.
+  const word = on.some((r) => r.approvalType === true) ? 'work type' : 'issue type';
+  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? '' : 's'} on ${word} ${types}: ${names}. Tick ${on.length === 1 ? 'it' : 'them'} in Settings if ${on.length === 1 ? 'it is a change' : 'they are changes'}.`;
 }
 
 export interface SettingsInput {
@@ -276,7 +289,7 @@ export async function saveSettings(deps: Deps, v: AdminViewer, input: SettingsIn
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true as const,
-    sentence: `Settings saved. ${n} request type${n === 1 ? ' counts' : 's count'} as changes${next.changeRequestTypes?.length ? '' : ' (default: change-like request types on the "[System] Change" or "Change" issue type)'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : 'no exception project is set'}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? '' : 's'}. The next scan uses them.`,
+    sentence: `Settings saved. ${n} request type${n === 1 ? ' counts' : 's count'} as changes${next.changeRequestTypes?.length ? '' : ` (default: ${DEFAULT_TYPES_WORDS})`}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : 'no exception project is set'}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? '' : 's'}. The next scan uses them.`,
     action: '',
     errors: [],
   };

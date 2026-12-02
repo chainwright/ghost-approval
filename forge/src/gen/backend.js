@@ -732,7 +732,7 @@ async function snapshotsFor(deps, key) {
 }
 
 // src/ports.ts
-var APP_BUILD = "0.16.0-d16";
+var APP_BUILD = "0.17.0-d17";
 var ENV_WORDS = { PRODUCTION: "prod", DEVELOPMENT: "dev", STAGING: "staging" };
 function deployStamp(build, s) {
   const clean3 = (v, re) => typeof v === "string" && re.test(v) ? v : "";
@@ -1022,8 +1022,11 @@ function rulesFileWords(file) {
 var HOUR = 36e5;
 var CHANGE_ISSUE_TYPE = /^(\[System\] )?Change$/;
 var isChangeIssueType = (t) => !!t && (CHANGE_ISSUE_TYPE.test((t.untranslated ?? "").trim()) || CHANGE_ISSUE_TYPE.test((t.name ?? "").trim()));
+var APPROVAL_ISSUE_TYPE = /^(\[System\] )?Service request with approvals$/i;
+var isApprovalIssueType = (t) => !!t && (APPROVAL_ISSUE_TYPE.test((t.untranslated ?? "").trim()) || APPROVAL_ISSUE_TYPE.test((t.name ?? "").trim()));
 var CHANGE_LIKE = /\b(change|changes|deploy\w*|release\w*)\b/i;
-var isDefaultChange = (r) => r.systemChange && (typeof r.changeLike === "boolean" ? r.changeLike : CHANGE_LIKE.test(r.name));
+var isDefaultChange = (r) => (r.systemChange || r.approvalType === true) && (typeof r.changeLike === "boolean" ? r.changeLike : CHANGE_LIKE.test(r.name));
+var DEFAULT_TYPES_WORDS = 'request types whose name reads like a change, on a "Change" or "Service request with approvals" work type';
 var PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
 var NOTE_MAX = 1e3;
 async function call(deps, path) {
@@ -1036,7 +1039,7 @@ async function call(deps, path) {
 }
 async function loadCatalog(deps, force = false) {
   const cached = await deps.store.get(K.catalog);
-  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean")) return cached;
+  if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean" && typeof r.approvalType === "boolean")) return cached;
   const it = await call(deps, "/rest/api/3/issuetype");
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
   const types = /* @__PURE__ */ new Map();
@@ -1060,6 +1063,7 @@ async function loadCatalog(deps, force = false) {
             issueTypeId: String(rt.issueTypeId),
             issueTypeName: ty?.name ?? "",
             systemChange: isChangeIssueType(ty),
+            approvalType: isApprovalIssueType(ty),
             changeLike: CHANGE_LIKE.test(String(rt.name ?? ""))
           });
         }
@@ -1082,14 +1086,15 @@ function effectiveChangeTypes(cfg, catalog) {
 function noChangeTypesSentence(catalog) {
   const head = "No request type on this site reads like a change";
   const q = (s) => `"${s}"`;
-  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space from the IT service management template, then press Scan again.`;
-  const on = catalog.filter((r) => r.systemChange);
+  if (catalog.length === 0) return `${head}: the app found no request types at all. Create a service space (on the Free plan: the "Basic IT service management" template; on Premium or Enterprise: "IT service management"), then press Scan again.`;
+  const on = catalog.filter((r) => r.systemChange || r.approvalType === true);
   if (on.length === 0) {
-    return `${head}: ${catalog.length} request type${catalog.length === 1 ? "" : "s"} found, none on an issue type named "Change" or "[System] Change". Tick the request types that are changes in Settings.`;
+    return `${head}: ${catalog.length} request type${catalog.length === 1 ? "" : "s"} found, none on a "Change" or "Service request with approvals" work type. Add a request type on "Service request with approvals" (the first step below), or tick the request types that are changes in Settings.`;
   }
   const types = [...new Set(on.map((r) => r.issueTypeName || "Change"))].map(q).join(" and ");
   const names = on.slice(0, 3).map((r) => q(r.name)).join(", ") + (on.length > 3 ? ` and ${on.length - 3} more` : "");
-  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? "" : "s"} on issue type ${types}: ${names}. Tick ${on.length === 1 ? "it" : "them"} in Settings if ${on.length === 1 ? "it is a change" : "they are changes"}.`;
+  const word = on.some((r) => r.approvalType === true) ? "work type" : "issue type";
+  return `${head} (change, deploy, release). ${on.length} request type${on.length === 1 ? "" : "s"} on ${word} ${types}: ${names}. Tick ${on.length === 1 ? "it" : "them"} in Settings if ${on.length === 1 ? "it is a change" : "they are changes"}.`;
 }
 var strList = (v) => v === void 0 || v === null ? [] : Array.isArray(v) ? v.map((x) => String(x ?? "").trim()).filter(Boolean) : null;
 function validateSettings(input, catalog, exceptionTypes) {
@@ -1227,7 +1232,7 @@ async function saveSettings(deps, v, input) {
   const n = effectiveChangeTypes(next, cat.requestTypes).length;
   return {
     ok: true,
-    sentence: `Settings saved. ${n} request type${n === 1 ? " counts" : "s count"} as changes${next.changeRequestTypes?.length ? "" : ' (default: change-like request types on the "[System] Change" or "Change" issue type)'}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : "no exception project is set"}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? "" : "s"}. The next scan uses them.`,
+    sentence: `Settings saved. ${n} request type${n === 1 ? " counts" : "s count"} as changes${next.changeRequestTypes?.length ? "" : ` (default: ${DEFAULT_TYPES_WORDS})`}; ${next.exception ? `exceptions go to ${next.exception.projectKey} as ${next.exception.issueTypeName}` : "no exception project is set"}; ${res.value.viewers.length} viewer${res.value.viewers.length === 1 ? "" : "s"}. The next scan uses them.`,
     action: "",
     errors: []
   };
@@ -1635,7 +1640,7 @@ function populationWords(cfg, catalog, last) {
   const listed = ids.map((id) => names.get(id) ?? `request type ${id}`);
   const shown = listed.length > 6 ? `${listed.slice(0, 6).join(", ")} and ${listed.length - 6} more` : listed.join(", ");
   const parts = [];
-  parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types on the change issue type ("[System] Change" or "Change") whose name reads like a change (change, deploy, release): ${shown || "none found"}.`);
+  parts.push(cfg.changeRequestTypes && cfg.changeRequestTypes.length ? `Request types chosen by a Jira admin: ${shown || "none"}.` : `Request types whose name reads like a change (change, deploy, release), on a "Change" work type ("[System] Change" or "Change") or on "Service request with approvals": ${shown || "none found"}.`);
   parts.push("Changes with no request type on those issue types are kept.");
   if (last && last.excludedOtherType) parts.push(`${last.excludedOtherType} other request type${last.excludedOtherType === 1 ? "" : "s"}' changes on the same issue types were left out.`);
   if (cfg.periodDays) parts.push(`The scan reads only changes updated in the last ${cfg.periodDays} days (admin setting).`);
@@ -2645,6 +2650,14 @@ async function rowDetail(deps, v, key) {
 }
 
 // src/mcp.ts
+var McpRefusal = class extends Error {
+  reason;
+  constructor(reason, sentence, action) {
+    super(`Refused: ${sentence} ${action}`);
+    this.name = "McpRefusal";
+    this.reason = reason;
+  }
+};
 async function logCall(deps, e) {
   try {
     const cur = await deps.store.get(K.mcpLog) ?? { calls: [] };
@@ -2668,7 +2681,7 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
     const g = checkMcpRequest({ key, callerAccountId: caller }, { projects, callers });
     if (!g.ok) {
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
-      return `Refused: ${g.sentence} ${g.action}`;
+      throw new McpRefusal(g.reason, g.sentence, g.action);
     }
     const row = await deps.store.get(K.row(key)) ?? await classifyKey(deps, key, cfg);
     const ans = (await answersFor(deps, [row])).get(key) ?? null;
@@ -2688,7 +2701,8 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
       wasThisYou: ans ? { status: ans.status === "ratified" ? "confirmed (self-attested)" : ans.status, by: ans.by, at: ans.at, exceptionKey: ans.exceptionKey } : null,
       evidence: row.evidence
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof McpRefusal) throw e;
     deps.log("mcp: unmapped failure");
     await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: "not_measured" });
     return "Not measured: the tool could not read this change right now. Ask again in a minute.";

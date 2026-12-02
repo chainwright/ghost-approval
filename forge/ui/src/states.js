@@ -1,7 +1,7 @@
 // D: every non-happy state is one sentence + one action (PLAN craft 2). No raw error text.
 import { h, copyText } from './dom.js';
 import { flap, flipOnce } from './flap.js';
-import { reproduceCard, showReproduce } from './list.js';
+import { reproduceCard, showReproduce, freePath, FREE_WHY, FREE_AFTER } from './list.js';
 
 function eboard(lines) {
   const b = h('div', { class: 'eboard', 'aria-hidden': 'true' }, lines.map((l) => flap(l, { cls: 'sm dim', n: 18 })));
@@ -49,12 +49,14 @@ const SETUP = {
   no_approvals_field: {
     head: 'No service space with an approval step yet',
     text: 'Ghost Approval compares two records Jira keeps for an approved change request. This site has no Approvals field yet, so there is nothing to compare: that is normal on a new site.',
-    steps: ['Create a service space from the IT service management template in Jira Service Management. Its change requests come with an approval step. (Or add an approval step to a request type you already have.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
+    // D17 (r5 P0 1): step 1 is the path a Free site can click. It used to name the IT service management template only,
+    // which is marked Premium on Free (both of our fresh sites had made that space by REST).
+    steps: [() => [h('b', null, 'Create a service space whose requests have an approval step. '), FREE_WHY, freePath(), FREE_AFTER], 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
   },
   no_change_types: {
     head: 'No change request type found yet',
-    text: 'The site has approvals, but the app found no request type that reads like a change on an issue type named “Change” or “[System] Change”, so it does not know which requests to check.',
-    steps: ['Press “Choose request types” and tick the request types that are changes on this site. (Or create a service space from the IT service management template.)', 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
+    text: 'The site has approvals, but the app found no request type that reads like a change on a “Change” or “Service request with approvals” work type, so it does not know which requests to check.',
+    steps: [() => ['Press “Choose request types” and tick the request types that are changes on this site. Or add one the app finds by itself, with the Free-plan path: ', freePath(), FREE_AFTER], 'Press “Scan again” here.', 'Then make a ghost with your own name: the recipe is below.'],
   },
 };
 function setupState(d, kind, { scan, settings, found, ...rest }) {
@@ -66,14 +68,14 @@ function setupState(d, kind, { scan, settings, found, ...rest }) {
     h('p', { class: 'dp' }, S.text),
     // D11: what the scan did find on this site and the next step, in the scan's own sentence ("2 request types on issue type "Change": … Tick them in Settings").
     found ? h('p', { class: 'dp found', role: 'status' }, h('b', null, 'Found on this site: '), found) : null,
-    h('ol', { class: 'steps' }, S.steps.map((t) => h('li', null, t))),
+    h('ol', { class: 'steps' }, S.steps.map((t) => h('li', null, typeof t === 'function' ? t() : t))),
     d.admin
       ? h('div', { class: 'acts' },
         h('button', { class: 'btn pri', onclick: () => scan(true), disabled: !!run }, run ? 'Scanning…' : 'Scan again'),
         h('button', { class: 'btn', onclick: settings }, 'Choose request types'))
       : h('p', { class: 'dp' }, 'A Jira admin sets this up; the hourly re-check then reads the site on its own.'),
     h('p', { class: 'note' }, 'Nothing is wrong and nothing on the site was changed. No change was read, so nothing is shown as checked.'),
-    reproduceCard(d, { scan, ...rest, reproOpen: true }));
+    reproduceCard(d, { scan, ...rest, reproOpen: true, freeShown: true }));
 }
 
 /** No scan yet, or the population is empty. */

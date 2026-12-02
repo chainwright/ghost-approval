@@ -276,6 +276,7 @@ button.lr.sum:hover b{color:var(--ink)}
 .repro .dp{margin-bottom:12px}
 .steps{margin:0 0 16px;padding-left:22px;display:grid;gap:8px;color:var(--ink2);font-size:14.5px}
 .steps b{color:var(--ink)}.steps i{font-style:normal;font-family:"Plex Mono",monospace;font-size:13px}
+.steps .steps.free,.steps.free{margin:8px 0 10px;gap:6px}
 .steps .hl{background:var(--amb-wash);color:var(--amb-text);padding:1px 6px;border-radius:5px}
 .rec{margin:16px 0 0}.rec video{width:100%;max-width:760px;border-radius:12px;border:1px solid var(--rule2);display:block}
 .rec figcaption{margin-top:6px;font:400 11.5px/1.4 "Plex Mono",monospace;color:var(--mut)}

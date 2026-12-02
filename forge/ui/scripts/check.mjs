@@ -169,7 +169,7 @@ if (!/a\.exceptionState === 'not_configured'/.test(panel) || !/Settings → “E
 // the actor under ⋯ → Settings with its fallback, Save and enable, the free-plan step, Scan now before Freeze.
 const card = lst.slice(lst.indexOf('export function reproduceCard'), lst.indexOf('function row(r, open)'));
 for (const w of ['Space settings → Automation → Create flow → Create from scratch', "'Work item commented'", "'Approve/Decline request'", '⋯ (top right) → Settings → ', "'Actor: you'", "'User who triggered the event'", 'not Automation for Jira', "'Save and enable.'",
-  "'Free plan first: '", 'raise a NEW change with you in Approvers', "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
+  "'Free plan first: '", "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
   if (!card.includes(w)) bad(`list.js recipe card: "${w}" is missing (D12: the card and the guide say the same thing)`);
 }
 for (const [re, why] of [[/Project settings → Automation/, '"Project settings → Automation"'], [/Create rule/, '"Create rule"'], [/Rule details/, '"Rule details"'], [/on behalf of a colleague/, '"on behalf of a colleague"'], [/Turn it on\.'/, '"Turn it on."']]) {
@@ -180,12 +180,32 @@ for (const [re, why] of [[/Project settings → Automation/, '"Project settings 
 // above passed, because it looked for phrases, not for the whole ordered list. The list below is the one in
 // kit/JUDGES_GUIDE.md ("Before step 1", item 2) and in the Devpost "Free plan first" row (d13/card_vs_guide.py compares
 // the three texts step by step).
-const FREE_PLAN = ['Space settings', 'Workflows', 'the Change Management workflow', 'Edit', '“Peer review / change manager approval”', 'Update approval', 'Approvers field', 'Next', 'approved = Approve, declined = Decline', 'Add', 'Update workflow'];
-const fps = /export const FREE_PLAN_STEPS = (\[[^\]]+\]);/.exec(lst);
+// D17 (judges round build-r5, P0 1): the Free-plan path is the one walked in the Jira screens of a Free site on 2026-12-02
+// (d17/FREE_PATH_WALK.md): four chains, every click, in order. The D13 list began at "the Change Management workflow", a
+// workflow a Free site cannot get from the UI. The card and the new-site setup state print the same list from one array.
+const FREE_PATH = [
+  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'Create space']],
+  ['A request type with an approval step', ['Space settings', 'Request management', 'Request types', 'Service requests', 'Create request type', 'Create blank', 'Name “Request a change”', 'any Portal group', 'Work type “[System] Service request with approvals”', 'Add to space']],
+  ['Let yourself approve', ['Space settings', 'Request management', 'Workflows', 'Edit workflow on “Service Request Fulfilment with Approvals”', 'status “Waiting for approval”', '“1 person added to the Approvers field must approve”', 'Next', 'under “Exclude approvers from:” remove Reporter and Assignee', 'Add', 'Update workflow']],
+  ['A request waiting for you', ['Create', 'Request type “Request a change”', 'switch off “Use request type fields”', 'Approvers: you', 'Create']],
+];
+const fps = /export const FREE_PATH = (\[\n[\s\S]*?\n\]);/.exec(lst);
 const cardFree = fps ? Function(`return (${fps[1]})`)() : null;
-if (!cardFree) bad('list.js recipe card: FREE_PLAN_STEPS (the Free-plan clicks, in order) is missing (D13, r4 P0 5)');
-else if (JSON.stringify(cardFree) !== JSON.stringify(FREE_PLAN)) bad(`list.js recipe card: the Free-plan steps are not the full ordered list. Card: ${cardFree.join(' → ')} · expected: ${FREE_PLAN.join(' → ')} (D13, r4 P0 5)`);
-if (!/'Free plan first: '\), '[^']*' \+ FREE_PLAN_STEPS\.join\(' → '\) \+ '\. Then raise a NEW change with you in Approvers\./.test(card)) bad('list.js recipe card: the "Free plan first" line must print every step of FREE_PLAN_STEPS, then "raise a NEW change" (D13, r4 P0 5)');
+if (!cardFree) bad('list.js: FREE_PATH (the Free-plan clicks, in order) is missing (D17, r5 P0 1)');
+else if (JSON.stringify(cardFree) !== JSON.stringify(FREE_PATH)) bad(`list.js: the Free-plan path is not the walked one. Card: ${JSON.stringify(cardFree)} (D17, r5 P0 1)`);
+if (!/'Free plan first: '\), FREE_WHY\), freePath\(\), h\('p', \{ class: 'cand' \}, FREE_AFTER\)/.test(card)) bad('list.js recipe card: the "Free plan first" block must print FREE_WHY, every step of FREE_PATH (freePath()), then FREE_AFTER (D17, r5 P0 1)');
+const st17 = readFileSync(new URL('states.js', src), 'utf8');
+if (!/no_approvals_field: \{[\s\S]*?steps: \[\(\) => \[[^\]]*FREE_WHY, freePath\(\), FREE_AFTER\]/.test(st17)) bad('states.js: step 1 of the new-site state must be the Free-plan path (FREE_WHY, freePath(), FREE_AFTER) (D17, r5 P0 1)');
+if (!/freeShown: true/.test(st17) || !/act\.freeShown \? null/.test(card)) bad('states.js / list.js: the setup state prints the path once; the card under it must not repeat it (D17)');
+if (!/marked Premium/.test(lst) || !/Premium or Enterprise/.test(lst)) bad('list.js: the path must say why (the IT service management template is marked Premium on Free) and that the template works on Premium or Enterprise (D17)');
+for (const f of files(src)) {
+  if (!f.pathname.endsWith('.js')) continue;
+  const tt = readFileSync(f, 'utf8'); const name = f.pathname.split('/src/')[1];
+  for (const [re, why] of [[/from the IT service management template/, 'the first step as a Premium-only template (FALSE on a Free site, r5 P0 1)'], [/the Change Management workflow/, 'the Change Management workflow, which a Free site cannot make from the UI'], [/about 5 min|≈ ?5 min|4\.5 min|about 25 min/, 'the site-2 times ("about 5 min", "4.5 min", "about 25 min"), stale since the Dec 2 run (r5 P0 6)'],
+    [/can still record its disposition/, 'the pre-D16 sentence that the credited person can record their own disposition']]) {
+    if (re.test(tt)) bad(`${name}: ${why} (D17)`);
+  }
+}
 // The rule's clicks, in order, in the card's own text (markup and quotes dropped).
 const cardText = card.replace(/'\s*,\s*h\('[a-z]+',\s*(null|\{[^}]*\}),\s*'|'\),\s*'|[“”"]/g, '').replace(/\s+/g, ' ');
 let at = cardText.indexOf('Add a rule: ');
@@ -206,7 +226,7 @@ for (const f of files(src)) {
     if (re.test(tt)) bad(`${name}: ${why} (D13, r4 P0 4)`);
   }
 }
-if (!/approval while your own vote is still pending/.test(card) || !/measured once: 4\.5 min to build the rule/.test(card) || !/about 25 min from install to the first ghost/.test(card)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give the measured times (4.5 min for the rule; about 25 min on a fresh Free site) (D13, r4 P0 4)');
+if (!/approval while your own vote is still pending/.test(card) || !/7 min 19 s from “Create space” to the ghost on this page/.test(card) || !/clicks sent by a script/.test(card)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give the measured time of the Free path with how it was measured (7 min 19 s, one run, clicks sent by a script) (D17, r5 P0 6)');
 if (!/the credited person’s display name and account id/.test(aud) || !/approvers’ display names, the name of who set a disposition or froze the population/.test(aud)) bad('audit.js: the freeze box must say the credited display name IS in the fingerprint and which names are not (D13, r4 P0 4)');
 // P0 6: "complete" is as of the freeze; an open period is said to be open, on the list and in the frozen view.
 if (!/complete as of the freeze; \$\{L\.periodClosed \? 'period closed' : L\.period \? 'period still open'/.test(aud) || !/r\.completeness/.test(fzv) || !/'Period closed at the freeze'/.test(fzv) || /\? 'complete' : 'incomplete'/.test(aud)) bad('audit.js: the freeze box and the frozen view must say "complete as of the freeze" with whether the period is still open; no bare "complete" (D13, r4 P0 6)');
