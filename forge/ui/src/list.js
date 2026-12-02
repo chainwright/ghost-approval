@@ -202,7 +202,7 @@ function row(r, open) {
   disp ? h('span', { class: 'ans dsp' + (r.disposition ? '' : ' need') }, disp) : null);
 }
 
-// Default view (Hana, D4): exceptions first, in severity order; every other verdict is ONE collapsed summary row, so a
+// Default view (D4): exceptions first, in severity order; every other verdict is ONE collapsed summary row, so a
 // ghost is never one line in a wall of 584 "no approval record" rows. Filters (chips) still show any verdict in full.
 export { EXCEPTIONS };
 const GROUP_TEXT = {
