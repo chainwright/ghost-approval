@@ -5,7 +5,7 @@ const Resolver: typeof ResolverModule = (ResolverModule as any).default ?? Resol
 import { forgeDeps, viewerIsAdmin } from './forge.ts';
 import { handleUpdated } from './snapshot.ts';
 import { classifyLive, liveGate, runScan, type ScanState } from './scan.ts';
-import { panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type ScheduleHealth, type Viewer } from './page.ts';
+import { panelData, pulse, rowDetail, scanNow, setPeriod, setViewers, type Viewer } from './page.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { answerGhost, answerHow } from './loop.ts';
 import { setDisposition } from './disposition.ts';
@@ -13,7 +13,7 @@ import { K } from './keys.ts';
 import { classifyApproval } from './mcp.ts';
 import { exportFreeze, freezePopulation, getFreeze, pageWithFreeze } from './freeze.ts';
 import { clearRules, loadRules } from './rules.ts';
-import { reportCycle } from './privacy.ts';
+import { scheduledRun } from './schedule.ts';
 
 const GENERIC = { error: true, sentence: 'Something went wrong on our side. Nothing was changed.', action: 'Reload the page; if it repeats, the hourly re-check keeps the results current.' };
 
@@ -68,22 +68,7 @@ export async function onIssueUpdated(event: any): Promise<void> {
 
 /** Hourly: re-check every row of the population (a lost trigger never leaves a green row). Each run is recorded. */
 export async function onSchedule(): Promise<void> {
-  const start = new Date(forgeDeps.now()).toISOString();
-  await safe('schedule', async () => {
-    const h = (await forgeDeps.store.get<ScheduleHealth>(K.schedule)) ?? { runs: 0 };
-    h.runs += 1; h.lastStartAt = start; h.firstRunAt = h.firstRunAt ?? start;
-    h.recent = [start, ...(h.recent ?? [])].slice(0, 24);
-    await forgeDeps.store.set(K.schedule, h);
-    // D19: personal data reporting, once per 7 days, before the scan: a row dropped because its account was closed or
-    // updated is read again from Jira by the scan below. Never throws; without the scope it calls nothing.
-    await reportCycle(forgeDeps).catch(() => undefined);
-    const p = await runScan(forgeDeps, { budgetMs: 800_000, force: false });
-    h.lastEndAt = new Date(forgeDeps.now()).toISOString();
-    h.last = { phase: p.phase, done: p.done, total: p.total };
-    await forgeDeps.store.set(K.schedule, h);
-    forgeDeps.log('schedule: run', { run: h.runs, start, end: h.lastEndAt, phase: p.phase, done: p.done, total: p.total });
-    return p;
-  });
+  await safe('schedule', () => scheduledRun(forgeDeps));
 }
 
 export async function mcpClassify(payload: any, context: any): Promise<string> {

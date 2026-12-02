@@ -185,8 +185,84 @@ export interface Health {
 // D8: status, reporter and updated come with the same search (P0 5 rows, P0 8 coverage); no extra call per change.
 const SEARCH_FIELDS = (f: FieldIds) => ['summary', 'created', 'updated', 'status', 'reporter', ...[f.requestType, f.approvers, f.approverGroups].filter((x): x is string => !!x)];
 const LEASE_MS = 60_000;
+/** D20: the hourly run renews its lease this often (a third of the lease), not after every batch of five. */
+export const BEAT_MS = 20_000;
 const RESCAN_AFTER_MS = 55 * 60_000;
 const CONCURRENCY = 5;
+
+/**
+ * D20 (storage writes; measured in test/d20kv.measure.test.ts). The hourly run read every change again and wrote every
+ * row again, although on almost every run the row was the same but for its read time: 1.2 KB a change, every hour.
+ * The hourly run (runScan with thrifty) now compares the new row with the stored one. A row that differs is written
+ * as before. A row that is the same is not written; the change's key and the time it was read go into a read mark
+ * (about 20 B), stored in parts of up to SEEN_PART marks. Everything that reads a row for its read time goes through
+ * readRow / loadRows, which give the row with the later of its own time and its mark. So the page, the tool, the
+ * read check and the freeze see the same `scannedAt` and `scanId` they would have seen had the row been written.
+ * When a scan finishes, marks of earlier scans are folded away (settleMarks): a row that only an earlier mark vouches
+ * for is written once with that time, then the older parts are removed.
+ */
+export interface SeenPart { scanId: string; base: number; keys: string[]; ms: number[] }
+export const SEEN_PART = 500;
+export type ReadMarks = Map<string, { at: number; scanId: string }>;
+
+export async function loadMarks(deps: Deps): Promise<ReadMarks> {
+  const out: ReadMarks = new Map();
+  for (const { value: p } of await deps.store.list<SeenPart>(K.seenPrefix)) {
+    if (!p || !Array.isArray(p.keys)) continue;
+    p.keys.forEach((k, i) => {
+      const at = p.base + (p.ms?.[i] ?? 0);
+      const cur = out.get(k);
+      if (Number.isFinite(at) && (!cur || cur.at < at)) out.set(k, { at, scanId: p.scanId });
+    });
+  }
+  return out;
+}
+
+/** The row as last read: its own read time, or its read mark's when that is later. */
+export function withMark(row: StoredRow, marks: ReadMarks): StoredRow {
+  const m = marks.get(row.key);
+  if (!m) return row;
+  const own = Date.parse(row.scannedAt);
+  return Number.isFinite(own) && own >= m.at ? row : { ...row, scannedAt: new Date(m.at).toISOString(), scanId: m.scanId };
+}
+
+/** One stored row with its read time as last read. Pass `marks` when reading several. */
+export async function readRow(deps: Deps, key: string, marks?: ReadMarks): Promise<StoredRow | undefined> {
+  const row = await deps.store.get<StoredRow>(K.row(key));
+  return row ? withMark(row, marks ?? await loadMarks(deps)) : undefined;
+}
+
+const canon = (v: unknown): unknown => (Array.isArray(v) ? v.map(canon)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, canon((v as Record<string, unknown>)[k])])) : v);
+/** The same row but for when, and by which scan, it was read. */
+export function sameRow(a: StoredRow, b: StoredRow): boolean {
+  const bare = (r: StoredRow) => { const { scannedAt: _at, scanId: _id, ...rest } = r; return JSON.stringify(canon(rest)); };
+  return bare(a) === bare(b);
+}
+
+/** After a finished scan: fold away the read marks of every other scan. Never throws; on a failure the older marks stay. */
+async function settleMarks(deps: Deps, scanId: string): Promise<void> {
+  try {
+    const parts = await deps.store.list<SeenPart>(K.seenPrefix);
+    const older = parts.filter((x) => x.value?.scanId !== scanId);
+    if (!older.length) return;
+    const mine = new Set(parts.filter((x) => x.value?.scanId === scanId).flatMap((x) => x.value.keys ?? []));
+    const best: ReadMarks = new Map();
+    for (const { value: p } of older) (p?.keys ?? []).forEach((k, i) => {
+      const at = p.base + (p.ms?.[i] ?? 0);
+      if (!mine.has(k) && Number.isFinite(at) && (best.get(k)?.at ?? -Infinity) < at) best.set(k, { at, scanId: p.scanId });
+    });
+    for (const [key] of best) {
+      const row = await deps.store.get<StoredRow>(K.row(key));
+      if (!row) continue;
+      const next = withMark(row, best);
+      if (next !== row) await deps.store.set(K.row(key), next);
+    }
+    for (const x of older) await deps.store.del(x.key);
+  } catch (e) {
+    deps.log('scan: older read marks not folded', { name: (e as { name?: string })?.name ?? 'unknown' });
+  }
+}
 
 export function countRows(rows: Pick<StoredRow, 'verdict'>[]): Counts {
   const c: Counts = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
@@ -305,8 +381,10 @@ async function readChangelog(deps: Deps, key: string): Promise<ChangelogEntry[] 
   return toChangelog(all);
 }
 
-/** One change, end to end. Also used by the trigger (fast path) and the MCP tool when no row is stored. */
-export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: ScanConfig, scanId?: string): Promise<StoredRow> {
+/** One change, end to end. Also used by the trigger (fast path) and the MCP tool when no row is stored.
+ *  seen (D20, the hourly run only): when the new row is the stored row but for its read time, the row is not written;
+ *  seen(key, read time) is called instead, and the caller stores that as a read mark. */
+export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: ScanConfig, scanId?: string, seen?: (key: string, at: number) => void): Promise<StoredRow> {
   let e: QueueEntry;
   if (typeof entry === 'string') {
     const f = await discoverFields(deps);
@@ -344,6 +422,10 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
   if (created) stored.createdAt = created;
   const votes = approverVotes(approvals, snapshot);
   if (votes.length) stored.approvers = votes;
+  if (seen) {
+    const prev = await deps.store.get<StoredRow>(K.row(key));
+    if (prev && sameRow(prev, stored)) { seen(key, Date.parse(stored.scannedAt)); return stored; }
+  }
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -508,8 +590,19 @@ function progressOf(s: ScanState, busy = false): ScanProgress {
  * Advance the scan until budgetMs runs out. force = start a new scan even if the last one is fresh.
  * Called by the hourly scheduled trigger (re-check of every row), by the page's "Scan now" and, D18, by the live path
  * when an approval lands in a population the last scan did not read (classifyLive).
+ *
+ * thrifty (D20) = how the hourly run calls it: one long invocation that most often finds nothing changed. It reads
+ * Jira exactly as before and stores less:
+ *  - a row that is the same but for its read time is not written; a read mark is (see SeenPart);
+ *  - the queue and the cursor stay in memory and are stored when the invocation stops before the scan is finished
+ *    (out of budget), so the next invocation goes on from there, as before. An invocation that finishes the scan never
+ *    stores the queue. One that dies without stopping leaves the state as last stored: the same scan starts over from
+ *    there once the lease runs out (rows already written stay; reads are repeated, nothing is lost);
+ *  - the lease is renewed every BEAT_MS, not after every batch; a second scan is refused while it holds, as before;
+ *  - the ledger is written only when its list of keys differs.
+ * Without thrifty ("Scan now", the live path) every step is stored as it was before D20.
  */
-export async function runScan(deps: Deps, opts: { budgetMs: number; force?: boolean; freshCatalog?: boolean }): Promise<ScanProgress> {
+export async function runScan(deps: Deps, opts: { budgetMs: number; force?: boolean; freshCatalog?: boolean; thrifty?: boolean }): Promise<ScanProgress> {
   const t0 = deps.now();
   const cfg = await getConfig(deps);
   let s = await deps.store.get<ScanState>(K.scanState);
@@ -536,7 +629,30 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   }
   if (!s || s.phase === 'done' || s.phase === 'failed') return progressOf(s!);
 
+  const thrifty = !!opts.thrifty;
   const lease = async () => { s!.leaseUntil = deps.now() + LEASE_MS; await deps.store.set(K.scanState, s); };
+  // thrifty: `kept` is the state as it is in storage (it matches the stored queue); only its lease is renewed.
+  let kept: ScanState = s;
+  let keptAt = 0;
+  const beat = async () => {
+    if (deps.now() - keptAt < BEAT_MS) return;
+    kept = { ...kept, leaseUntil: deps.now() + LEASE_MS };
+    await deps.store.set(K.scanState, kept);
+    keptAt = deps.now();
+  };
+  const unchanged: [string, number][] = [];
+  const seen = thrifty ? (key: string, at: number) => { unchanged.push([key, at]); } : undefined;
+  /** Store the read marks gathered since the state was last stored. A part that is refused is logged; its changes then
+   *  have no fresh row and no mark, and the scan reports them as not read. */
+  const storeMarks = async (from: number) => {
+    for (let i = 0; i < unchanged.length; i += SEEN_PART) {
+      const part = unchanged.slice(i, i + SEEN_PART);
+      const base = part[0]![1];
+      await deps.store.set(K.seen(s!.id, from + i), { scanId: s!.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) } satisfies SeenPart)
+        .catch((e) => deps.log('scan: read marks not stored', { marks: part.length, name: (e as { name?: string })?.name ?? 'unknown' }));
+    }
+    unchanged.length = 0;
+  };
   let queue = await loadQueue(deps, s);
   // D12: a write the storage refuses ends this scan with a sentence and removes what it had written; the rows and the
   // ledger of the last finished scan are not touched.
@@ -551,6 +667,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   // A state an older build left mid-scan holds its queue inside: move it to its own values before going on.
   if (s.queue) { try { await saveQueue(deps, s, queue); } catch (e) { return refused(e); } }
   try { await lease(); } catch (e) { return refused(e); }
+  kept = JSON.parse(JSON.stringify(s)) as ScanState; keptAt = deps.now();
   const f = await discoverFields(deps);
   const left = () => opts.budgetMs - (deps.now() - t0);
 
@@ -584,32 +701,46 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     }
     if (!more || s.truncated) { delete s.nextPageToken; s.phase = 'classify'; }
     else s.nextPageToken = String(r.body.nextPageToken);
-    try { await saveQueue(deps, s, queue); await lease(); } catch (e) { return refused(e); }
+    try { if (thrifty) await beat(); else { await saveQueue(deps, s, queue); await lease(); } } catch (e) { return refused(e); }
   }
 
   while (s.phase === 'classify' && left() > 4000) {
     const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
     if (batch.length === 0) { s.phase = 'done'; break; }
-    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id).catch(() => {
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id, seen).catch(() => {
       // D16 (r4 P0 7): counted, not only logged. What the scan could not read is worked out again from the rows when it finishes.
       s!.failed = (s!.failed ?? 0) + 1;
       deps.log('scan: classify failed', { key: e[0], failed: s!.failed });
     })));
     s.cursor += batch.length;
     if (s.cursor >= queue.length) s.phase = 'done';
-    await lease();
+    if (thrifty) await beat(); else await lease();
   }
 
-  if (s.phase === 'done') await finish(deps, s, queue);
+  if (thrifty) {
+    // Stopping before the end: the queue goes to storage now, so the next invocation goes on from this cursor.
+    if (s.phase === 'search' || s.phase === 'classify') { try { await saveQueue(deps, s, queue); } catch (e) { return refused(e); } }
+    else {
+      // Finished (or the search failed): the count is kept, the queue itself is not needed again.
+      s.queued = queue.length;
+      if (s.queueParts) { await dropQueues(deps, s.id, true).catch(() => undefined); s.queueParts = 0; }
+    }
+    await storeMarks(kept.cursor);
+  }
+  if (s.phase === 'done') await finish(deps, s, queue, thrifty);
   delete s.leaseUntil;
   await deps.store.set(K.scanState, s);
   return progressOf(s);
 }
 
-async function finish(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<void> {
+async function finish(deps: Deps, s: ScanState, queue: QueueEntry[], thrifty = false): Promise<void> {
   s.finishedAt = new Date(deps.now()).toISOString();
   const keys = queue.map((e) => e[0]);
-  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
+  // D20: the hourly run leaves a ledger whose list of keys is the same (same keys, same order) as it is; its scanId and
+  // time then name the scan that last changed the list. Nothing reads those two.
+  const had = thrifty ? await deps.store.get<{ keys: string[] }>(K.ledger) : undefined;
+  const sameList = !!had && Array.isArray(had.keys) && had.keys.length === keys.length && had.keys.every((k, i) => k === keys[i]);
+  if (!sameList) await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
   const rows = await loadRows(deps, keys);
   // D16 (r4 P0 7): reconcile the rows with this scan's own list. A change whose classify failed has no row, or the row an
   // earlier scan left; both are unread, said on the page and refused by the freeze.
@@ -627,6 +758,7 @@ async function finish(deps: Deps, s: ScanState, queue: QueueEntry[]): Promise<vo
     },
   };
   await deps.store.set(K.health, health);
+  await settleMarks(deps, s.id);
 }
 
 /** D11 (fresh-site test, deviation 7): a freeze is made from stored rows, so a change created or updated after the last
@@ -652,6 +784,7 @@ export async function catchUp(deps: Deps, last: NonNullable<Health['lastScan']>,
   const ledger = (await deps.store.get<{ scanId: string; at: string; keys: string[] }>(K.ledger)) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
   const inLedger = new Set(ledger.keys);
   const stale: QueueEntry[] = [];
+  const marks = await loadMarks(deps);
   let reachedScan = false;
   for (const issue of r.body.issues) {
     const e = entryFrom(issue, f);
@@ -660,7 +793,7 @@ export async function catchUp(deps: Deps, last: NonNullable<Health['lastScan']>,
     if (!Number.isFinite(upd) || upd <= since) { reachedScan = true; break; }
     if (keep && e[1] && !keep.has(e[1])) continue;
     if (createdBeforeMs !== undefined && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
-    const row = await deps.store.get<StoredRow>(K.row(e[0]));
+    const row = await readRow(deps, e[0], marks);
     // Already read after its last update (by the scan itself, or by the trigger at the approval moment).
     if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
     stale.push(e);
@@ -682,7 +815,9 @@ export async function catchUp(deps: Deps, last: NonNullable<Health['lastScan']>,
 
 export async function loadRows(deps: Deps, keys?: string[]): Promise<StoredRow[]> {
   const all = await deps.store.list<StoredRow>(K.rowPrefix);
-  const rows = all.map((x) => x.value);
+  // D20: each row with its read time as last read (a row the hourly run found unchanged has a read mark, not a new copy).
+  const marks = await loadMarks(deps);
+  const rows = all.map((x) => (marks.size ? withMark(x.value, marks) : x.value));
   if (!keys) return rows;
   const want = new Set(keys);
   return rows.filter((r) => want.has(r.key));

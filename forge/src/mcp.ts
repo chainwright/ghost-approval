@@ -4,7 +4,7 @@
 import type { Deps } from './ports.ts';
 import { K } from './keys.ts';
 import { checkMcpRequest } from './core-adapter.ts';
-import { classifyKey, getConfig, type StoredRow } from './scan.ts';
+import { classifyKey, getConfig, readRow } from './scan.ts';
 import { getViewers, toPageRow } from './page.ts';
 import { answersFor } from './loop.ts';
 
@@ -50,7 +50,7 @@ export async function classifyApproval(deps: Deps, payload: any, context: any, i
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       throw new McpRefusal(g.reason, g.sentence, g.action);
     }
-    const row = (await deps.store.get<StoredRow>(K.row(key))) ?? (await classifyKey(deps, key, cfg));
+    const row = (await readRow(deps, key)) ?? (await classifyKey(deps, key, cfg));
     const ans = (await answersFor(deps, [row])).get(key) ?? null;
     const p = toPageRow(row, ans);
     await logCall(deps, { at, caller: short, key, outcome: `answered:${p.verdict}` });

@@ -52,7 +52,12 @@ async function call(deps: Deps, path: string): Promise<HttpResult> {
 /** Every JSM request type with its issue type. Cached 1 h; a failed read is never cached, and neither is an empty one
  *  (D11: a first visit before the service space existed cached "no request types" for an hour, so Settings stayed empty). */
 export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
-  const cached = await deps.store.get<Catalog>(K.catalog);
+  let cached = await deps.store.get<Catalog>(K.catalog);
+  // D20: a catalogue read again and found the same is not written again; only the time of that read is (K.catalogAt).
+  if (!force && cached && deps.now() - cached.at >= HOUR) {
+    const again = (await deps.store.get<{ at: number }>(K.catalogAt))?.at;
+    if (typeof again === 'number' && again > cached.at) cached = { ...cached, at: again };
+  }
   if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === 'boolean' && typeof r.approvalType === 'boolean')) return cached; // D17: a catalogue cached by an older build has no approvalType
   const it = await call(deps, '/rest/api/3/issuetype');
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
@@ -84,8 +89,10 @@ export async function loadCatalog(deps: Deps, force = false): Promise<Catalog> {
   }
   const cat: Catalog = { at: deps.now(), requestTypes: out };
   // D11: an empty list is never kept (and an empty one kept by an older build is dropped), so the next read asks Jira again.
-  if (out.length > 0) await deps.store.set(K.catalog, cat);
-  else if (cached) await deps.store.del(K.catalog);
+  if (out.length > 0) {
+    if (cached && !cached.failure && JSON.stringify(cached.requestTypes) === JSON.stringify(out)) await deps.store.set(K.catalogAt, { at: cat.at });
+    else await deps.store.set(K.catalog, cat);
+  } else if (cached) await deps.store.del(K.catalog);
   return cat;
 }
 

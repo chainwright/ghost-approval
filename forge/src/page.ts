@@ -7,7 +7,7 @@
 import type { Deps } from './ports.ts';
 import { APP_BUILD, deployStamp } from './ports.ts';
 import { K } from './keys.ts';
-import { countRows, countsLine, getConfig, loadRows, queuedOf, readCheck, runScan, setupOf, unreadWords, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
+import { countRows, countsLine, getConfig, loadRows, queuedOf, readCheck, readRow, runScan, setupOf, unreadWords, type Health, type LivePulse, type ScanState, type StoredRow, type ScanProgress } from './scan.ts';
 import { SEVERITY, EXCEPTION_VERDICTS, type VerdictClass } from './core-adapter.ts';
 import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
 import { ACCOUNT_ID } from './ids.ts';
@@ -231,7 +231,7 @@ export interface ScheduleHealth { runs: number; firstRunAt?: string; lastStartAt
 /** Issue panel: the row for this change; "Was this you?" for the credited person on a ghost row, with the answer once given. */
 export async function panelData(deps: Deps, v: Viewer, issueKey: string | undefined) {
   if (!issueKey) return { show: false, sentence: 'No work item in view.' };
-  const row = await deps.store.get<StoredRow>(K.row(issueKey));
+  const row = await readRow(deps, issueKey);
   const acc = await access(deps, v);
   const isCredited = !!row?.credited && !!v.accountId && row.credited.accountId === v.accountId;
   if (!acc.allowed && !isCredited) return { show: false, sentence: 'Ghost Approval results are shown to the people on its viewer list.' };
@@ -281,7 +281,7 @@ export async function rowDetail(deps: Deps, v: Viewer, key: unknown) {
   if (!acc.allowed) return NOT_ALLOWED;
   const k = String(key ?? '').trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(k)) return { ok: false, sentence: 'That is not a work item key.', action: 'Open a change from the list.' };
-  const row = await deps.store.get<StoredRow>(K.row(k));
+  const row = await readRow(deps, k);
   if (!row) return { ok: false, sentence: 'This change is not in the last scan.', action: 'Run a scan, then open it again.' };
   const stored = await deps.store.get<StoredAnswer>(K.answer(k));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? 'unknown') ? toPublic(stored) : null;

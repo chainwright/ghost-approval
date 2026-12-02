@@ -148,6 +148,9 @@ var K = {
   scanQueue: (scanId, i) => `scan:q:${scanId}:${i}`,
   // D12: the scan's queue, cut by size (KVS value limit)
   scanQueuePrefix: "scan:q:",
+  seen: (scanId, from) => `scan:seen:${scanId}:${from}`,
+  // D20: read marks of the hourly run (scan.ts SeenPart): changes read again and found unchanged
+  seenPrefix: "scan:seen:",
   ledger: "scan:ledger",
   // { scanId, at, keys: string[] }
   health: "health",
@@ -163,6 +166,8 @@ var K = {
   // D6: last change classified at the approval moment (the page polls it to flip live)          // last rovo:mcp calls: time, caller (shortened), key, outcome
   catalog: "cfg:catalog",
   // request-type catalogue, cached 1 h (Settings + population)
+  catalogAt: "cfg:catalog:at",
+  // D20: { at } when the catalogue was last read from Jira and found unchanged (the catalogue itself is not written again)
   liveAsk: "live:asked",
   // D18: { asked: {requestTypeId: time}, reads: time[] } bound on catalogue reads by the live path
   snap: (key) => `snap:${key}`,
@@ -1100,7 +1105,11 @@ async function call(deps, path) {
   return r;
 }
 async function loadCatalog(deps, force = false) {
-  const cached = await deps.store.get(K.catalog);
+  let cached = await deps.store.get(K.catalog);
+  if (!force && cached && deps.now() - cached.at >= HOUR) {
+    const again = (await deps.store.get(K.catalogAt))?.at;
+    if (typeof again === "number" && again > cached.at) cached = { ...cached, at: again };
+  }
   if (!force && cached && !cached.failure && cached.requestTypes.length > 0 && deps.now() - cached.at < HOUR && cached.requestTypes.every((r) => typeof r.changeLike === "boolean" && typeof r.approvalType === "boolean")) return cached;
   const it = await call(deps, "/rest/api/3/issuetype");
   if (it.status !== 200 || !Array.isArray(it.body)) return { at: deps.now(), requestTypes: [], failure: "The app can't read the issue types, so the population of changes is unknown." };
@@ -1137,8 +1146,10 @@ async function loadCatalog(deps, force = false) {
     start += 50;
   }
   const cat = { at: deps.now(), requestTypes: out };
-  if (out.length > 0) await deps.store.set(K.catalog, cat);
-  else if (cached) await deps.store.del(K.catalog);
+  if (out.length > 0) {
+    if (cached && !cached.failure && JSON.stringify(cached.requestTypes) === JSON.stringify(out)) await deps.store.set(K.catalogAt, { at: cat.at });
+    else await deps.store.set(K.catalog, cat);
+  } else if (cached) await deps.store.del(K.catalog);
   return cat;
 }
 function effectiveChangeTypes(cfg, catalog) {
@@ -1771,8 +1782,62 @@ function approverVotes(approvals, snapshot) {
 }
 var SEARCH_FIELDS = (f) => ["summary", "created", "updated", "status", "reporter", ...[f.requestType, f.approvers, f.approverGroups].filter((x) => !!x)];
 var LEASE_MS = 6e4;
+var BEAT_MS = 2e4;
 var RESCAN_AFTER_MS = 55 * 6e4;
 var CONCURRENCY = 5;
+var SEEN_PART = 500;
+async function loadMarks(deps) {
+  const out = /* @__PURE__ */ new Map();
+  for (const { value: p } of await deps.store.list(K.seenPrefix)) {
+    if (!p || !Array.isArray(p.keys)) continue;
+    p.keys.forEach((k, i) => {
+      const at = p.base + (p.ms?.[i] ?? 0);
+      const cur = out.get(k);
+      if (Number.isFinite(at) && (!cur || cur.at < at)) out.set(k, { at, scanId: p.scanId });
+    });
+  }
+  return out;
+}
+function withMark(row, marks) {
+  const m = marks.get(row.key);
+  if (!m) return row;
+  const own = Date.parse(row.scannedAt);
+  return Number.isFinite(own) && own >= m.at ? row : { ...row, scannedAt: new Date(m.at).toISOString(), scanId: m.scanId };
+}
+async function readRow(deps, key, marks) {
+  const row = await deps.store.get(K.row(key));
+  return row ? withMark(row, marks ?? await loadMarks(deps)) : void 0;
+}
+var canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+function sameRow(a, b) {
+  const bare = (r) => {
+    const { scannedAt: _at, scanId: _id, ...rest } = r;
+    return JSON.stringify(canon(rest));
+  };
+  return bare(a) === bare(b);
+}
+async function settleMarks(deps, scanId) {
+  try {
+    const parts = await deps.store.list(K.seenPrefix);
+    const older = parts.filter((x) => x.value?.scanId !== scanId);
+    if (!older.length) return;
+    const mine = new Set(parts.filter((x) => x.value?.scanId === scanId).flatMap((x) => x.value.keys ?? []));
+    const best = /* @__PURE__ */ new Map();
+    for (const { value: p } of older) (p?.keys ?? []).forEach((k, i) => {
+      const at = p.base + (p.ms?.[i] ?? 0);
+      if (!mine.has(k) && Number.isFinite(at) && (best.get(k)?.at ?? -Infinity) < at) best.set(k, { at, scanId: p.scanId });
+    });
+    for (const [key] of best) {
+      const row = await deps.store.get(K.row(key));
+      if (!row) continue;
+      const next = withMark(row, best);
+      if (next !== row) await deps.store.set(K.row(key), next);
+    }
+    for (const x of older) await deps.store.del(x.key);
+  } catch (e) {
+    deps.log("scan: older read marks not folded", { name: e?.name ?? "unknown" });
+  }
+}
 function countRows(rows) {
   const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
   for (const r of rows) {
@@ -1868,7 +1933,7 @@ async function readChangelog(deps, key) {
   }
   return toChangelog(all);
 }
-async function classifyKey(deps, entry, cfg, scanId) {
+async function classifyKey(deps, entry, cfg, scanId, seen) {
   let e;
   if (typeof entry === "string") {
     const f = await discoverFields(deps);
@@ -1912,6 +1977,13 @@ async function classifyKey(deps, entry, cfg, scanId) {
   if (created) stored.createdAt = created;
   const votes = approverVotes(approvals, snapshot);
   if (votes.length) stored.approvers = votes;
+  if (seen) {
+    const prev = await deps.store.get(K.row(key));
+    if (prev && sameRow(prev, stored)) {
+      seen(key, Date.parse(stored.scannedAt));
+      return stored;
+    }
+  }
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -2046,9 +2118,30 @@ async function runScan(deps, opts) {
     s.jql = buildJql(pop.ids, cfg.periodDays);
   }
   if (!s || s.phase === "done" || s.phase === "failed") return progressOf(s);
+  const thrifty = !!opts.thrifty;
   const lease = async () => {
     s.leaseUntil = deps.now() + LEASE_MS;
     await deps.store.set(K.scanState, s);
+  };
+  let kept = s;
+  let keptAt = 0;
+  const beat = async () => {
+    if (deps.now() - keptAt < BEAT_MS) return;
+    kept = { ...kept, leaseUntil: deps.now() + LEASE_MS };
+    await deps.store.set(K.scanState, kept);
+    keptAt = deps.now();
+  };
+  const unchanged = [];
+  const seen = thrifty ? (key, at) => {
+    unchanged.push([key, at]);
+  } : void 0;
+  const storeMarks = async (from) => {
+    for (let i = 0; i < unchanged.length; i += SEEN_PART) {
+      const part = unchanged.slice(i, i + SEEN_PART);
+      const base = part[0][1];
+      await deps.store.set(K.seen(s.id, from + i), { scanId: s.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) }).catch((e) => deps.log("scan: read marks not stored", { marks: part.length, name: e?.name ?? "unknown" }));
+    }
+    unchanged.length = 0;
   };
   let queue = await loadQueue(deps, s);
   const refused = async (e) => {
@@ -2080,6 +2173,8 @@ async function runScan(deps, opts) {
   } catch (e) {
     return refused(e);
   }
+  kept = JSON.parse(JSON.stringify(s));
+  keptAt = deps.now();
   const f = await discoverFields(deps);
   const left = () => opts.budgetMs - (deps.now() - t0);
   while (s.phase === "search" && left() > 3e3) {
@@ -2094,15 +2189,15 @@ async function runScan(deps, opts) {
       break;
     }
     const keep = s.requestTypeIds ? new Set(s.requestTypeIds) : null;
-    const seen = new Set(queue.map((q) => q[0]));
+    const seen2 = new Set(queue.map((q) => q[0]));
     for (const issue of r.body?.issues ?? []) {
       const e = entryFrom(issue, f);
-      if (seen.has(e[0])) continue;
+      if (seen2.has(e[0])) continue;
       if (keep && e[1] && !keep.has(e[1])) {
         s.excludedOtherType = (s.excludedOtherType ?? 0) + 1;
         continue;
       }
-      seen.add(e[0]);
+      seen2.add(e[0]);
       queue.push(e);
     }
     const more = !!r.body?.nextPageToken && r.body?.isLast !== true;
@@ -2117,8 +2212,11 @@ async function runScan(deps, opts) {
       s.phase = "classify";
     } else s.nextPageToken = String(r.body.nextPageToken);
     try {
-      await saveQueue(deps, s, queue);
-      await lease();
+      if (thrifty) await beat();
+      else {
+        await saveQueue(deps, s, queue);
+        await lease();
+      }
     } catch (e) {
       return refused(e);
     }
@@ -2129,23 +2227,42 @@ async function runScan(deps, opts) {
       s.phase = "done";
       break;
     }
-    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id).catch(() => {
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id, seen).catch(() => {
       s.failed = (s.failed ?? 0) + 1;
       deps.log("scan: classify failed", { key: e[0], failed: s.failed });
     })));
     s.cursor += batch.length;
     if (s.cursor >= queue.length) s.phase = "done";
-    await lease();
+    if (thrifty) await beat();
+    else await lease();
   }
-  if (s.phase === "done") await finish(deps, s, queue);
+  if (thrifty) {
+    if (s.phase === "search" || s.phase === "classify") {
+      try {
+        await saveQueue(deps, s, queue);
+      } catch (e) {
+        return refused(e);
+      }
+    } else {
+      s.queued = queue.length;
+      if (s.queueParts) {
+        await dropQueues(deps, s.id, true).catch(() => void 0);
+        s.queueParts = 0;
+      }
+    }
+    await storeMarks(kept.cursor);
+  }
+  if (s.phase === "done") await finish(deps, s, queue, thrifty);
   delete s.leaseUntil;
   await deps.store.set(K.scanState, s);
   return progressOf(s);
 }
-async function finish(deps, s, queue) {
+async function finish(deps, s, queue, thrifty = false) {
   s.finishedAt = new Date(deps.now()).toISOString();
   const keys = queue.map((e) => e[0]);
-  await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
+  const had = thrifty ? await deps.store.get(K.ledger) : void 0;
+  const sameList = !!had && Array.isArray(had.keys) && had.keys.length === keys.length && had.keys.every((k, i) => k === keys[i]);
+  if (!sameList) await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
   const rows = await loadRows(deps, keys);
   const rc = readCheck(keys, rows, s.startedAt);
   if (rc.unread.length) {
@@ -2180,6 +2297,7 @@ async function finish(deps, s, queue) {
     }
   };
   await deps.store.set(K.health, health);
+  await settleMarks(deps, s.id);
 }
 var CATCH_UP_MAX = 20;
 var CATCH_UP_PAGE = 100;
@@ -2198,6 +2316,7 @@ async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
   const ledger = await deps.store.get(K.ledger) ?? { scanId: last.id, at: last.finishedAt, keys: [] };
   const inLedger = new Set(ledger.keys);
   const stale = [];
+  const marks = await loadMarks(deps);
   let reachedScan = false;
   for (const issue of r.body.issues) {
     const e = entryFrom(issue, f);
@@ -2208,7 +2327,7 @@ async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
     }
     if (keep && e[1] && !keep.has(e[1])) continue;
     if (createdBeforeMs !== void 0 && e[5] && Date.parse(e[5]) >= createdBeforeMs) continue;
-    const row = await deps.store.get(K.row(e[0]));
+    const row = await readRow(deps, e[0], marks);
     if (row && inLedger.has(e[0]) && Date.parse(row.scannedAt) >= upd) continue;
     stale.push(e);
   }
@@ -2231,7 +2350,8 @@ async function catchUp(deps, last, issueTypeIds, createdBeforeMs) {
 }
 async function loadRows(deps, keys) {
   const all = await deps.store.list(K.rowPrefix);
-  const rows = all.map((x) => x.value);
+  const marks = await loadMarks(deps);
+  const rows = all.map((x) => marks.size ? withMark(x.value, marks) : x.value);
   if (!keys) return rows;
   const want = new Set(keys);
   return rows.filter((r) => want.has(r.key));
@@ -2519,10 +2639,10 @@ async function setDisposition(deps, v, input) {
   const displayName = await displayNameOf(deps, v.accountId, namesFromRows([row]));
   const entry = { value: o.value, reason, by: { accountId: v.accountId, displayName }, byIsCredited: false, at };
   const prev = await deps.store.get(K.disp(key));
-  const sameRow = prev && prev.transitionId === transitionOf(row);
-  if (sameRow && prev.value === entry.value && prev.reason === entry.reason) return { ok: true, disposition: toPublicDisposition(prev), sentence: "That disposition is already recorded.", action: "" };
+  const sameRow2 = prev && prev.transitionId === transitionOf(row);
+  if (sameRow2 && prev.value === entry.value && prev.reason === entry.reason) return { ok: true, disposition: toPublicDisposition(prev), sentence: "That disposition is already recorded.", action: "" };
   const { key: _k, transitionId: _t, verdict: _v, history: _h, ...prevEntry } = prev ?? {};
-  const stored = { ...entry, key, transitionId: transitionOf(row), verdict: row.verdict, history: sameRow ? [prevEntry, ...prev.history].slice(0, HISTORY_MAX) : [] };
+  const stored = { ...entry, key, transitionId: transitionOf(row), verdict: row.verdict, history: sameRow2 ? [prevEntry, ...prev.history].slice(0, HISTORY_MAX) : [] };
   await deps.store.set(K.disp(key), stored);
   deps.log("disposition: stored", { key, value: stored.value, changes: stored.history.length });
   return {
@@ -2554,7 +2674,7 @@ async function storedAccounts(deps) {
     const ms2 = Number.isFinite(t) ? t : deps.now();
     if (!at.has(id) || at.get(id) < ms2) at.set(id, ms2);
   };
-  for (const { value: r } of await deps.store.list(K.rowPrefix)) {
+  for (const r of await loadRows(deps)) {
     if (!r) continue;
     add(r.credited?.accountId, r.scannedAt);
     for (const s of r.approvers ?? []) for (const v of s.votes) add(v.accountId, r.scannedAt);
@@ -2866,7 +2986,7 @@ async function setPeriod(deps, v, periodDays) {
 }
 async function panelData(deps, v, issueKey) {
   if (!issueKey) return { show: false, sentence: "No work item in view." };
-  const row = await deps.store.get(K.row(issueKey));
+  const row = await readRow(deps, issueKey);
   const acc = await access(deps, v);
   const isCredited = !!row?.credited && !!v.accountId && row.credited.accountId === v.accountId;
   if (!acc.allowed && !isCredited) return { show: false, sentence: "Ghost Approval results are shown to the people on its viewer list." };
@@ -2909,7 +3029,7 @@ async function rowDetail(deps, v, key) {
   if (!acc.allowed) return NOT_ALLOWED;
   const k = String(key ?? "").trim().toUpperCase();
   if (!/^[A-Z][A-Z0-9_]{0,49}-[1-9]\d{0,9}$/.test(k)) return { ok: false, sentence: "That is not a work item key.", action: "Open a change from the list." };
-  const row = await deps.store.get(K.row(k));
+  const row = await readRow(deps, k);
   if (!row) return { ok: false, sentence: "This change is not in the last scan.", action: "Run a scan, then open it again." };
   const stored = await deps.store.get(K.answer(k));
   const answer = stored && stored.transitionId === (row.evidence.approvalTransitionId ?? "unknown") ? toPublic(stored) : null;
@@ -2975,7 +3095,7 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       throw new McpRefusal(g.reason, g.sentence, g.action);
     }
-    const row = await deps.store.get(K.row(key)) ?? await classifyKey(deps, key, cfg);
+    const row = await readRow(deps, key) ?? await classifyKey(deps, key, cfg);
     const ans = (await answersFor(deps, [row])).get(key) ?? null;
     const p = toPageRow(row, ans);
     await logCall(deps, { at, caller: short, key, outcome: `answered:${p.verdict}` });
@@ -3209,6 +3329,25 @@ async function pageWithFreeze(deps, v, payload) {
   return { ...d, frozen: await latestFreezeSummary(deps) };
 }
 
+// src/schedule.ts
+var SCHEDULE_BUDGET_MS = 8e5;
+async function scheduledRun(deps) {
+  const start = new Date(deps.now()).toISOString();
+  const h = await deps.store.get(K.schedule) ?? { runs: 0 };
+  h.runs += 1;
+  h.lastStartAt = start;
+  h.firstRunAt = h.firstRunAt ?? start;
+  h.recent = [start, ...h.recent ?? []].slice(0, 24);
+  await deps.store.set(K.schedule, h);
+  await reportCycle(deps).catch(() => void 0);
+  const p = await runScan(deps, { budgetMs: SCHEDULE_BUDGET_MS, force: false, thrifty: true });
+  h.lastEndAt = new Date(deps.now()).toISOString();
+  h.last = { phase: p.phase, done: p.done, total: p.total };
+  await deps.store.set(K.schedule, h);
+  deps.log("schedule: run", { run: h.runs, start, end: h.lastEndAt, phase: p.phase, done: p.done, total: p.total });
+  return p;
+}
+
 // src/index.ts
 var Resolver = import_resolver.default.default ?? import_resolver.default;
 var GENERIC = { error: true, sentence: "Something went wrong on our side. Nothing was changed.", action: "Reload the page; if it repeats, the hourly re-check keeps the results current." };
@@ -3254,22 +3393,7 @@ async function onIssueUpdated(event) {
   if (go) await safe("livePath", () => classifyLive(forgeDeps, r.key, { scanBudgetMs: Math.max(0, LIVE_INVOCATION_MS - (forgeDeps.now() - t0)) }));
 }
 async function onSchedule() {
-  const start = new Date(forgeDeps.now()).toISOString();
-  await safe("schedule", async () => {
-    const h = await forgeDeps.store.get(K.schedule) ?? { runs: 0 };
-    h.runs += 1;
-    h.lastStartAt = start;
-    h.firstRunAt = h.firstRunAt ?? start;
-    h.recent = [start, ...h.recent ?? []].slice(0, 24);
-    await forgeDeps.store.set(K.schedule, h);
-    await reportCycle(forgeDeps).catch(() => void 0);
-    const p = await runScan(forgeDeps, { budgetMs: 8e5, force: false });
-    h.lastEndAt = new Date(forgeDeps.now()).toISOString();
-    h.last = { phase: p.phase, done: p.done, total: p.total };
-    await forgeDeps.store.set(K.schedule, h);
-    forgeDeps.log("schedule: run", { run: h.runs, start, end: h.lastEndAt, phase: p.phase, done: p.done, total: p.total });
-    return p;
-  });
+  await safe("schedule", () => scheduledRun(forgeDeps));
 }
 async function mcpClassify(payload, context) {
   return classifyApproval(forgeDeps, payload, context, viewerIsAdmin);

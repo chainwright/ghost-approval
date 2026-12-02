@@ -21,7 +21,7 @@
 import type { Deps, PersonalDataUpdate } from './ports.ts';
 import { K } from './keys.ts';
 import { ACCOUNT_ID } from './ids.ts';
-import type { StoredRow } from './scan.ts';
+import { loadRows, type StoredRow } from './scan.ts';
 import type { StoredDisposition } from './disposition.ts';
 import type { StoredAnswer } from './loop.ts';
 import type { StoredSnaps } from './snapshot.ts';
@@ -56,7 +56,8 @@ export async function storedAccounts(deps: Deps): Promise<{ accountId: string; u
     const ms = Number.isFinite(t) ? t : deps.now();
     if (!at.has(id) || at.get(id)! < ms) at.set(id, ms);
   };
-  for (const { value: r } of await deps.store.list<StoredRow>(K.rowPrefix)) {
+  // D20: loadRows gives each row with the time it was last read (a row the hourly run found unchanged is not rewritten).
+  for (const r of await loadRows(deps)) {
     if (!r) continue;
     add(r.credited?.accountId, r.scannedAt);
     for (const s of r.approvers ?? []) for (const v of s.votes) add(v.accountId, r.scannedAt);
