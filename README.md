@@ -1,4 +1,18 @@
-# Ghost Approval: core classifier
+# Ghost Approval
+
+A free Forge app for Jira Service Management. When an Automation rule approves a change while running as a person, Jira's History credits that person, but the approvals record still shows their own vote as pending. We call that a ghost approval. The app finds them, says in one sentence who Jira credits and whose vote is on record, and gives change managers and auditors one file of who really decided.
+
+- Install and the steps to make a ghost on a Free site: https://automate-ai.live/ghost-approval/
+- The 2-minute film (real recordings on our test site): https://www.youtube.com/watch?v=-Jg3ZEqT9Xs
+- Privacy: https://automate-ai.live/ghost-approval/privacy/
+
+What is where: `core/` is the classifier, pure TypeScript with no Forge or network imports, tested on 45 real Jira records. `forge/` is the app (resolvers, scheduled re-check, trigger, the page and the issue panel in `forge/ui/`). `skill/skill.md` is the Rovo skill. `fixtures/` holds the records the tests read. Tests: `cd core && npm test`, `cd forge && npm test`.
+
+The rest of this file is the build log, newest section last, with what each build changed and what we measured.
+
+---
+
+## The core classifier
 
 The core takes the Jira records of one change and says who really approved it. It compares two records that Jira keeps separately: the History entry that moved the change past approval (who Jira credits) and the approvals record (whose vote is recorded). When they disagree, the row is a ghost: "Jira credits Lee. Lee's own vote is still pending."
 
