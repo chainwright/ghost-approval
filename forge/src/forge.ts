@@ -2,6 +2,7 @@
 import { asApp, asUser, assumeTrustedRoute, getAppContext, privacy } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import type { Deps, HttpResult, JiraCall, Store } from './ports.ts';
+import { canReport } from './privacy.ts';
 
 async function read(res: any): Promise<HttpResult> {
   const text = await res.text();
@@ -69,7 +70,7 @@ const COMMIT = builtFrom();
 function builtScopes(): string[] {
   try { const s = require('./stamp.json'); return Array.isArray(s?.scopes) ? s.scopes.map(String) : []; } catch { return []; }
 }
-const CAN_REPORT = builtScopes().includes('report:personal-data');
+const CAN_REPORT = canReport(builtScopes()); // true when the list has 'report:personal-data' (D21: it does)
 function forgeStamp(): { commit?: string; env?: string; version?: string } {
   try { const c = getAppContext(); return { ...(COMMIT ? { commit: COMMIT } : {}), env: String(c.environmentType ?? ''), version: String(c.appVersion ?? '') }; }
   catch { return COMMIT ? { commit: COMMIT } : {}; }

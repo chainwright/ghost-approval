@@ -34,7 +34,7 @@ export interface Deps {
 }
 export interface PersonalDataUpdate { accountId: string; status: 'closed' | 'updated' }
 
-export const APP_BUILD = '0.20.0-d20';
+export const APP_BUILD = '0.21.0-d21';
 
 /** D13 (r4 tie-break: one build name covered two production deploys, 2.12.0 and 2.13.0, with different first-run code).
  *  The footer names the build, the short commit the deploy was built from, and the Forge environment with its app

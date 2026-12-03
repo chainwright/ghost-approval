@@ -29,6 +29,12 @@ import type { RulesState } from './rules.ts';
 import { loadFrozenRows, type FreezeMeta, type FrozenRow } from './period.ts';
 
 export const REPORT_CYCLE_MS = 7 * 86_400_000;
+/** D21: Atlassian takes at most 90 accounts per call. @forge/api splits a longer list itself; the app sends them in
+ *  chunks of 90 anyway, one call after the other, so the limit holds whatever the helper does. */
+export const REPORT_LIMIT = 90;
+/** D21: the scope the reporting API needs. forge.ts gives the app the port only when the deploy's scope list has it. */
+export const REPORT_SCOPE = 'report:personal-data';
+export function canReport(scopes: readonly string[]): boolean { return scopes.includes(REPORT_SCOPE); }
 
 export interface PrivacyState {
   outcome: 'reported' | 'off' | 'failed';
@@ -163,7 +169,11 @@ export async function reportCycle(deps: Deps): Promise<PrivacyState> {
   let updates: PersonalDataUpdate[];
   try {
     accounts = await storedAccounts(deps);
-    updates = accounts.length ? await deps.reportPersonalData(accounts) : [];
+    updates = [];
+    for (let i = 0; i < accounts.length; i += REPORT_LIMIT) {
+      const got = await deps.reportPersonalData(accounts.slice(i, i + REPORT_LIMIT));
+      if (Array.isArray(got)) updates.push(...got);
+    }
   } catch (e) {
     const status = Number((e as { status?: unknown })?.status);
     deps.log('privacy: report failed', { accounts: accounts.length, ...(Number.isFinite(status) ? { status } : {}) });

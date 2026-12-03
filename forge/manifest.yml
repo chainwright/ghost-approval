@@ -11,9 +11,18 @@
 #   write:jira-work           "Was this you?" loop only (D4): the internal comment that writes the credited person's answer
 #                             back to the change, the exception work item opened on "No", and the "Relates" link between
 #                             them. All asApp, all triggered by that person's click; the scan and the page never write.
-# Not requested: report:personal-data (D19). Atlassian's personal data reporting API needs it. The code is in
-# src/privacy.ts and runs with the hourly re-check, but only on a deploy whose scope list below has that line
-# (scripts/stamp.mjs copies the list into the bundle). Adding it is a major version: every install must consent again.
+#   report:personal-data      Atlassian's personal data reporting API (D21; code since D19, src/privacy.ts). Once every 7
+#                             days the hourly re-check reports each account id the app stores (who Jira credits, every
+#                             approver, who recorded a disposition, answered "Was this you?" or froze a population, the
+#                             viewer and change-manager lists, Automation rule owners and actors, the name cache), each
+#                             with the time it was last stored, at most 90 per call. Nothing else is sent: no name, no
+#                             work item. For an account Atlassian answers "closed" or "updated", the app erases the display
+#                             names it holds (name cache, dispositions, answers, rules file, "frozen by", disposition_by
+#                             in a freeze) and deletes the live rows that name it, so the scan reads them again from Jira.
+#                             Account ids, decisions and times stay (audit record); a frozen population's fingerprinted
+#                             cells are never rewritten, and the admin is told how many still name such an account.
+#                             The port exists only on a deploy whose scope list has this line (scripts/stamp.mjs copies
+#                             the list into the bundle). Adding it was a major version: every install consents again.
 # Not requested: write:servicedesk-request (the internal comment goes through the Jira comment API with
 # sd.public.comment internal=true).
 modules:
@@ -101,6 +110,7 @@ permissions:
     - read:servicedesk-request
     - storage:app
     - write:jira-work
+    - report:personal-data
 app:
   runtime:
     name: nodejs24.x

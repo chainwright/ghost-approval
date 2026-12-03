@@ -196,12 +196,13 @@ test('P0 3: the name cache. A name is kept 7 days, then asked of Jira again; a n
   assert.equal(asks(), n0 + 1, 'asked once, then it has a time');
 });
 
-test('P0 3: the manifest still has exactly five scopes and no egress (a sixth is the owner\'s decision), and the deploy stamp carries the scope list the port is switched by', () => {
+test('P0 3 (D21): the manifest has exactly six scopes, the sixth report:personal-data, and no egress; the deploy stamp carries the scope list the port is switched by', () => {
   const m = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
   const scopes = m.slice(m.indexOf('permissions:'), m.indexOf('app:\n')).split('\n').filter((l) => /^\s+- /.test(l)).map((l) => l.trim().slice(2));
-  assert.deepEqual(scopes, ['read:jira-work', 'read:jira-user', 'read:servicedesk-request', 'storage:app', 'write:jira-work']);
+  assert.deepEqual(scopes, ['read:jira-work', 'read:jira-user', 'read:servicedesk-request', 'storage:app', 'write:jira-work', 'report:personal-data']);
   assert.equal(/external:/.test(m), false);
-  assert.match(m, /report:personal-data/, 'the manifest comment says what the sixth scope would be for');
+  assert.match(m, /#\s+report:personal-data\s+Atlassian's personal data reporting API/, 'the manifest comment says what the sixth scope is for');
+  assert.doesNotMatch(m, /Not requested: report:personal-data/);
   const stamp = readFileSync(new URL('../scripts/stamp.mjs', import.meta.url), 'utf8');
   assert.match(stamp, /scopes/);
   const forge = readFileSync(new URL('../src/forge.ts', import.meta.url), 'utf8');

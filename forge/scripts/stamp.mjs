@@ -3,6 +3,7 @@
 // the one that holds the code being deployed. A work tree that differs from that commit is said as "+dirty".
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { scopesOf } from './scopes.mjs';
 const here = new URL('..', import.meta.url);
 const git = (...a) => execFileSync('git', a, { cwd: here, encoding: 'utf8' }).trim();
 let commit = 'unknown';
@@ -16,7 +17,7 @@ try {
 let scopes = [];
 try {
   const m = readFileSync(new URL('manifest.yml', here), 'utf8');
-  scopes = m.slice(m.indexOf('permissions:'), m.indexOf('\napp:')).split('\n').filter((l) => /^\s+- /.test(l)).map((l) => l.trim().slice(2));
+  scopes = scopesOf(m);
 } catch { /* no manifest: no scopes, reporting stays off */ }
 mkdirSync(new URL('src/gen/', here), { recursive: true });
 writeFileSync(new URL('src/gen/stamp.json', here), JSON.stringify({ commit, at: new Date().toISOString(), scopes }) + '\n');
