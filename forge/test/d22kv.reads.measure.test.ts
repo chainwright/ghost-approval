@@ -23,7 +23,7 @@ const REPORTER = '712020:0e31ef96-0000-4000-8000-0000000000b7';
 const EMPTY = 1024;
 const size = (v: unknown) => new TextEncoder().encode(JSON.stringify(v) ?? '').length;
 const group = (k: string) => {
-  if (k.startsWith(K.rowDirtyPrefix)) return 'snap:~dirty:<…>';
+  if (k.startsWith(K.rowDirtyPrefix)) return 'snap:#dirty:<…>';
   const m = /^(row|snap|scan:q|scan:seen|ans|disp|frz):/.exec(k);
   return m ? `${m[1]}:<…>` : k;
 };

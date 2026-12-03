@@ -9,11 +9,11 @@ export const K = {
   seen: (scanId: string, from: number) => `scan:seen:${scanId}:${from}`, // D20: read marks of the hourly run (scan.ts SeenPart): changes read again and found unchanged
   seenPrefix: 'scan:seen:',
   // D22: kept under the snapshots' prefix on purpose, so the hourly run gets snapshots, digests and dirty marks with one
-  // query (Forge meters a read that finds nothing as 1 KB). Work item keys never start with "~".
-  snapMeta: 'snap:~',
-  sums: 'snap:~sums',            // D22: RowSums, a digest of every row as the hourly run last found it (scan.ts), so it reads no row to compare
-  rowDirty: (key: string) => `snap:~dirty:${key}`, // D22: { at }: a row written or removed by anything but the hourly run; its digest is not trusted
-  rowDirtyPrefix: 'snap:~dirty:',
+  // query (Forge meters a read that finds nothing as 1 KB). Work item keys never start with "#" (and "~" is not a valid KVS key character).
+  snapMeta: 'snap:#',
+  sums: 'snap:#sums',            // D22: RowSums, a digest of every row as the hourly run last found it (scan.ts), so it reads no row to compare
+  rowDirty: (key: string) => `snap:#dirty:${key}`, // D22: { at }: a row written or removed by anything but the hourly run; its digest is not trusted
+  rowDirtyPrefix: 'snap:#dirty:',
   ledger: 'scan:ledger',         // { scanId, at, keys: string[] }
   health: 'health',              // Health record (About block)
   trigger: 'health:trigger',     // trigger counters

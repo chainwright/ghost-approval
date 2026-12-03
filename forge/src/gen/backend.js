@@ -60,13 +60,13 @@ var K = {
   // D20: read marks of the hourly run (scan.ts SeenPart): changes read again and found unchanged
   seenPrefix: "scan:seen:",
   // D22: kept under the snapshots' prefix on purpose, so the hourly run gets snapshots, digests and dirty marks with one
-  // query (Forge meters a read that finds nothing as 1 KB). Work item keys never start with "~".
-  snapMeta: "snap:~",
-  sums: "snap:~sums",
+  // query (Forge meters a read that finds nothing as 1 KB). Work item keys never start with "#" (and "~" is not a valid KVS key character).
+  snapMeta: "snap:#",
+  sums: "snap:#sums",
   // D22: RowSums, a digest of every row as the hourly run last found it (scan.ts), so it reads no row to compare
-  rowDirty: (key) => `snap:~dirty:${key}`,
+  rowDirty: (key) => `snap:#dirty:${key}`,
   // D22: { at }: a row written or removed by anything but the hourly run; its digest is not trusted
-  rowDirtyPrefix: "snap:~dirty:",
+  rowDirtyPrefix: "snap:#dirty:",
   ledger: "scan:ledger",
   // { scanId, at, keys: string[] }
   health: "health",
@@ -1798,7 +1798,7 @@ async function saveThrift(deps, t, scanId, t0, keys) {
     for (const [k, at] of t.dirty) if (t.next.has(k) && at < t0 - DIRTY_MARGIN_MS) await deps.store.del(K.rowDirty(k));
     return !!keys && keys.every((k) => sums[k] !== void 0);
   } catch (e) {
-    deps.log("scan: row digests not stored", { name: e?.name ?? "unknown" });
+    deps.log("scan: row digests not stored", { name: e?.name ?? "unknown", code: e?.code ?? "" });
     return false;
   }
 }

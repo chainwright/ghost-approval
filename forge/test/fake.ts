@@ -19,8 +19,12 @@ export class MemStore implements Store {
   async get(k: string) { if (this.failNext) { this.failNext = false; throw new Error('boom: raw storage error text'); } const v = this.m.get(k); return v === undefined ? undefined : structuredClone(v); }
   /** D11: like Forge KVS, one value holds at most 240 KiB; a larger write is refused. */
   maxValueBytes = 240 * 1024;
-  async set(k: string, v: unknown) { if (new TextEncoder().encode(JSON.stringify(v) ?? '').length > this.maxValueBytes) throw new Error('boom: value too large'); this.m.set(k, structuredClone(v)); }
-  async del(k: string) { this.m.delete(k); }
+  // Forge KVS key format (developer.atlassian.com/platform/forge/limits-kvs-ce/, checked 2026-12-03): a key the real
+  // store refuses must fail here too (D22 shipped "snap:~" keys to development and every digest write failed).
+  static readonly KEY_RE = /^(?!\s+$)[a-zA-Z0-9:._\s\-#]+$/;
+  private checkKey(k: string) { if (k.length > 500 || !MemStore.KEY_RE.test(k)) throw new Error(`boom: invalid KVS key ${JSON.stringify(k)}`); }
+  async set(k: string, v: unknown) { this.checkKey(k); if (new TextEncoder().encode(JSON.stringify(v) ?? '').length > this.maxValueBytes) throw new Error('boom: value too large'); this.m.set(k, structuredClone(v)); }
+  async del(k: string) { this.checkKey(k); this.m.delete(k); }
   async list(p: string) { return [...this.m.entries()].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value: structuredClone(value) })); }
 }
 

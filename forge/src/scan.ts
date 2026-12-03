@@ -336,7 +336,7 @@ async function saveThrift(deps: Deps, t: Thrift, scanId: string, t0: number, key
     for (const [k, at] of t.dirty) if (t.next.has(k) && at < t0 - DIRTY_MARGIN_MS) await deps.store.del(K.rowDirty(k));
     return !!keys && keys.every((k) => sums[k] !== undefined);
   } catch (e) {
-    deps.log('scan: row digests not stored', { name: (e as { name?: string })?.name ?? 'unknown' });
+    deps.log('scan: row digests not stored', { name: (e as { name?: string })?.name ?? 'unknown', code: (e as { code?: string })?.code ?? '' });
     return false;
   }
 }
