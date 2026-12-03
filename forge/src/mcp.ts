@@ -50,7 +50,7 @@ export async function classifyApproval(deps: Deps, payload: any, context: any, i
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       throw new McpRefusal(g.reason, g.sentence, g.action);
     }
-    const row = (await readRow(deps, key)) ?? (await classifyKey(deps, key, cfg));
+    const row = (await readRow(deps, key)) ?? (await classifyKey(deps, key, cfg, undefined, undefined, undefined, { noRowYet: true }));
     const ans = (await answersFor(deps, [row])).get(key) ?? null;
     const p = toPageRow(row, ans);
     await logCall(deps, { at, caller: short, key, outcome: `answered:${p.verdict}` });

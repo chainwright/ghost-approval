@@ -21,7 +21,7 @@
 import type { Deps, PersonalDataUpdate } from './ports.ts';
 import { K } from './keys.ts';
 import { ACCOUNT_ID } from './ids.ts';
-import { loadRows, type StoredRow } from './scan.ts';
+import { loadRows, markRowDirty, type StoredRow } from './scan.ts';
 import type { StoredDisposition } from './disposition.ts';
 import type { StoredAnswer } from './loop.ts';
 import type { StoredSnaps } from './snapshot.ts';
@@ -74,7 +74,8 @@ export async function storedAccounts(deps: Deps): Promise<{ accountId: string; u
     for (const h of d.history ?? []) add(h.by?.accountId, h.at);
   }
   for (const { key, value: a } of await deps.store.list<StoredAnswer>(K.answerPrefix)) if (a && !key.startsWith('ans-lock:')) add(a.by?.accountId, a.updatedAt ?? a.at);
-  for (const { value: s } of await deps.store.list<StoredSnaps>('snap:')) {
+  for (const { key, value: s } of await deps.store.list<StoredSnaps>('snap:')) {
+    if (key.startsWith(K.snapMeta)) continue; // D22: row digests and dirty marks, not snapshots
     for (const sn of Object.values(s?.snaps ?? {})) {
       add(sn.actor?.accountId, sn.storedAt);
       for (const st of sn.steps ?? []) for (const ap of (st as { approvers?: { approver?: { accountId?: string } }[] }).approvers ?? []) add(ap.approver?.accountId, sn.storedAt);
@@ -123,7 +124,7 @@ async function eraseNames(deps: Deps, ids: Set<string>): Promise<number> {
   for (const { key, value: r } of await deps.store.list<StoredRow>(K.rowPrefix)) {
     if (!r) continue;
     const named = (r.credited && ids.has(r.credited.accountId) && !!r.credited.displayName) || (r.approvers ?? []).some((s) => s.votes.some((v) => ids.has(v.accountId) && !!v.displayName));
-    if (named) await deps.store.del(key);
+    if (named) { await markRowDirty(deps, key.slice(K.rowPrefix.length)); await deps.store.del(key); }
   }
   let frozenRows = 0;
   const index = await deps.store.get<{ freezes: FreezeMeta[] }>(K.freezeIndex);

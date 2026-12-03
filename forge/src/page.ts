@@ -27,11 +27,14 @@ export async function getViewers(deps: Deps): Promise<string[]> {
 }
 
 export async function access(deps: Deps, v: Viewer): Promise<{ allowed: boolean; admin: boolean }> {
-  const list = await getViewers(deps);
   const admin = await v.isAdmin().catch(() => false);
+  // D22: a Jira admin is allowed whatever the lists say, so they are not read for one (the page polls every 4 s, and
+  // Forge meters a read of a list nobody has saved yet as 1 KB).
+  if (admin) return { allowed: true, admin };
+  const list = await getViewers(deps);
   // D9: a change manager on the admin-set list may open the page too (they record dispositions there).
-  const manager = !admin && !!v.accountId && (await getManagers(deps)).includes(v.accountId);
-  return { allowed: admin || manager || (!!v.accountId && list.includes(v.accountId)), admin };
+  const manager = !!v.accountId && (await getManagers(deps)).includes(v.accountId);
+  return { allowed: manager || (!!v.accountId && list.includes(v.accountId)), admin };
 }
 
 export const NOT_ALLOWED = {

@@ -72,6 +72,7 @@ async function story(thrifty: boolean) {
   d.opts.approvals!['ENGS-41'] = GONE;
   await d.sleep(HOUR); await hourly(d, thrifty); views.push(await view(d));
   // hour 3: one change cannot be read (its classify throws)
+  await d.store.set(K.rowDirty('ENGS-40'), { at: d.now() }); // D22: see the read-marks test below
   d.store.failGet.add(K.snap('ENGS-40'));
   await d.sleep(HOUR); await hourly(d, thrifty);
   d.store.failGet.clear(); views.push(await view(d));
@@ -120,7 +121,8 @@ test('an hourly run that finds nothing changed writes no row, no queue and no le
   const p = await hourly(d);
   assert.deepEqual([p.phase, p.done, p.total, p.sentence], ['done', 45, 45, 'Scan finished: 45 changes classified.']);
   const wrote = [...new Set(d.store.sets)].sort();
-  assert.deepEqual(wrote.filter((k) => !k.startsWith(K.seenPrefix)), [K.catalogAt, K.health, K.scanState].sort(), wrote.join(', '));
+  // D22: the first hourly run after a "Scan now" also stores the row digests (K.sums); a later quiet run does not.
+  assert.deepEqual(wrote.filter((k) => !k.startsWith(K.seenPrefix)), [K.catalogAt, K.health, K.scanState, K.sums].sort(), wrote.join(', '));
   assert.equal(d.store.sets.filter((k) => k === K.scanState).length, 2, 'the state is written when the run takes the lease and when it ends');
   assert.equal(JSON.stringify(await d.store.list(K.rowPrefix)), rowsBefore, 'the stored rows are untouched');
   assert.deepEqual(await d.store.get(K.ledger), ledgerBefore);
@@ -283,6 +285,9 @@ test('read marks are folded when the next scan finishes: older parts go, and a c
   const s1 = (await d.store.get<ScanState>(K.scanState))!;
   const at1 = (await loadMarks(d)).get('ENGS-40')!.at;
   assert.deepEqual(d.store.keys(K.seenPrefix), [K.seen(s1.id, 0)]);
+  // D22: the hourly run reads a change's snapshot on its own only when something else has touched the change (a dirty
+  // mark); until D22 it read it for every change. The mark makes the failing read happen as before.
+  await d.store.set(K.rowDirty('ENGS-40'), { at: d.now() });
   d.store.failGet.add(K.snap('ENGS-40'));
   await d.sleep(HOUR);
   const p = await hourly(d);

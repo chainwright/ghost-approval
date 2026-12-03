@@ -59,6 +59,14 @@ var K = {
   seen: (scanId, from) => `scan:seen:${scanId}:${from}`,
   // D20: read marks of the hourly run (scan.ts SeenPart): changes read again and found unchanged
   seenPrefix: "scan:seen:",
+  // D22: kept under the snapshots' prefix on purpose, so the hourly run gets snapshots, digests and dirty marks with one
+  // query (Forge meters a read that finds nothing as 1 KB). Work item keys never start with "~".
+  snapMeta: "snap:~",
+  sums: "snap:~sums",
+  // D22: RowSums, a digest of every row as the hourly run last found it (scan.ts), so it reads no row to compare
+  rowDirty: (key) => `snap:~dirty:${key}`,
+  // D22: { at }: a row written or removed by anything but the hourly run; its digest is not trusted
+  rowDirtyPrefix: "snap:~dirty:",
   ledger: "scan:ledger",
   // { scanId, at, keys: string[] }
   health: "health",
@@ -1746,6 +1754,54 @@ async function settleMarks(deps, scanId) {
     deps.log("scan: older read marks not folded", { name: e?.name ?? "unknown" });
   }
 }
+var fnv = (str, seed) => {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
+};
+function rowDigest(r) {
+  const { scannedAt: _at, scanId: _id, ...rest } = r;
+  const text = JSON.stringify(canon(rest));
+  return fnv(text, 2166136261) + fnv(text, 84696351);
+}
+async function markRowDirty(deps, key) {
+  await deps.store.set(K.rowDirty(key), { at: deps.now() });
+}
+var DIRTY_MARGIN_MS = 6e4;
+async function loadThrift(deps) {
+  const dirty = /* @__PURE__ */ new Map();
+  let sums = {};
+  let snaps = /* @__PURE__ */ new Map();
+  try {
+    for (const { key, value } of await deps.store.list(K.snap(""))) {
+      if (key === K.sums) sums = value?.sums ?? {};
+      else if (key.startsWith(K.rowDirtyPrefix)) dirty.set(key.slice(K.rowDirtyPrefix.length), Number(value?.at) || 0);
+      else if (!key.startsWith(K.snapMeta) && value?.snaps) snaps.set(key.slice(K.snap("").length), value);
+    }
+  } catch {
+    sums = {};
+    dirty.clear();
+    snaps = null;
+  }
+  return { sums, dirty, snaps, next: /* @__PURE__ */ new Map(), rows: /* @__PURE__ */ new Map() };
+}
+async function saveThrift(deps, t, scanId, t0, keys) {
+  try {
+    const merged = { ...t.sums };
+    for (const [k, d] of t.next) merged[k] = d;
+    const sums = keys ? Object.fromEntries(keys.filter((k) => merged[k] !== void 0).map((k) => [k, merged[k]])) : merged;
+    const same = Object.keys(sums).length === Object.keys(t.sums).length && Object.entries(sums).every(([k, d]) => t.sums[k] === d);
+    if (!same) await deps.store.set(K.sums, { scanId, sums });
+    for (const [k, at] of t.dirty) if (t.next.has(k) && at < t0 - DIRTY_MARGIN_MS) await deps.store.del(K.rowDirty(k));
+    return !!keys && keys.every((k) => sums[k] !== void 0);
+  } catch (e) {
+    deps.log("scan: row digests not stored", { name: e?.name ?? "unknown" });
+    return false;
+  }
+}
 function countRows(rows) {
   const c = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
   for (const r of rows) {
@@ -1841,7 +1897,7 @@ async function readChangelog(deps, key) {
   }
   return toChangelog(all);
 }
-async function classifyKey(deps, entry, cfg, scanId, seen) {
+async function classifyKey(deps, entry, cfg, scanId, seen, thrift, opts = {}) {
   let e;
   if (typeof entry === "string") {
     const f = await discoverFields(deps);
@@ -1853,38 +1909,75 @@ async function classifyKey(deps, entry, cfg, scanId, seen) {
   const approvals = toApprovalsRead(a.status, a.body, "asApp");
   const needsChangelog = approvals.kind === "ok" && approvals.steps.some((s) => s.finalDecision === "approved");
   const changelog = needsChangelog ? await readChangelog(deps, key) : [];
-  const snaps = await snapshotsFor(deps, key);
-  const snapshot = pickSnapshot(snaps, changelog);
   const stepType = step === "g" ? "group" : step === "u" ? "user" : void 0;
-  const row = classifyChange({
-    key,
-    approvals,
-    changelog,
-    snapshot,
-    stepType,
-    requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
-    standardChangeRequestTypes: cfg.standardRequestTypes,
-    ...status ? { currentStatus: status } : {},
-    ...reporter ? { reporter } : {}
-  });
-  if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: row.reason });
-  const stored = {
-    ...row,
-    label: VERDICT_LABEL[row.verdict],
-    scannedAt: new Date(deps.now()).toISOString(),
-    snapshotUsed: row.voteSource === "snapshot" || row.evidence.views.includes("snapshot")
+  const build = (snaps) => {
+    const snapshot = pickSnapshot(snaps, changelog);
+    const row = classifyChange({
+      key,
+      approvals,
+      changelog,
+      snapshot,
+      stepType,
+      requestType: { present: rtPresent === 1 || approvals.kind === "ok", ...rtId ? { id: rtId } : {}, ...rtName ? { name: rtName } : {} },
+      standardChangeRequestTypes: cfg.standardRequestTypes,
+      ...status ? { currentStatus: status } : {},
+      ...reporter ? { reporter } : {}
+    });
+    const stored2 = {
+      ...row,
+      label: VERDICT_LABEL[row.verdict],
+      scannedAt: new Date(deps.now()).toISOString(),
+      snapshotUsed: row.voteSource === "snapshot" || row.evidence.views.includes("snapshot")
+    };
+    if (rtName) stored2.requestTypeName = rtName;
+    if (scanId) stored2.scanId = scanId;
+    if (approvals.kind === "ok") {
+      const decided = approvals.steps.filter((x) => x.finalDecision !== "pending" && x.completedDate);
+      const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
+      const done = own ? isoTime(own.completedDate) : void 0;
+      if (done) stored2.completedAt = done;
+    }
+    if (created) stored2.createdAt = created;
+    const votes = approverVotes(approvals, snapshot);
+    if (votes.length) stored2.approvers = votes;
+    return stored2;
   };
-  if (rtName) stored.requestTypeName = rtName;
-  if (scanId) stored.scanId = scanId;
-  if (approvals.kind === "ok") {
-    const decided = approvals.steps.filter((x) => x.finalDecision !== "pending" && x.completedDate);
-    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
-    const done = own ? isoTime(own.completedDate) : void 0;
-    if (done) stored.completedAt = done;
+  const snapsOf = (v) => v ? Object.values(v.snaps) : [];
+  const fresh = !thrift?.snaps || thrift.dirty.has(key);
+  const held = fresh ? await deps.store.get(K.snap(key)) : await Promise.resolve(thrift.snaps.get(key));
+  let stored = build(snapsOf(held));
+  if (approvals.kind === "error") deps.log("scan: approvals read not ok", { key, status: approvals.status, reason: stored.reason });
+  if (seen && thrift) {
+    let d = rowDigest(stored);
+    if (!thrift.dirty.has(key) && thrift.sums[key] === d) {
+      thrift.next.set(key, d);
+      thrift.rows.set(key, stored);
+      seen(key, Date.parse(stored.scannedAt));
+      return stored;
+    }
+    const prev = await deps.store.get(K.row(key));
+    if (prev && sameRow(prev, stored)) {
+      thrift.next.set(key, d);
+      thrift.rows.set(key, stored);
+      seen(key, Date.parse(stored.scannedAt));
+      return stored;
+    }
+    const now = fresh ? held : await deps.store.get(K.snap(key));
+    if (!fresh && JSON.stringify(now ?? null) !== JSON.stringify(held ?? null)) {
+      stored = build(snapsOf(now));
+      d = rowDigest(stored);
+      if (prev && sameRow(prev, stored)) {
+        thrift.next.set(key, d);
+        thrift.rows.set(key, stored);
+        seen(key, Date.parse(stored.scannedAt));
+        return stored;
+      }
+    }
+    await deps.store.set(K.row(key), stored);
+    thrift.next.set(key, d);
+    thrift.rows.set(key, stored);
+    return stored;
   }
-  if (created) stored.createdAt = created;
-  const votes = approverVotes(approvals, snapshot);
-  if (votes.length) stored.approvers = votes;
   if (seen) {
     const prev = await deps.store.get(K.row(key));
     if (prev && sameRow(prev, stored)) {
@@ -1892,6 +1985,7 @@ async function classifyKey(deps, entry, cfg, scanId, seen) {
       return stored;
     }
   }
+  if (!seen && !opts.noRowYet) await markRowDirty(deps, key);
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -2005,11 +2099,12 @@ async function runScan(deps, opts) {
   let s = await deps.store.get(K.scanState);
   if (s && s.phase !== "done" && s.phase !== "failed" && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
   const stale = !s || (s.phase === "done" || s.phase === "failed") && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS);
+  const prev = s ? { id: s.id, seenParts: s.seenParts, sumsOk: s.sumsOk === true, cleanQueue: s.phase === "done" && s.queueParts === 0 && !s.queue } : void 0;
   if (stale) {
     const f2 = await discoverFields(deps);
     const pop = await populationIssueTypes(deps, cfg, opts.freshCatalog ?? !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: "search", jql: "", issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
-    await dropQueues(deps, s.id);
+    if (!(opts.thrifty && prev?.cleanQueue)) await dropQueues(deps, s.id);
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || f2.failed || pop.ids.length === 0 || !f2.approvals) {
       s.phase = "failed";
@@ -2043,11 +2138,20 @@ async function runScan(deps, opts) {
   const seen = thrifty ? (key, at) => {
     unchanged.push([key, at]);
   } : void 0;
+  const thrift = thrifty ? await loadThrift(deps) : void 0;
+  let failedHere = 0;
+  let marksRefused = false;
   const storeMarks = async (from) => {
     for (let i = 0; i < unchanged.length; i += SEEN_PART) {
       const part = unchanged.slice(i, i + SEEN_PART);
       const base = part[0][1];
-      await deps.store.set(K.seen(s.id, from + i), { scanId: s.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) }).catch((e) => deps.log("scan: read marks not stored", { marks: part.length, name: e?.name ?? "unknown" }));
+      const at = K.seen(s.id, from + i);
+      await deps.store.set(at, { scanId: s.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) }).then(() => {
+        s.seenParts = [...s.seenParts ?? [], at];
+      }).catch((e) => {
+        marksRefused = true;
+        deps.log("scan: read marks not stored", { marks: part.length, name: e?.name ?? "unknown" });
+      });
     }
     unchanged.length = 0;
   };
@@ -2085,6 +2189,7 @@ async function runScan(deps, opts) {
   keptAt = deps.now();
   const f = await discoverFields(deps);
   const left = () => opts.budgetMs - (deps.now() - t0);
+  let classifyFrom = -1;
   while (s.phase === "search" && left() > 3e3) {
     const body = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
     if (s.nextPageToken) body.nextPageToken = s.nextPageToken;
@@ -2130,13 +2235,15 @@ async function runScan(deps, opts) {
     }
   }
   while (s.phase === "classify" && left() > 4e3) {
+    if (classifyFrom < 0) classifyFrom = s.cursor;
     const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
     if (batch.length === 0) {
       s.phase = "done";
       break;
     }
-    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id, seen).catch(() => {
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s.id, seen, thrift).catch(() => {
       s.failed = (s.failed ?? 0) + 1;
+      failedHere += 1;
       deps.log("scan: classify failed", { key: e[0], failed: s.failed });
     })));
     s.cursor += batch.length;
@@ -2160,18 +2267,25 @@ async function runScan(deps, opts) {
     }
     await storeMarks(kept.cursor);
   }
-  if (s.phase === "done") await finish(deps, s, queue, thrifty);
+  const whole = !!thrift && s.phase === "done" && classifyFrom === 0 && failedHere === 0 && !marksRefused && queue.every((e) => thrift.rows.has(e[0]));
+  const sumsOk = thrift ? await saveThrift(deps, thrift, s.id, t0, s.phase === "done" ? queue.map((e) => e[0]) : null) : false;
+  if (s.phase === "done") {
+    if (sumsOk) s.sumsOk = true;
+    else delete s.sumsOk;
+    const covers = whole && !!prev && prev.id !== s.id && prev.seenParts !== void 0 && prev.sumsOk && Object.keys(thrift.sums).every((k) => thrift.rows.has(k));
+    await finish(deps, s, queue, thrifty, cfg, whole ? [...thrift.rows.values()] : void 0, covers ? prev.seenParts : void 0);
+  }
   delete s.leaseUntil;
   await deps.store.set(K.scanState, s);
   return progressOf(s);
 }
-async function finish(deps, s, queue, thrifty = false) {
+async function finish(deps, s, queue, thrifty = false, cfg, held, dropParts) {
   s.finishedAt = new Date(deps.now()).toISOString();
   const keys = queue.map((e) => e[0]);
   const had = thrifty ? await deps.store.get(K.ledger) : void 0;
   const sameList = !!had && Array.isArray(had.keys) && had.keys.length === keys.length && had.keys.every((k, i) => k === keys[i]);
   if (!sameList) await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
-  const rows = await loadRows(deps, keys);
+  const rows = held ?? await loadRows(deps, keys);
   const rc = readCheck(keys, rows, s.startedAt);
   if (rc.unread.length) {
     s.unread = rc.unread.length;
@@ -2192,7 +2306,7 @@ async function finish(deps, s, queue, thrifty = false) {
       counts: countRows(rows),
       jql: s.jql,
       truncated: !!s.truncated,
-      maxIssues: (await getConfig(deps)).maxIssues,
+      maxIssues: (cfg ?? await getConfig(deps)).maxIssues,
       excludedOtherType: s.excludedOtherType ?? 0,
       ...s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {},
       ...s.readFrom ? { readFrom: s.readFrom } : {},
@@ -2205,7 +2319,9 @@ async function finish(deps, s, queue, thrifty = false) {
     }
   };
   await deps.store.set(K.health, health);
-  await settleMarks(deps, s.id);
+  if (dropParts) {
+    for (const k of dropParts) if (!k.startsWith(K.seen(s.id, 0).replace(/0$/, ""))) await deps.store.del(k).catch(() => void 0);
+  } else await settleMarks(deps, s.id);
 }
 var CATCH_UP_MAX = 20;
 var CATCH_UP_PAGE = 100;
@@ -2293,7 +2409,8 @@ async function storedAccounts(deps) {
     for (const h of d.history ?? []) add(h.by?.accountId, h.at);
   }
   for (const { key, value: a } of await deps.store.list(K.answerPrefix)) if (a && !key.startsWith("ans-lock:")) add(a.by?.accountId, a.updatedAt ?? a.at);
-  for (const { value: s } of await deps.store.list("snap:")) {
+  for (const { key, value: s } of await deps.store.list("snap:")) {
+    if (key.startsWith(K.snapMeta)) continue;
     for (const sn of Object.values(s?.snaps ?? {})) {
       add(sn.actor?.accountId, sn.storedAt);
       for (const st of sn.steps ?? []) for (const ap of st.approvers ?? []) add(ap.approver?.accountId, sn.storedAt);
@@ -2342,7 +2459,10 @@ async function eraseNames(deps, ids) {
   for (const { key, value: r } of await deps.store.list(K.rowPrefix)) {
     if (!r) continue;
     const named = r.credited && ids.has(r.credited.accountId) && !!r.credited.displayName || (r.approvers ?? []).some((s) => s.votes.some((v) => ids.has(v.accountId) && !!v.displayName));
-    if (named) await deps.store.del(key);
+    if (named) {
+      await markRowDirty(deps, key.slice(K.rowPrefix.length));
+      await deps.store.del(key);
+    }
   }
   let frozenRows = 0;
   const index = await deps.store.get(K.freezeIndex);
@@ -2836,10 +2956,11 @@ async function getViewers(deps) {
   return (await deps.store.get(K.viewers))?.accountIds ?? [];
 }
 async function access(deps, v) {
-  const list = await getViewers(deps);
   const admin = await v.isAdmin().catch(() => false);
-  const manager = !admin && !!v.accountId && (await getManagers(deps)).includes(v.accountId);
-  return { allowed: admin || manager || !!v.accountId && list.includes(v.accountId), admin };
+  if (admin) return { allowed: true, admin };
+  const list = await getViewers(deps);
+  const manager = !!v.accountId && (await getManagers(deps)).includes(v.accountId);
+  return { allowed: manager || !!v.accountId && list.includes(v.accountId), admin };
 }
 var NOT_ALLOWED = {
   allowed: false,
@@ -3106,7 +3227,7 @@ async function classifyApproval(deps, payload, context, isAdmin = async () => fa
       await logCall(deps, { at, caller: short, key: key.slice(0, 60), outcome: `refused:${g.reason}` });
       throw new McpRefusal(g.reason, g.sentence, g.action);
     }
-    const row = await readRow(deps, key) ?? await classifyKey(deps, key, cfg);
+    const row = await readRow(deps, key) ?? await classifyKey(deps, key, cfg, void 0, void 0, void 0, { noRowYet: true });
     const ans = (await answersFor(deps, [row])).get(key) ?? null;
     const p = toPageRow(row, ans);
     await logCall(deps, { at, caller: short, key, outcome: `answered:${p.verdict}` });

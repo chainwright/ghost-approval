@@ -6,7 +6,7 @@ import type { Deps, HttpResult } from './ports.ts';
 import { APP_BUILD } from './ports.ts';
 import { K } from './keys.ts';
 import { discoverFields, type FieldIds } from './fields.ts';
-import { snapshotsFor, type TriggerHealth } from './snapshot.ts';
+import { snapshotsFor, type StoredSnaps, type TriggerHealth } from './snapshot.ts';
 import { effectiveChangeTypes, isApprovalIssueType, isChangeIssueType, loadCatalog, noChangeTypesSentence, type Catalog } from './settings.ts';
 import { chunkRows, compareKeys } from './period.ts';
 import {
@@ -73,6 +73,10 @@ export interface ScanState {
   /** D16: set when the scan finishes: changes of its population with no row read in this scan (readCheck), and up to 20 of their keys. */
   unread?: number;
   unreadKeys?: string[];
+  /** D22: the read-mark parts this scan stored (hourly run only), so the next scan can remove them without reading them. */
+  seenParts?: string[];
+  /** D22: set when an hourly run finished this scan and the row digests (K.sums) then held every change of its population. */
+  sumsOk?: boolean;
 }
 
 /** D12: one queue entry is about 165 B as JSON, so 2,000 of them in one value were about 330 KB, over the 240 KiB a
@@ -264,6 +268,79 @@ async function settleMarks(deps: Deps, scanId: string): Promise<void> {
   }
 }
 
+/**
+ * D22 (storage reads; measured in test/d22kv.reads.measure.test.ts). Forge meters a read by the size of what it returns,
+ * and a read that finds nothing as 1 KB. The D20 hourly run read every stored row to compare it (1.2 KB a change), read
+ * them all once more when it finished, and asked for each change's approval snapshot, which almost never exists (1 KB
+ * each): about 2 MB an hour on a site of 584 changes. Now the hourly run
+ *  - reads all snapshots with one query (they are few) instead of one read per change; a row about to be written is
+ *    checked against that change's snapshot as stored right then, so a snapshot stored during the run is not missed;
+ *  - compares each new row with a digest (RowSums) instead of the stored row. Only the hourly run writes the digests.
+ *    Anything else that writes or removes a row (the live path, Scan now, the freeze's catch-up, the tool, personal
+ *    data reporting) first leaves a dirty mark for that change (K.rowDirty); for a marked change, or one with no digest,
+ *    the hourly run reads the stored row and compares it as in D20. Marks older than the run are removed after it;
+ *  - when one invocation read the whole population, finishes from the rows it holds in memory instead of reading
+ *    them all again, and removes the previous scan's read marks without reading them when this scan covers them.
+ * The rows, marks and times stored are the same as in D20; only what is read to get there is less.
+ */
+export interface RowSums { scanId: string; sums: Record<string, string> }
+const fnv = (str: string, seed: number): string => {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+};
+/** 64 bits over the row but for when, and by which scan, it was read (the same parts sameRow compares). */
+export function rowDigest(r: StoredRow): string {
+  const { scannedAt: _at, scanId: _id, ...rest } = r;
+  const text = JSON.stringify(canon(rest));
+  return fnv(text, 0x811c9dc5) + fnv(text, 0x050c5d1f);
+}
+/** Called before anything but the hourly run writes or removes the stored row of `key`. */
+export async function markRowDirty(deps: Deps, key: string): Promise<void> {
+  await deps.store.set(K.rowDirty(key), { at: deps.now() });
+}
+/** What one hourly invocation knows while it classifies (see above). */
+export interface Thrift {
+  sums: Record<string, string>;
+  dirty: Map<string, number>;
+  /** null: the one query for all snapshots failed; each change's is then read on its own. */
+  snaps: Map<string, StoredSnaps> | null;
+  next: Map<string, string>;
+  rows: Map<string, StoredRow>;
+}
+const DIRTY_MARGIN_MS = 60_000;
+async function loadThrift(deps: Deps): Promise<Thrift> {
+  // One query (keys.ts: digests and dirty marks share the snapshots' prefix). A failed read never stops the run: no
+  // digests = every stored row is read to compare (as in D20), and each change's snapshot is read on its own.
+  const dirty = new Map<string, number>();
+  let sums: Record<string, string> = {};
+  let snaps: Map<string, StoredSnaps> | null = new Map();
+  try {
+    for (const { key, value } of await deps.store.list<any>(K.snap(''))) {
+      if (key === K.sums) sums = (value as RowSums)?.sums ?? {};
+      else if (key.startsWith(K.rowDirtyPrefix)) dirty.set(key.slice(K.rowDirtyPrefix.length), Number(value?.at) || 0);
+      else if (!key.startsWith(K.snapMeta) && value?.snaps) snaps.set(key.slice(K.snap('').length), value as StoredSnaps);
+    }
+  } catch { sums = {}; dirty.clear(); snaps = null; }
+  return { sums, dirty, snaps, next: new Map(), rows: new Map() };
+}
+/** After a thrifty invocation: store the digests it found (only when they differ) and remove the dirty marks it has
+ *  dealt with (a mark set while it ran is kept for the next run). Never throws. */
+async function saveThrift(deps: Deps, t: Thrift, scanId: string, t0: number, keys: string[] | null): Promise<boolean> {
+  try {
+    const merged: Record<string, string> = { ...t.sums };
+    for (const [k, d] of t.next) merged[k] = d;
+    const sums = keys ? Object.fromEntries(keys.filter((k) => merged[k] !== undefined).map((k) => [k, merged[k]!])) : merged;
+    const same = Object.keys(sums).length === Object.keys(t.sums).length && Object.entries(sums).every(([k, d]) => t.sums[k] === d);
+    if (!same) await deps.store.set(K.sums, { scanId, sums } satisfies RowSums);
+    for (const [k, at] of t.dirty) if (t.next.has(k) && at < t0 - DIRTY_MARGIN_MS) await deps.store.del(K.rowDirty(k));
+    return !!keys && keys.every((k) => sums[k] !== undefined);
+  } catch (e) {
+    deps.log('scan: row digests not stored', { name: (e as { name?: string })?.name ?? 'unknown' });
+    return false;
+  }
+}
+
 export function countRows(rows: Pick<StoredRow, 'verdict'>[]): Counts {
   const c: Counts = { total: rows.length, ghost: 0, exceptions: 0, noRecord: 0, byVerdict: {} };
   for (const r of rows) {
@@ -384,7 +461,7 @@ async function readChangelog(deps: Deps, key: string): Promise<ChangelogEntry[] 
 /** One change, end to end. Also used by the trigger (fast path) and the MCP tool when no row is stored.
  *  seen (D20, the hourly run only): when the new row is the stored row but for its read time, the row is not written;
  *  seen(key, read time) is called instead, and the caller stores that as a read mark. */
-export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: ScanConfig, scanId?: string, seen?: (key: string, at: number) => void): Promise<StoredRow> {
+export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: ScanConfig, scanId?: string, seen?: (key: string, at: number) => void, thrift?: Thrift, opts: { noRowYet?: boolean } = {}): Promise<StoredRow> {
   let e: QueueEntry;
   if (typeof entry === 'string') {
     const f = await discoverFields(deps);
@@ -397,35 +474,62 @@ export async function classifyKey(deps: Deps, entry: QueueEntry | string, cfg: S
   const approvals = toApprovalsRead(a.status, a.body, 'asApp');
   const needsChangelog = approvals.kind === 'ok' && approvals.steps.some((s) => s.finalDecision === 'approved');
   const changelog = needsChangelog ? await readChangelog(deps, key) : [];
-  const snaps = await snapshotsFor(deps, key);
-  const snapshot = pickSnapshot(snaps, changelog);
   const stepType: StepType | undefined = step === 'g' ? 'group' : step === 'u' ? 'user' : undefined;
-  const row = classifyChange({
-    key, approvals, changelog, snapshot, stepType,
-    requestType: { present: rtPresent === 1 || approvals.kind === 'ok', ...(rtId ? { id: rtId } : {}), ...(rtName ? { name: rtName } : {}) },
-    standardChangeRequestTypes: cfg.standardRequestTypes,
-    ...(status ? { currentStatus: status } : {}), ...(reporter ? { reporter } : {}),
-  });
-  if (approvals.kind === 'error') deps.log('scan: approvals read not ok', { key, status: approvals.status, reason: row.reason });
-  const stored: StoredRow = {
-    ...row, label: VERDICT_LABEL[row.verdict], scannedAt: new Date(deps.now()).toISOString(), snapshotUsed: row.voteSource === 'snapshot' || row.evidence.views.includes('snapshot'),
+  const build = (snaps: Snapshot[]): StoredRow => {
+    const snapshot = pickSnapshot(snaps, changelog);
+    const row = classifyChange({
+      key, approvals, changelog, snapshot, stepType,
+      requestType: { present: rtPresent === 1 || approvals.kind === 'ok', ...(rtId ? { id: rtId } : {}), ...(rtName ? { name: rtName } : {}) },
+      standardChangeRequestTypes: cfg.standardRequestTypes,
+      ...(status ? { currentStatus: status } : {}), ...(reporter ? { reporter } : {}),
+    });
+    const stored: StoredRow = {
+      ...row, label: VERDICT_LABEL[row.verdict], scannedAt: new Date(deps.now()).toISOString(), snapshotUsed: row.voteSource === 'snapshot' || row.evidence.views.includes('snapshot'),
+    };
+    if (rtName) stored.requestTypeName = rtName;
+    if (scanId) stored.scanId = scanId;
+    // D7: the date the period picker uses. Only a decided step has a completedDate; the row's own step first.
+    if (approvals.kind === 'ok') {
+      const decided = approvals.steps.filter((x) => x.finalDecision !== 'pending' && x.completedDate);
+      const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
+      const done = own ? isoTime(own.completedDate) : undefined;
+      if (done) stored.completedAt = done;
+    }
+    if (created) stored.createdAt = created;
+    const votes = approverVotes(approvals, snapshot);
+    if (votes.length) stored.approvers = votes;
+    return stored;
   };
-  if (rtName) stored.requestTypeName = rtName;
-  if (scanId) stored.scanId = scanId;
-  // D7: the date the period picker uses. Only a decided step has a completedDate; the row's own step first.
-  if (approvals.kind === 'ok') {
-    const decided = approvals.steps.filter((x) => x.finalDecision !== 'pending' && x.completedDate);
-    const own = decided.find((x) => x.id === row.evidence.approvalStepId) ?? decided[decided.length - 1];
-    const done = own ? isoTime(own.completedDate) : undefined;
-    if (done) stored.completedAt = done;
+  const snapsOf = (v: StoredSnaps | undefined): Snapshot[] => (v ? Object.values(v.snaps) : []);
+  // D22: the hourly run takes the snapshot from its one query, unless something else touched this change since (a dirty
+  // mark: most often the trigger, which stores snapshots) or that query failed; then it reads it here, as before D22.
+  const fresh = !thrift?.snaps || thrift.dirty.has(key);
+  // (Awaited either way, so the row's read time is taken at the same step as when every change's snapshot was read here.)
+  const held = fresh ? await deps.store.get<StoredSnaps>(K.snap(key)) : await Promise.resolve(thrift!.snaps!.get(key));
+  let stored = build(snapsOf(held));
+  if (approvals.kind === 'error') deps.log('scan: approvals read not ok', { key, status: approvals.status, reason: stored.reason });
+  if (seen && thrift) {
+    // D22: compare with the digest; read the stored row only when there is no digest to trust.
+    let d = rowDigest(stored);
+    if (!thrift.dirty.has(key) && thrift.sums[key] === d) { thrift.next.set(key, d); thrift.rows.set(key, stored); seen(key, Date.parse(stored.scannedAt)); return stored; }
+    const prev = await deps.store.get<StoredRow>(K.row(key));
+    if (prev && sameRow(prev, stored)) { thrift.next.set(key, d); thrift.rows.set(key, stored); seen(key, Date.parse(stored.scannedAt)); return stored; }
+    // About to write: the change's snapshot as stored now (the trigger may have stored one since the run began).
+    const now = fresh ? held : await deps.store.get<StoredSnaps>(K.snap(key));
+    if (!fresh && JSON.stringify(now ?? null) !== JSON.stringify(held ?? null)) {
+      stored = build(snapsOf(now)); d = rowDigest(stored);
+      if (prev && sameRow(prev, stored)) { thrift.next.set(key, d); thrift.rows.set(key, stored); seen(key, Date.parse(stored.scannedAt)); return stored; }
+    }
+    await deps.store.set(K.row(key), stored);
+    thrift.next.set(key, d); thrift.rows.set(key, stored);
+    return stored;
   }
-  if (created) stored.createdAt = created;
-  const votes = approverVotes(approvals, snapshot);
-  if (votes.length) stored.approvers = votes;
   if (seen) {
     const prev = await deps.store.get<StoredRow>(K.row(key));
     if (prev && sameRow(prev, stored)) { seen(key, Date.parse(stored.scannedAt)); return stored; }
   }
+  // D22: the hourly run's digest of this row is no longer to be trusted (not needed when no row was stored: the tool).
+  if (!seen && !opts.noRowYet) await markRowDirty(deps, key);
   await deps.store.set(K.row(key), stored);
   return stored;
 }
@@ -608,12 +712,15 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   let s = await deps.store.get<ScanState>(K.scanState);
   if (s && s.phase !== 'done' && s.phase !== 'failed' && (s.leaseUntil ?? 0) > t0) return progressOf(s, true);
   const stale = !s || ((s.phase === 'done' || s.phase === 'failed') && (opts.force || t0 - Date.parse(s.finishedAt ?? s.startedAt) > RESCAN_AFTER_MS));
+  // D22: the scan before this one, as far as the hourly run needs it (its id and the read marks it stored).
+  const prev = s ? { id: s.id, seenParts: s.seenParts, sumsOk: s.sumsOk === true, cleanQueue: s.phase === 'done' && s.queueParts === 0 && !s.queue } : undefined;
   if (stale) {
     const f = await discoverFields(deps);
     // D18: the live path has just resolved the population itself and passes freshCatalog false, so one event reads the catalogue once.
     const pop = await populationIssueTypes(deps, cfg, opts.freshCatalog ?? !!opts.force);
     s = { id: `s${t0}`, startedAt: new Date(t0).toISOString(), phase: 'search', jql: '', issueTypeIds: pop.ids, queued: 0, queueParts: 0, cursor: 0, windowDays: cfg.periodDays ?? null };
-    await dropQueues(deps, s.id);
+    // D22: a scan the hourly run finished left no queue values; only after any other scan is the list read to remove them.
+    if (!(opts.thrifty && prev?.cleanQueue)) await dropQueues(deps, s.id);
     if (pop.requestTypeIds) s.requestTypeIds = pop.requestTypeIds;
     if (pop.failure || f.failed || pop.ids.length === 0 || !f.approvals) {
       s.phase = 'failed';
@@ -642,14 +749,19 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   };
   const unchanged: [string, number][] = [];
   const seen = thrifty ? (key: string, at: number) => { unchanged.push([key, at]); } : undefined;
+  const thrift = thrifty ? await loadThrift(deps) : undefined;
+  let failedHere = 0;
   /** Store the read marks gathered since the state was last stored. A part that is refused is logged; its changes then
    *  have no fresh row and no mark, and the scan reports them as not read. */
+  let marksRefused = false;
   const storeMarks = async (from: number) => {
     for (let i = 0; i < unchanged.length; i += SEEN_PART) {
       const part = unchanged.slice(i, i + SEEN_PART);
       const base = part[0]![1];
-      await deps.store.set(K.seen(s!.id, from + i), { scanId: s!.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) } satisfies SeenPart)
-        .catch((e) => deps.log('scan: read marks not stored', { marks: part.length, name: (e as { name?: string })?.name ?? 'unknown' }));
+      const at = K.seen(s!.id, from + i);
+      await deps.store.set(at, { scanId: s!.id, base, keys: part.map((p) => p[0]), ms: part.map((p) => p[1] - base) } satisfies SeenPart)
+        .then(() => { s!.seenParts = [...(s!.seenParts ?? []), at]; })
+        .catch((e) => { marksRefused = true; deps.log('scan: read marks not stored', { marks: part.length, name: (e as { name?: string })?.name ?? 'unknown' }); });
     }
     unchanged.length = 0;
   };
@@ -670,6 +782,7 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   kept = JSON.parse(JSON.stringify(s)) as ScanState; keptAt = deps.now();
   const f = await discoverFields(deps);
   const left = () => opts.budgetMs - (deps.now() - t0);
+  let classifyFrom = -1;
 
   while (s.phase === 'search' && left() > 3000) {
     const body: Record<string, unknown> = { jql: s.jql, fields: SEARCH_FIELDS(f), maxResults: 100 };
@@ -705,11 +818,12 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
   }
 
   while (s.phase === 'classify' && left() > 4000) {
+    if (classifyFrom < 0) classifyFrom = s.cursor;
     const batch = queue.slice(s.cursor, s.cursor + CONCURRENCY);
     if (batch.length === 0) { s.phase = 'done'; break; }
-    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id, seen).catch(() => {
+    await Promise.all(batch.map((e) => classifyKey(deps, e, cfg, s!.id, seen, thrift).catch(() => {
       // D16 (r4 P0 7): counted, not only logged. What the scan could not read is worked out again from the rows when it finishes.
-      s!.failed = (s!.failed ?? 0) + 1;
+      s!.failed = (s!.failed ?? 0) + 1; failedHere += 1;
       deps.log('scan: classify failed', { key: e[0], failed: s!.failed });
     })));
     s.cursor += batch.length;
@@ -727,13 +841,24 @@ export async function runScan(deps: Deps, opts: { budgetMs: number; force?: bool
     }
     await storeMarks(kept.cursor);
   }
-  if (s.phase === 'done') await finish(deps, s, queue, thrifty);
+  // D22: did this invocation read the whole population itself? Then it finishes from what it holds.
+  const whole = !!thrift && s.phase === 'done' && classifyFrom === 0 && failedHere === 0 && !marksRefused && queue.every((e) => thrift.rows.has(e[0]));
+  const sumsOk = thrift ? await saveThrift(deps, thrift, s.id, t0, s.phase === 'done' ? queue.map((e) => e[0]) : null) : false;
+  if (s.phase === 'done') {
+    if (sumsOk) s.sumsOk = true; else delete s.sumsOk;
+    // The previous scan's read marks are all superseded when its whole population (its digests) was read again now.
+    const covers = whole && !!prev && prev.id !== s.id && prev.seenParts !== undefined && prev.sumsOk
+      && Object.keys(thrift!.sums).every((k) => thrift!.rows.has(k));
+    await finish(deps, s, queue, thrifty, cfg, whole ? [...thrift!.rows.values()] : undefined, covers ? prev!.seenParts : undefined);
+  }
   delete s.leaseUntil;
   await deps.store.set(K.scanState, s);
   return progressOf(s);
 }
 
-async function finish(deps: Deps, s: ScanState, queue: QueueEntry[], thrifty = false): Promise<void> {
+/** rows (D22): the rows of the whole population as this invocation read them; without it they are read from storage.
+ *  dropParts (D22): the previous scan's read marks, all covered by this scan, removed without being read. */
+async function finish(deps: Deps, s: ScanState, queue: QueueEntry[], thrifty = false, cfg?: ScanConfig, held?: StoredRow[], dropParts?: string[]): Promise<void> {
   s.finishedAt = new Date(deps.now()).toISOString();
   const keys = queue.map((e) => e[0]);
   // D20: the hourly run leaves a ledger whose list of keys is the same (same keys, same order) as it is; its scanId and
@@ -741,7 +866,7 @@ async function finish(deps: Deps, s: ScanState, queue: QueueEntry[], thrifty = f
   const had = thrifty ? await deps.store.get<{ keys: string[] }>(K.ledger) : undefined;
   const sameList = !!had && Array.isArray(had.keys) && had.keys.length === keys.length && had.keys.every((k, i) => k === keys[i]);
   if (!sameList) await deps.store.set(K.ledger, { scanId: s.id, at: s.finishedAt, keys });
-  const rows = await loadRows(deps, keys);
+  const rows = held ?? await loadRows(deps, keys);
   // D16 (r4 P0 7): reconcile the rows with this scan's own list. A change whose classify failed has no row, or the row an
   // earlier scan left; both are unread, said on the page and refused by the freeze.
   const rc = readCheck(keys, rows, s.startedAt);
@@ -752,13 +877,15 @@ async function finish(deps: Deps, s: ScanState, queue: QueueEntry[], thrifty = f
     mode: 'trigger snapshot + asApp re-read (scheduled hourly)',
     lastScan: {
       id: s.id, startedAt: s.startedAt, finishedAt: s.finishedAt, total: keys.length, counts: countRows(rows), jql: s.jql, truncated: !!s.truncated,
-      maxIssues: (await getConfig(deps)).maxIssues, excludedOtherType: s.excludedOtherType ?? 0, ...(s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}),
+      maxIssues: (cfg ?? await getConfig(deps)).maxIssues, excludedOtherType: s.excludedOtherType ?? 0, ...(s.requestTypeIds ? { requestTypeIds: s.requestTypeIds } : {}),
       ...(s.readFrom ? { readFrom: s.readFrom } : {}), windowDays: s.windowDays ?? null, issueTypeIds: s.issueTypeIds, order: 'updated-desc',
       rowsRead: rc.read, unread: rc.unread.length, unreadKeys: rc.unread.slice(0, 20),
     },
   };
   await deps.store.set(K.health, health);
-  await settleMarks(deps, s.id);
+  if (dropParts) {
+    for (const k of dropParts) if (!k.startsWith(K.seen(s.id, 0).replace(/0$/, ''))) await deps.store.del(k).catch(() => undefined);
+  } else await settleMarks(deps, s.id);
 }
 
 /** D11 (fresh-site test, deviation 7): a freeze is made from stored rows, so a change created or updated after the last
