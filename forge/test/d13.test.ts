@@ -41,7 +41,8 @@ const csvOf = async (d: Awaited<ReturnType<typeof site>>, id: string) => ((await
 const headLines = (csv: string) => csv.split('\r\n').filter((l) => l.startsWith('# '));
 
 test('build is 0.13.0-d13 or later', () => {
-  assert.match(APP_BUILD, /^0\.1[3-9]\.\d+-d1[3-9]$/);
+  const m = /^0\.(\d+)\.\d+-d(\d+)$/.exec(APP_BUILD);
+  assert.ok(m && Number(m[1]) >= 13 && m[1] === m[2], APP_BUILD);
 });
 
 test('P0 4: what the fingerprint covers is derived from the code: the credited display name IS hashed; other names, sentences and self-attested answers are not', async () => {

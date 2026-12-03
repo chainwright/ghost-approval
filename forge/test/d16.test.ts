@@ -65,7 +65,8 @@ const csvRow = (csv: string, key: string): string[] => {
 };
 
 test('build is 0.16.0-d16 or later', () => {
-  assert.match(APP_BUILD, /^0\.1[6-9]\.\d+-d1[6-9]$/);
+  const m = /^0\.(\d+)\.\d+-d(\d+)$/.exec(APP_BUILD);
+  assert.ok(m && Number(m[1]) >= 16 && m[1] === m[2], APP_BUILD);
 });
 
 // ---- P0 8: self-disposition ----

@@ -29,7 +29,8 @@ async function scanAll(d: ReturnType<typeof deps>, force = true) {
 const calls = (j: ReturnType<typeof fakeJira>, part: string) => j.calls.filter((c) => c.path.includes(part)).length;
 
 test('build is at least 0.11.0-d11', () => {
-  assert.match(APP_BUILD, /^0\.1[1-9]\.\d+-d1[1-9]$/);
+  const m = /^0\.(\d+)\.\d+-d(\d+)$/.exec(APP_BUILD);
+  assert.ok(m && Number(m[1]) >= 11 && m[1] === m[2], APP_BUILD);
 });
 
 test('deviation 1: an issue type named "Change" is the change issue type too (name or untranslatedName), nothing looser', async () => {

@@ -166,9 +166,9 @@ if (!/rt\.length \? null : h\('p'/.test(setj)) bad('settings.js: an empty reques
 if (!/found: d\.scan\.setup === 'no_change_types' \? d\.scan\.failure : null/.test(st9) || !/'Found on this site: '/.test(st9)) bad('states.js: the setup state must name what the scan found (D11, deviation 1)');
 if (!/a\.exceptionState === 'not_configured'/.test(panel) || !/Settings → “Exception project”/.test(panel) || !/'Open the exception item'/.test(panel)) bad('panel.js: a "No" with no exception project must say whose step it is and where (D11)');
 // D12: the recipe card uses today's Jira words, the same as the judges' guide (fresh free site, 2026-12-01): Create flow,
-// the actor under ⋯ → Settings with its fallback, Save and enable, the free-plan step, Scan now before Freeze.
+// the actor under ⋯ → Settings with its fallback, Enable (D20: Jira drafts; Save and enable before), the free-plan step, Scan now before Freeze.
 const card = lst.slice(lst.indexOf('export function reproduceCard'), lst.indexOf('function row(r, open)'));
-for (const w of ['Space settings → Automation → Create flow → Create from scratch', "'Work item commented'", "'Approve/Decline request'", '⋯ (top right) → Settings → ', "'Actor: you'", "'User who triggered the event'", 'not Automation for Jira', "'Save and enable.'",
+for (const w of ['Space settings → Automation → Create flow → Create from scratch', "'Work item commented'", "'Approve/Decline request'", '⋯ (top right) → Settings → ', "'Actor: you'", "'User who triggered the event'", 'not Automation for Jira', "'Enable'", ' (top right; older Jira: Save and enable).',
   "'Free plan first: '", "'Scan now before Freeze: '", 'Raise it yourself: a rule approval stays a ghost', 'whose change requests have a working approval step']) {
   if (!card.includes(w)) bad(`list.js recipe card: "${w}" is missing (D12: the card and the guide say the same thing)`);
 }
@@ -184,7 +184,7 @@ for (const [re, why] of [[/Project settings → Automation/, '"Project settings 
 // (d17/FREE_PATH_WALK.md): four chains, every click, in order. The D13 list began at "the Change Management workflow", a
 // workflow a Free site cannot get from the UI. The card and the new-site setup state print the same list from one array.
 const FREE_PATH = [
-  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'Create space']],
+  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'name, and any Team type (required; we picked “Information technology (IT)”)', 'Create space']],
   ['A request type with an approval step', ['Space settings', 'Request management', 'Request types', 'Service requests', 'Create request type', 'Create blank', 'Name “Request a change”', 'any Portal group', 'Work type “[System] Service request with approvals”', 'Add to space']],
   ['Let yourself approve', ['Space settings', 'Request management', 'Workflows', 'Edit workflow on “Service Request Fulfilment with Approvals”', 'status “Waiting for approval”', '“1 person added to the Approvers field must approve”', 'Next', 'under “Exclude approvers from:” remove Reporter and Assignee', 'Add', 'Update workflow']],
   ['A request waiting for you', ['Create', 'Request type “Request a change”', 'switch off “Use request type fields”', 'Approvers: you', 'Create']],
@@ -209,7 +209,7 @@ for (const f of files(src)) {
 // The rule's clicks, in order, in the card's own text (markup and quotes dropped).
 const cardText = card.replace(/'\s*,\s*h\('[a-z]+',\s*(null|\{[^}]*\}),\s*'|'\),\s*'|[“”"]/g, '').replace(/\s+/g, ' ');
 let at = cardText.indexOf('Add a rule: ');
-for (const step of ['Space settings → Automation → Create flow → Create from scratch', 'Work item commented', 'Approve/Decline request', '→ Approve', '⋯ (top right) → Settings → ', 'Actor: you', 'User who triggered the event', 'not Automation for Jira', 'Save and enable.']) {
+for (const step of ['Space settings → Automation → Create flow → Create from scratch', 'Work item commented', 'Approve/Decline request', '→ Approve', '⋯ (top right) → Settings → ', 'Actor: you', 'User who triggered the event', 'not Automation for Jira', 'Enable']) {
   const i = at < 0 ? -1 : cardText.indexOf(step, at);
   if (i < 0) { bad(`list.js recipe card: the rule step "${step}" is missing or out of order (D13, r4 P0 5)`); break; }
   at = i + step.length;
@@ -226,7 +226,7 @@ for (const f of files(src)) {
     if (re.test(tt)) bad(`${name}: ${why} (D13, r4 P0 4)`);
   }
 }
-if (!/approval while your own vote is still pending/.test(card) || !/14 min 29 s from the install link to the ghost on this page/.test(card) || !/clicks were sent by a script/.test(card) || /7 min 19 s|the one time we timed it|opened the boards 8 s after/.test(lst)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give ONE measured setup time and say what it spans and how it was measured (14 min 29 s, the install link to the ghost, one walk, clicks sent by a script); the D17 numbers are gone (D19, r6 P0 7)');
+if (!/approval while your own vote is still pending/.test(card) || !/11 min 59 s from the install link to the ghost on this page/.test(card) || !/clicks were sent by a script/.test(card) || /7 min 19 s|the one time we timed it|opened the boards 8 s after/.test(lst)) bad('list.js recipe card: the heading must say "own vote is still pending" and the card must give ONE measured setup time and say what it spans and how it was measured (11 min 59 s, the install link to the ghost, one walk, clicks sent by a script); the D17 numbers are gone (D19, r6 P0 7)');
 if (/no rescan|without a new scan|no new scan/i.test(lst) || !/export the flows first/.test(card) || !/put Reporter and Assignee back/.test(card) || !/'Show the steps'/.test(lst)) bad('list.js: never "no rescan" (the trigger does scan; say no "Scan now"); the card says to export the flows before deleting and to put the exclusion back; the link reads "Show the steps" (D19)');
 if (!/the credited person’s display name and account id/.test(aud) || !/approvers’ display names, the name of who set a disposition or froze the population/.test(aud)) bad('audit.js: the freeze box must say the credited display name IS in the fingerprint and which names are not (D13, r4 P0 4)');
 // P0 6: "complete" is as of the freeze; an open period is said to be open, on the list and in the frozen view.

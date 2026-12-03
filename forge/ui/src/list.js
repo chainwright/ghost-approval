@@ -101,7 +101,7 @@ export const showReproduce = (d) => (d.site ? d.site.ghost === 0 : !!d.counts &&
  *  space by REST. The same four chains, word for word, are in kit/JUDGES_GUIDE.md ("Before step 1") and in the Devpost
  *  "Free plan first" row; scripts/check.mjs and d17/path_vs_texts.py compare them. */
 export const FREE_PATH = [
-  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'Create space']],
+  ['A service space', ['Spaces', 'Create space', '“Basic IT service management”', 'Use template', 'name, and any Team type (required; we picked “Information technology (IT)”)', 'Create space']],
   ['A request type with an approval step', ['Space settings', 'Request management', 'Request types', 'Service requests', 'Create request type', 'Create blank', 'Name “Request a change”', 'any Portal group', 'Work type “[System] Service request with approvals”', 'Add to space']],
   ['Let yourself approve', ['Space settings', 'Request management', 'Workflows', 'Edit workflow on “Service Request Fulfilment with Approvals”', 'status “Waiting for approval”', '“1 person added to the Approvers field must approve”', 'Next', 'under “Exclude approvers from:” remove Reporter and Assignee', 'Add', 'Update workflow']],
   ['A request waiting for you', ['Create', 'Request type “Request a change”', 'switch off “Use request type fields”', 'Approvers: you', 'Create']],
@@ -115,7 +115,7 @@ export function reproduceCard(d, act) {
   // only when the scan found nothing to show (then it is the lead), or before the first scan.
   if (act.reproOpen === false) {
     return h('section', { class: 'repro shut', 'aria-labelledby': 'reproh' },
-      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test request. On a brand-new Free site our one timed walk took 14 min 29 s from the install link to the ghost on this page. ',
+      h('p', { id: 'reproh', class: 'rline' }, h('b', null, 'No ghost on this site yet. '), 'A ghost is an approval Jira credits to a person whose own vote is not recorded. You can make one with your own name on a test request. On a brand-new Free site our one timed walk took 11 min 59 s from the install link to the ghost on this page. ',
         h('button', { class: 'linkbtn', 'aria-expanded': 'false', onclick: act.toggleRepro }, 'Show the steps')));
   }
   const site = d.site || { total: 0, ghost: 0, waiting: [], approved: [] };
@@ -134,7 +134,7 @@ export function reproduceCard(d, act) {
     // 1–2 Dec 2026: 7.53, 7.98, 8.96, 9.65, 10.3 and 13.49 s. The D17 time (a second space on a site that already had
     // the app and a scan) is no longer quoted here.
     h('h2', { id: 'reproh', class: 'rh' }, 'Make Jira credit you with an approval while your own vote is still pending'),
-    h('p', { class: 'cand' }, h('b', null, 'How long: '), '14 min 29 s from the install link to the ghost on this page, on a brand-new Free site with nothing set up. That is one walk (2 Dec 2026): the clicks were sent by a script, with stops to read each screen, so allow about that by hand. Jira decided the approval within 4 s of the comment, and this page opened the boards 7.5 to 13.5 s after it (six runs, 1–2 Dec 2026) with no “Scan now”.'),
+    h('p', { class: 'cand' }, h('b', null, 'How long: '), '11 min 59 s from the install link to the ghost on this page, on a brand-new Free site with nothing set up, production 3.1.0. That is one walk (2 Dec 2026): the clicks were sent by a script, with stops to read each screen, so allow about that by hand. Jira decided the approval within 4 s of the comment, and this page opened the boards 7.5 to 13.5 s after it (six runs, 1–2 Dec 2026) with no “Scan now”.'),
     mb ? h('div', { class: 'rboard' },
       h('p', { class: 'dp' }, latest.mine ? 'Your latest approved change, ' : latest.newest === false ? 'A recent approved change on this site, ' : 'The latest approved change on this site, ',
         h('button', { class: 'linkbtn', onclick: () => act.open(latest.key) }, latest.key), `, approved ${day(latest.completedAt)}. Jira keeps two records of it, and here they agree:`),
@@ -151,7 +151,7 @@ export function reproduceCard(d, act) {
         scanned ? h('span', { class: 'cand' }, site.waiting.length
           ? ['Waiting for approval on this site now: ', site.waiting.map((w, i) => [i ? ', ' : '', h('button', { class: 'linkbtn', title: w.requestType || '', onclick: () => openIssue(w.key) }, w.key)]), '. Check that you are one of its approvers.']
           : 'No change on this site is waiting for approval right now, so raise a new one.') : null),
-      h('li', null, h('b', null, 'Add a rule: '), 'Space settings → Automation → Create flow → Create from scratch. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. Then ⋯ (top right) → Settings → ', h('b', { class: 'hl' }, 'Actor: you'), '. If you are not offered, pick ', h('i', null, 'User who triggered the event'), ' (then the comment in step 3 must be your own), not Automation for Jira. ', h('b', null, 'Save and enable.')),
+      h('li', null, h('b', null, 'Add a rule: '), 'Space settings → Automation → Create flow → Create from scratch. Trigger ', h('i', null, 'Work item commented'), ', action ', h('i', null, 'Approve/Decline request'), ' → Approve. Then ⋯ (top right) → Settings → ', h('b', { class: 'hl' }, 'Actor: you'), '. If you are not offered, pick ', h('i', null, 'User who triggered the event'), ' (then the comment in step 3 must be your own), not Automation for Jira. ', h('b', null, 'Enable'), ' (top right; older Jira: Save and enable).'),
       h('li', null, h('b', null, 'Comment on that change, then come back to this tab. '), 'The rule approves it under your name. Within seconds, without waiting for the hourly re-check, this page opens the two boards for that change, with your name on them.')),
     h('p', { class: 'cand' }, h('b', null, 'Scan now before Freeze: '), 'if you go on to freeze a period for the auditor, a Jira admin presses Scan now first, so the freeze holds this change as Jira has it now. When you are done: export the flows first if you want “Which rule?” to name yours (Space settings → Automation → Global administration → More actions → Export flows, then load the file in Settings here), delete the flow (Automation → the flow’s ⋯ → Delete flow), and on a site you keep, put Reporter and Assignee back under “Exclude approvers from:” (the same workflow dialog as in the Free-plan steps).'),
     scanned && site.approved.length ? h('p', { class: 'cand' }, 'Latest approved changes on this site, for comparison: ',

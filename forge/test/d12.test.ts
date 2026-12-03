@@ -33,7 +33,8 @@ async function scanAll(d: ReturnType<typeof deps>, force = true) {
 }
 
 test('build is at least 0.12.0-d12', () => {
-  assert.match(APP_BUILD, /^0\.1[2-9]\.\d+-d1[2-9]$/);
+  const m = /^0\.(\d+)\.\d+-d(\d+)$/.exec(APP_BUILD);
+  assert.ok(m && Number(m[1]) >= 12 && m[1] === m[2], APP_BUILD);
 });
 
 test('a scan of 2,000 changes finishes with a store that refuses values over 240 KiB, as Forge KVS does', async () => {
